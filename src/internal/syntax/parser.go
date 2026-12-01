@@ -220,9 +220,9 @@ func (p *parser) misnamed(t Token) {
 	case isKeyword(t):
 		p.failAt(t.Start, t.End, diagnostics.UnexpectedToken, diagnostics.Code(t.Text)+" is a keyword and cannot name a variable")
 	case t.Kind == TypeParam:
-		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a variable name starts with a lowercase letter or "+diagnostics.Code("_")+"; the single uppercase letter "+diagnostics.Code(t.Text)+" is a type parameter")
+		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a variable name must start with a lowercase letter or "+diagnostics.Code("_")+"; the single uppercase letter "+diagnostics.Code(t.Text)+" is a type parameter")
 	}
-	p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a variable name starts with a lowercase letter or "+diagnostics.Code("_")+"; "+diagnostics.Code(t.Text)+" is a name of another class")
+	p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a variable name must start with a lowercase letter or "+diagnostics.Code("_")+"; "+diagnostics.Code(t.Text)+" is a name of another class")
 }
 
 // typedName returns the token after a type prefix when an initializer follows it, which is the token in the position of a declared name, and restores the position.
@@ -352,7 +352,7 @@ func (p *parser) statement() Stmt {
 			s = p.forStmt(start, label)
 		case p.peek(1).Kind == Colon:
 			t := p.tok()
-			p.failAt(t.Start, t.End, diagnostics.LabelNonLoop, "a label names a for loop; "+diagnostics.Code(t.Text)+" labels another statement")
+			p.failAt(t.Start, t.End, diagnostics.LabelNonLoop, "a label must stand on a for loop; "+diagnostics.Code(t.Text)+" labels another statement")
 		case p.word("join") && (p.peek(1).Kind == Newline || p.peek(1).Kind == RBrace || p.peek(1).Kind == EOF):
 			p.next()
 			s = &Join{p.org(start, JoinStmt)}
@@ -379,7 +379,7 @@ func (p *parser) optionalLabel() string {
 	case Variable:
 		return p.next().Text
 	case TypeParam, Constant, TypeName, EntityType, ServiceType, ProjectionType, QueryName, ErrorType:
-		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a loop label is a VARIABLE name; "+diagnostics.Code(t.Text)+" is a name of another class")
+		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a loop label must be a VARIABLE name; "+diagnostics.Code(t.Text)+" is a name of another class")
 	}
 	return ""
 }
@@ -549,6 +549,7 @@ func (p *parser) varDecl(start int, t Type) Stmt {
 		kind = Constant
 	}
 	targets := []*VarTarget{p.varTarget(targetStart, t, kind)}
+	first := p.toks[p.pos-1]
 	for p.got(Comma) {
 		targetStart = p.pos
 		if mixed, ok := p.tryType(); ok {
@@ -559,9 +560,9 @@ func (p *parser) varDecl(start int, t Type) Stmt {
 	}
 	var values []Expr
 	switch {
-	case len(targets) > 1:
+	case len(targets) > 1 && (kind == Constant || p.at(Assign)):
 		if !p.at(Assign) {
-			p.failAt(p.toks[start].Start, p.prevEnd(), diagnostics.VariableMissingInitializer, "a declaration of several names has an initializer")
+			p.failAt(first.Start, first.End, diagnostics.VariableMissingInitializer, "a declaration of several constants requires an initializer")
 		}
 		p.next()
 		values = p.valueList()
@@ -574,7 +575,7 @@ func (p *parser) varDecl(start int, t Type) Stmt {
 // initialized consumes the = of a constant declaration, reporting a constant without an initializer at its name.
 func (p *parser) initialized(name Token) {
 	if !p.at(Assign) {
-		p.failAt(name.Start, name.End, diagnostics.VariableMissingInitializer, "a constant declaration has an initializer")
+		p.failAt(name.Start, name.End, diagnostics.VariableMissingInitializer, "a constant declaration requires an initializer")
 	}
 	p.next()
 }

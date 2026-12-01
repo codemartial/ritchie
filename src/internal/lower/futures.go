@@ -50,15 +50,16 @@ func newFlights(p *check.Program, sequential bool, inline map[*syntax.Handled]bo
 		merged: map[*syntax.Store][]*syntax.VarTarget{}, dropped: map[syntax.Stmt]bool{}, effects: map[syntax.Expr]bool{}, shadows: map[local]string{}}
 }
 
-// pass is one walk of a body under the holdings found so far: the handlers that enclose the statement being walked, whether the statement stands in a handler arm, the result types of the routine, the reads that an effect of their own statement follows, and whether the walk found a new holding.
+// pass is one walk of a body under the holdings found so far: the handlers that enclose the statement being walked, for each statement the number of those handlers, counted from the innermost, that recover the statement itself, whether the statement stands in a handler arm, the result types of the routine, the reads that an effect of their own statement follows, and whether the walk found a new holding.
 type pass struct {
 	*flights
-	b       *outcomes
-	hs      []handler
-	orig    *original
-	results []syntax.Type
-	blocked map[syntax.Expr]bool
-	grew    bool
+	b        *outcomes
+	hs       []handler
+	recovers map[syntax.Stmt]int
+	orig     *original
+	results  []syntax.Type
+	blocked  map[syntax.Expr]bool
+	grew     bool
 }
 
 // analyse decides the futures of one routine or closure body with its parameters and the result types of its routine, walking the body until no local gains a holding, because a move into a local makes the stores of that local moves, and returns the declarations of the locals that hold the futures of the parameters.
@@ -67,7 +68,7 @@ func (fl *flights) analyse(b *outcomes, body *syntax.Block, params []*syntax.Par
 	for {
 		w := &pass{flights: &flights{p: fl.p, sequential: fl.sequential, inline: fl.inline, sent: map[syntax.Expr]bool{}, kept: map[syntax.Expr]bool{}, valued: map[syntax.Expr]bool{},
 			arms: map[syntax.Expr][]*syntax.SendArm{}, held: fl.held, fixed: fl.fixed, indexed: fl.indexed, merged: map[*syntax.Store][]*syntax.VarTarget{}, dropped: map[syntax.Stmt]bool{}},
-			b: b, results: results, blocked: map[syntax.Expr]bool{}}
+			b: b, results: results, blocked: map[syntax.Expr]bool{}, recovers: map[syntax.Stmt]int{}}
 		w.stmts(body.Stmts)
 		if w.grew {
 			continue
@@ -341,7 +342,7 @@ func (w *pass) stmts(list []syntax.Stmt) {
 		}
 		w.stmt(s)
 		h, ok := s.(*syntax.Handled)
-		if !ok {
+		if !ok || !w.inline[h] {
 			continue
 		}
 		st := w.supplied(h)
@@ -466,6 +467,7 @@ func (w *pass) block(xs ...syntax.Expr) {
 func (w *pass) stmt(s syntax.Stmt) {
 	switch s := s.(type) {
 	case *syntax.VarDecl:
+		w.belongs(s)
 		w.block(s.Values...)
 		targets := make([]syntax.Expr, len(s.Targets))
 		w.store(targets, s.Values, func(i int) (local, syntax.Type, bool) {
@@ -474,6 +476,7 @@ func (w *pass) stmt(s syntax.Stmt) {
 		})
 		w.exprs(s.Values, true)
 	case *syntax.Store:
+		w.belongs(s)
 		w.block(append(slices.Clone(s.Targets), s.Values...)...)
 		if len(s.Targets) == 1 && len(s.Values) == 1 {
 			if y := w.appended(s.Targets[0], s.Values[0]); y != nil {
@@ -503,6 +506,7 @@ func (w *pass) stmt(s syntax.Stmt) {
 		}
 		w.exprs(s.Values, locals && len(s.Values) == 1)
 	case *syntax.ExprStmt:
+		w.belongs(s)
 		w.block(s.X)
 		if w.read(s.X) {
 			w.keep(s.X)
@@ -559,14 +563,18 @@ func (w *pass) target(t syntax.Expr) {
 	}
 }
 
-// handled walks a handler on a block: the protected statements under the handler, and the arm bodies as code of an arm under the handlers outside, where an inline handler whose arms only supply or return known values belongs to the future of the read of its statement.
+// handled walks a handler on a block: the protected statements under the handler, each counted as recovered by the handler when its results are those of the statement that the handler recovers, and the arm bodies as code of an arm under the handlers outside.
 func (w *pass) handled(s *syntax.Handled) {
 	blk, ok := s.Stmt.(*syntax.Block)
 	if !ok {
 		return
 	}
 	outer, orig := w.hs, w.orig
-	w.belongs(s)
+	for _, st := range blk.Stmts {
+		if l := w.leaf(st); l != nil {
+			w.recovers[l]++
+		}
+	}
 	w.hs = append([]handler{{arms: s.Arms}}, outer...)
 	w.stmts(blk.Stmts)
 	w.hs, w.orig = outer, &original{}
@@ -578,76 +586,90 @@ func (w *pass) handled(s *syntax.Handled) {
 	w.orig = orig
 }
 
-// belongs records the arms of an inline handler on the read of its statement when the handler belongs to the future of the read: the statement is a store of the results of one read into locals, or the read alone, each arm only supplies known values or only returns known values, and no handler outside selects a failure that the arms leave.
-func (w *pass) belongs(s *syntax.Handled) {
+// leaf returns the statement whose results a handler supplies when it recovers a statement, which is that statement when it is simple and the statement at the end of its region or under its inline handler otherwise, and nil when there is no such statement.
+func (w *pass) leaf(st syntax.Stmt) syntax.Stmt {
+	switch s := st.(type) {
+	case *syntax.VarDecl, *syntax.Store, *syntax.ExprStmt:
+		return st
+	case *syntax.Block:
+		if s.Region && len(s.Stmts) > 0 {
+			return w.leaf(s.Stmts[len(s.Stmts)-1])
+		}
+	case *syntax.Handled:
+		if blk, ok := s.Stmt.(*syntax.Block); ok && w.inline[s] && len(blk.Stmts) == 1 {
+			return w.leaf(blk.Stmts[0])
+		}
+	}
+	return nil
+}
+
+// belongs records the arms of the enclosing handlers on the read of a statement that puts the results of one read into locals or is the read alone, when every arm that can select a failure of the read, taken from the innermost handler outward, only supplies known values to the statement or only returns known values.
+func (w *pass) belongs(st syntax.Stmt) {
 	var read syntax.Expr
-	var targets []syntax.Expr
-	switch st := protectedStatement(s).(type) {
+	var locals []local
+	plain := true
+	switch st := st.(type) {
+	case *syntax.VarDecl:
+		if len(st.Values) == 1 {
+			read = st.Values[0]
+			for _, t := range st.Targets {
+				locals = append(locals, local{t, t.Name})
+			}
+		}
 	case *syntax.Store:
 		if len(st.Values) == 1 {
-			read, targets = st.Values[0], st.Targets
+			read = st.Values[0]
+			for _, t := range st.Targets {
+				l, ok := w.local(t)
+				plain = plain && ok
+				locals = append(locals, l)
+			}
 		}
 	case *syntax.ExprStmt:
 		read = st.X
 	}
-	if read == nil || !w.inline[s] || w.sequential || !w.p.Read(read) && !w.p.Reader(read) {
+	if read == nil || !plain || len(w.hs) == 0 || w.sequential || !w.p.Read(read) && !w.p.Reader(read) {
 		return
 	}
 	w.block(read)
 	rs := w.p.Results(read)
-	if w.blocked[read] || len(rs) != len(targets) {
+	if w.blocked[read] || len(rs) != len(locals) {
 		return
 	}
-	locals := make([]local, len(targets))
-	for i, t := range targets {
-		l, ok := w.local(t)
-		if !ok || !w.holds(l) || w.indexed[l] || w.held[l] == elements || !check.Same(rs[i], w.typeOf(l)) {
+	for i, l := range locals {
+		if !w.holds(l) || w.indexed[l] || w.held[l] == elements || !check.Same(rs[i], w.typeOf(l)) {
 			return
 		}
-		locals[i] = l
 	}
+	set := w.p.Site(read)
 	exclude := map[string]bool{}
 	all := false
 	var arms []*syntax.SendArm
-	for _, arm := range s.Arms {
-		out := &syntax.SendArm{Origin: arm.Origin, Type: arm.Type}
-		out.Construct = syntax.SendArmNode
-		switch arm.Kind {
-		case syntax.TypedArm:
-			exclude[w.b.errorKey(arm.Type)] = true
-			all = all || w.b.errorKey(arm.Type) == "Error!"
-		case syntax.AnyArm:
-			all, out.Type = true, nil
-		default:
-			return
-		}
-		body, ok := arm.Body.(*syntax.Block)
-		if !ok || len(body.Stmts) > 1 {
-			return
-		}
-		want := len(rs)
-		if len(body.Stmts) == 1 {
-			switch st := body.Stmts[0].(type) {
-			case *syntax.Resume:
-				out.Values = st.Values
-			case *syntax.Return:
-				out.Values, out.Return, want = st.Values, true, len(w.results)
+	for i, h := range w.hs {
+		for _, arm := range h.arms {
+			key, selecting := "", false
+			switch arm.Kind {
+			case syntax.TypedArm:
+				key = w.b.errorKey(arm.Type)
+				selecting = !all && !exclude[key] && (set.Types[key] || set.Opaque)
+			case syntax.AnyArm:
+				selecting = !all && remaining(set, exclude)
 			default:
 				return
 			}
-		}
-		if len(out.Values) != want || len(body.Stmts) == 0 && want > 0 {
-			return
-		}
-		for _, v := range out.Values {
-			if !w.known(v) {
+			out := w.sendArm(arm, len(rs), i < w.recovers[st])
+			switch {
+			case out == nil && selecting:
 				return
+			case out == nil, !selecting && (i > 0 || w.recovers[st] == 0):
+				continue
 			}
+			arms = append(arms, out)
+			exclude[key] = true
+			all = all || arm.Kind == syntax.AnyArm || key == "Error!"
 		}
-		out.Values = copies(out.Values)
-		arms = append(arms, out)
 	}
-	if w.b.selects(read, ctx{hs: w.hs, orig: w.orig}, exclude, all) {
+	if len(arms) == 0 || w.orig != nil && !all && remaining(set, exclude) {
 		return
 	}
 	for _, l := range locals {
@@ -657,6 +679,39 @@ func (w *pass) belongs(s *syntax.Handled) {
 	}
 	w.arms[read] = arms
 	w.keep(read)
+}
+
+// sendArm returns the arm of a send for a handler arm that only supplies want known values, which requires a handler that recovers the statement of the read, or that only returns known values, and nil for any other arm.
+func (w *pass) sendArm(arm *syntax.Arm, want int, supplies bool) *syntax.SendArm {
+	out := &syntax.SendArm{Origin: arm.Origin, Type: arm.Type}
+	out.Construct = syntax.SendArmNode
+	if arm.Kind == syntax.AnyArm {
+		out.Type = nil
+	}
+	body, ok := arm.Body.(*syntax.Block)
+	if !ok || len(body.Stmts) > 1 {
+		return nil
+	}
+	if len(body.Stmts) == 1 {
+		switch st := body.Stmts[0].(type) {
+		case *syntax.Resume:
+			out.Values = st.Values
+		case *syntax.Return:
+			out.Values, out.Return, want, supplies = st.Values, true, len(w.results), true
+		default:
+			return nil
+		}
+	}
+	if !supplies || len(out.Values) != want || len(body.Stmts) == 0 && want > 0 {
+		return nil
+	}
+	for _, v := range out.Values {
+		if !w.known(v) {
+			return nil
+		}
+	}
+	out.Values = copies(out.Values)
+	return out
 }
 
 // known reports whether a handler value is a known value: a literal, a negated literal, a collection literal of known values, a constant, or a local that holds no future, and no error.

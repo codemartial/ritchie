@@ -71,9 +71,9 @@ func (p *parser) misdeclared() {
 	case isKeyword(t):
 		p.failAt(t.Start, t.End, diagnostics.UnexpectedToken, diagnostics.Code(t.Text)+" is a keyword and cannot name a constant")
 	case t.Kind == Variable && len(t.Text) > 1:
-		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a module-level value is a constant, whose name is all uppercase, as in "+diagnostics.Code(strings.ToUpper(t.Text)))
+		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a module-level value must be a constant, whose name is all uppercase, as in "+diagnostics.Code(strings.ToUpper(t.Text)))
 	case t.Kind == Variable || isTypeClass(t.Kind):
-		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a module-level value is a constant, whose name is all uppercase and has two or more characters; "+diagnostics.Code(t.Text)+" is a name of another class")
+		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a module-level value must be a constant, whose name is all uppercase and has two or more characters; "+diagnostics.Code(t.Text)+" is a name of another class")
 	}
 }
 
@@ -113,7 +113,7 @@ func (p *parser) typeDeclaration(start int) Decl {
 			p.skipNewlines()
 			if !p.at(RBrace) {
 				b := p.tok()
-				p.failAt(b.Start, b.End, diagnostics.ServiceBodyNotEmpty, "a service body is empty")
+				p.failAt(b.Start, b.End, diagnostics.ServiceBodyNotEmpty, "a service body must be empty")
 			}
 			p.next()
 			return &Service{Origin: p.org(start, ServiceDecl), Name: t.Text}
@@ -375,7 +375,7 @@ func (p *parser) aliasOrSum(start int) Decl {
 	}
 	if !sum {
 		if t := p.tok(); t.Kind == Constant || t.Kind == Variable && p.peek(1).Kind != ColonColon {
-			p.failAt(t.Start, t.End, diagnostics.AliasInvalidTarget, "an alias names a type; "+diagnostics.Code(t.Text)+" is not a type")
+			p.failAt(t.Start, t.End, diagnostics.AliasInvalidTarget, "the target of an alias must be a type; "+diagnostics.Code(t.Text)+" is not a type")
 		}
 		target := p.parseType()
 		return &Alias{Origin: p.org(start, AliasDecl), Name: name, Target: target}
@@ -385,7 +385,7 @@ func (p *parser) aliasOrSum(start int) Decl {
 		members = append(members, p.parseType())
 	}
 	if len(members) < 2 {
-		p.fail("a sum declaration lists two or more member types")
+		p.fail("a sum declaration requires two or more member types")
 	}
 	return &Sum{Origin: p.org(start, SumDecl), Name: name, Members: members}
 }

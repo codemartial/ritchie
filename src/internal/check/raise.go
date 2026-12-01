@@ -204,7 +204,7 @@ func (c *checker) declared(fn *syntax.Func, set RaiseSet) {
 		}
 		n := errorName(r)
 		if !c.domain[n] {
-			c.report(t.Where(), t.Where().Start, t.Where().End, diagnostics.ContractInvalidError, fmt.Sprintf("%s is a catalog error, which a declared error set does not list", n))
+			c.report(t.Where(), t.Where().Start, t.Where().End, diagnostics.ContractInvalidError, fmt.Sprintf("%s is a catalog error, which a declared error set cannot list", n))
 			continue
 		}
 		listed[n] = true
@@ -823,7 +823,7 @@ func (rs *raiser) placeValue(st syntax.Stmt, at syntax.Node, selects RaiseSet) {
 			case *syntax.IndexRead:
 				for n := range selects.Types {
 					if rs.c.p.sites[y].Types[n] {
-						rs.c.reportAt(at, diagnostics.HandleIncompatibleReplacement, "an arm that recovers the validation of a mutable place diverts or returns and supplies no values")
+						rs.c.reportAt(at, diagnostics.HandleIncompatibleReplacement, "an arm that recovers the validation of a mutable place must divert or return and cannot supply values")
 						return
 					}
 				}

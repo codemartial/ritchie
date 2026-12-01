@@ -573,7 +573,7 @@ func (c *checker) length(t *resolve.Table, x *syntax.Name, module string) (synta
 		switch {
 		case !ok:
 		case !integer:
-			c.faultAt(x, diagnostics.TypeMismatch, fmt.Sprintf("the length of a fixed array is a signed integer and not a %s", show(typ)))
+			c.faultAt(x, diagnostics.TypeMismatch, fmt.Sprintf("the length of a fixed array must be a signed integer and not a %s", show(typ)))
 		case n < 0:
 			c.faultAt(x, diagnostics.ConstantOutOfRange, fmt.Sprintf("the length %d of a fixed array is negative", n))
 		default:
@@ -599,7 +599,7 @@ func (c *checker) enumValues(d *syntax.Enum) {
 		if backing == nil {
 			backing = t
 		} else if !Assignable(t, backing) {
-			c.faultAt(m.Value, diagnostics.TypeMismatch, fmt.Sprintf("every backing value of %s has the type %s", d.Name, show(backing)))
+			c.faultAt(m.Value, diagnostics.TypeMismatch, fmt.Sprintf("every backing value of %s must have the type %s", d.Name, show(backing)))
 		}
 	}
 }

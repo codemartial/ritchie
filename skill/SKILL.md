@@ -588,7 +588,8 @@ waits for its result at the first use of the value.
 - A handler whose arms are each a literal, a constant, or a variable, such
   as `handle Low! => 0`, or only return one, as in
   `handle Low! => { return 0 }`, does not wait, so a stored marker can
-  stand for a failure. Any other arm, such as an f-string, waits.
+  stand for a failure. Any other arm that can catch a failure of the call,
+  such as an f-string, makes the call wait.
 - Leaving a routine waits for every call written before the exit and
   cancels every later one, and `continue` and `break` cancel the calls that
   the loop sent ahead for the statements they skip. A cancelled call may

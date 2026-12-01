@@ -430,7 +430,7 @@ func values(args []*syntax.Arg) []syntax.Expr {
 
 // nonconstant reports a node that makes an expression no constant expression in a position that requires one.
 func (c *checker) nonconstant(n syntax.Node) {
-	c.faultAt(n, diagnostics.ConstantNonconstant, "a constant expression holds only literals, constants, operators, enum members, and references to functions")
+	c.faultAt(n, diagnostics.ConstantNonconstant, "a constant expression can hold only literals, constants, operators, enum members, and references to functions")
 }
 
 // inconstant records a node that is no constant expression.

@@ -182,7 +182,7 @@ func (c *collector) alias(e *Entry, ref *syntax.Named) syntax.Type {
 		for _, m := range members {
 			c.aliases[c.t.decls[m]] = failed
 		}
-		c.at(at, diagnostics.AliasDependencyCycle, "an alias target resolves without revisiting an alias")
+		c.at(at, diagnostics.AliasDependencyCycle, "an alias target must resolve without revisiting an alias")
 		return nil
 	}
 	c.aliases[e] = active
@@ -202,7 +202,7 @@ func (c *collector) alias(e *Entry, ref *syntax.Named) syntax.Type {
 		return nil
 	}
 	if form := c.form(target); form != aliasForm(e.Name) {
-		c.atName(d, d.Start, d.Name, diagnostics.AliasFormMismatch, fmt.Sprintf("an alias of %s is written in the form %s", syntax.Print(target), form))
+		c.atName(d, d.Start, d.Name, diagnostics.AliasFormMismatch, fmt.Sprintf("an alias of %s must be written in the form %s", syntax.Print(target), form))
 	}
 	c.aliases[e] = done
 	e.Type = target

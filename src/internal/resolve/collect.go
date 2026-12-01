@@ -290,7 +290,7 @@ func (c *collector) receiver(n syntax.Type, module string, allowed ...Kind) *Ent
 		return nil
 	}
 	if named.Module != "" && named.Module != module && c.t.modules[named.Module] {
-		c.at(n, diagnostics.MethodReceiverNotOwned, "a method is declared only in the module that declares its receiver type")
+		c.at(n, diagnostics.MethodReceiverNotOwned, "a method can be declared only in the module that declares its receiver type")
 		return nil
 	}
 	e := c.head(named, module)
@@ -306,7 +306,7 @@ func (c *collector) receiver(n syntax.Type, module string, allowed ...Kind) *Ent
 		return nil
 	}
 	if e.Module != module || e.Decl == nil || !slices.Contains(allowed, e.Kind) {
-		c.at(n, diagnostics.MethodReceiverNotOwned, "a method is declared only in the module that declares its receiver type")
+		c.at(n, diagnostics.MethodReceiverNotOwned, "a method can be declared only in the module that declares its receiver type")
 		return nil
 	}
 	return e
@@ -488,7 +488,7 @@ func (c *collector) resolveParams(params []*syntax.Param, module string) {
 			defaulted = true
 		} else if defaulted && ordered {
 			ordered = false
-			c.atName(p, from, p.Name, diagnostics.ParameterDefaultOrder, "parameters with defaults follow every parameter without one")
+			c.atName(p, from, p.Name, diagnostics.ParameterDefaultOrder, "parameters with defaults must follow every parameter without one")
 		}
 	}
 }
@@ -504,7 +504,7 @@ func (c *collector) checkEntry(files []*syntax.File) {
 				continue
 			}
 			if len(fn.Params) > 0 || len(fn.Results) > 0 || fn.ResultNone || len(fn.Raises) > 0 {
-				c.atName(fn, fn.Start, fn.Name, diagnostics.MainInvalidSignature, "main has no parameters and no return clause")
+				c.atName(fn, fn.Start, fn.Name, diagnostics.MainInvalidSignature, "main cannot have parameters or a return clause")
 			}
 			mains = append(mains, fn)
 			modules[moduleOf(fn)] = true
@@ -619,7 +619,7 @@ func (c *collector) checkBoundaries(files []*syntax.File) {
 			}
 			for _, t := range append(paramTypes(fn.Params), fn.Results...) {
 				if r := c.t.types[t]; r != nil && !c.crosses(r, map[*Entry]bool{}) {
-					c.at(t, diagnostics.ServiceBoundaryType, "a service method takes and returns only public values")
+					c.at(t, diagnostics.ServiceBoundaryType, "a service method can take and return only public values")
 				}
 			}
 		}

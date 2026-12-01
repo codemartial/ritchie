@@ -111,7 +111,13 @@ rules say, and the result is the same.
   arm selects makes the future resolve to the value that the arm has at the
   statement, and a failure that no arm selects stays the failure of the
   future. A call with any other handler is waited for at its statement,
-  because the handler can exit, perform an effect, or compute.
+  because the handler can exit, perform an effect, or compute. A handler
+  on a block, on a loop, or on an `if` is the handler of each statement
+  that it protects (#secref(<errors-block-and-loop-handling>)), and this
+  rule applies to each of those statements. When several handlers enclose
+  the statement, the rule applies to the arms that can select a failure
+  of the read, taken from the innermost handler outward
+  (#secref(<errors-fallback-and-nested-handling>)).
 + #strong[An error that leaves the routine cancels what is in flight.] No
   future outlives its routine.
 

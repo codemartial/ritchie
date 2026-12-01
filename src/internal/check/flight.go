@@ -48,7 +48,7 @@ func (c *checker) send(x *syntax.Send, sc *scope, r *routine) ([]syntax.Type, bo
 	for _, arm := range x.Arms {
 		if arm.Type != nil {
 			if t := c.resolveType(arm.Type, r.module); t != nil && !isError(t) {
-				c.faultAt(arm.Type, diagnostics.TypeMismatch, fmt.Sprintf("an arm of a send selects an error type and not %s", show(t)))
+				c.faultAt(arm.Type, diagnostics.TypeMismatch, fmt.Sprintf("an arm of a send must select an error type and not %s", show(t)))
 				ok = false
 			}
 		}
@@ -94,7 +94,7 @@ func (c *checker) wait(x *syntax.Wait, sc *scope, r *routine) ([]syntax.Type, bo
 		}
 		value := Waited(t)
 		if value == nil {
-			c.faultAt(x, diagnostics.TypeMismatch, fmt.Sprintf("a wait takes a future or a collection of futures and not %s", show(t)))
+			c.faultAt(x, diagnostics.TypeMismatch, fmt.Sprintf("a wait requires a future or a collection of futures and not %s", show(t)))
 			return nil, false
 		}
 		results = []syntax.Type{c.narrowed(x, value, r)}
@@ -125,10 +125,10 @@ func (p *Program) Flights() []diagnostics.Record {
 		}
 		Reached(body, p.Marks.Effect, func(s syntax.Stmt) {
 			if s == nil {
-				report(body, body.End-1, "a join stands between a send and the end of the routine")
+				report(body, body.End-1, "a join must stand between a send and the end of the routine")
 				return
 			}
-			report(s, 0, "a join stands between a send and this statement")
+			report(s, 0, "a join must stand between a send and this statement")
 		})
 	}
 	diagnostics.Sort(diags)
@@ -176,20 +176,20 @@ func (p *Program) placed(d syntax.Decl, report func(n syntax.Node, start int, me
 				return false
 			}
 			if _, future := n.(*syntax.Future); future {
-				report(n, 0, "a future type is the type of a local variable or of the elements of a local collection")
+				report(n, 0, "a future type can be only the type of a local variable or of the elements of a local collection")
 				return false
 			}
 		case *syntax.Send:
 			if len(n.Arms) > 0 && !armed[n] {
-				report(n, 0, "a send carries arms where it is the whole value of a declaration or a store, or a statement")
+				report(n, 0, "a send can carry arms only where it is the whole value of a declaration or a store, or a statement")
 			}
 			if p.callees[n.X] != nil && !p.Read(n.X) && !p.Reader(n.X) {
-				report(n.X, 0, "a send takes a remote read or a call of a reader")
+				report(n.X, 0, "a send requires a remote read or a call of a reader")
 			}
 			for _, arm := range n.Arms {
 				for _, v := range arm.Values {
 					if !knownValue(v) {
-						report(v, 0, "an arm of a send supplies a literal or a variable")
+						report(v, 0, "an arm of a send must supply a literal or a variable")
 					}
 				}
 			}

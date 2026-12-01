@@ -75,7 +75,7 @@ func (p *parser) named() *Named {
 		p.next()
 		if p.at(Variable) && p.peek(1).Kind == ColonColon {
 			t := p.peek(1)
-			p.failAt(t.Start, t.End, diagnostics.RepeatedQualifier, "a name has at most one module qualifier")
+			p.failAt(t.Start, t.End, diagnostics.RepeatedQualifier, "a name can have at most one module qualifier")
 		}
 	}
 	t := p.tok()
@@ -133,7 +133,7 @@ func (p *parser) returnType() []Type {
 		return []Type{&FuncType{Origin: p.org(start, FuncTypeNode), Params: list, Results: results}}
 	}
 	if len(list) < 2 {
-		p.failAt(p.toks[start].Start, p.prevEnd(), diagnostics.FunctionResultArity, "a parenthesised result list names two or more types")
+		p.failAt(p.toks[start].Start, p.prevEnd(), diagnostics.FunctionResultArity, "a parenthesised result list requires two or more types")
 	}
 	return list
 }

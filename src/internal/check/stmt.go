@@ -74,9 +74,9 @@ func (c *checker) body(b *syntax.Block, sc *scope, r *routine, f flow) {
 			if r.fn.Receiver != nil {
 				from = r.fn.Receiver.Where().End
 			}
-			c.reportName(r.fn, from, r.fn.Name, diagnostics.FunctionMissingReturn, fmt.Sprintf("%s returns a value on every path", diagnostics.Code(r.fn.Name)))
+			c.reportName(r.fn, from, r.fn.Name, diagnostics.FunctionMissingReturn, fmt.Sprintf("%s must return a value on every path", diagnostics.Code(r.fn.Name)))
 		case r.closure != nil:
-			c.reportAt(r.closure, diagnostics.FunctionMissingReturn, "the closure returns a value on every path")
+			c.reportAt(r.closure, diagnostics.FunctionMissingReturn, "the closure must return a value on every path")
 		}
 	}
 }
@@ -153,7 +153,7 @@ func (c *checker) varDecl(s *syntax.VarDecl, sc *scope, r *routine, f flow) flow
 	if len(distinct) != 1 && len(distinct) != len(s.Targets) {
 		for i := 1; i < len(s.Targets); i++ {
 			if s.Targets[i].Type != s.Targets[i-1].Type && distinct[s.Targets[i].Type] {
-				c.faultAt(s.Targets[i], diagnostics.VariableTypeDistribution, "targets write one shared type or a type each")
+				c.faultAt(s.Targets[i], diagnostics.VariableTypeDistribution, "targets must write one shared type or a type each")
 				break
 			}
 		}
@@ -165,11 +165,11 @@ func (c *checker) varDecl(s *syntax.VarDecl, sc *scope, r *routine, f flow) flow
 			ok = false
 		}
 	}
-	if len(s.Values) == 0 && len(s.Targets) > 1 {
-		c.faultAt(s, diagnostics.VariableMissingInitializer, "a declaration of several names has an initializer")
-		ok = false
-	}
 	if syntax.ClassifyBare(s.Targets[0].Name) == syntax.Constant {
+		if len(s.Values) == 0 && len(s.Targets) > 1 {
+			c.faultAt(s, diagnostics.VariableMissingInitializer, "a declaration of several constants requires an initializer")
+			ok = false
+		}
 		return c.constTargets(s, types, ok, sc, r, f)
 	}
 	if ok && len(s.Values) > 0 {
@@ -382,7 +382,7 @@ func (c *checker) target(x syntax.Expr, sc *scope, r *routine, read bool) (synta
 	switch x := x.(type) {
 	case *syntax.Name:
 		if x.Module != "" || x.Owner != nil {
-			c.faultAt(x, diagnostics.AssignmentInvalidTarget, "an assignment target is a variable or self with field and index selectors")
+			c.faultAt(x, diagnostics.AssignmentInvalidTarget, "an assignment target must be a variable or self with field and index selectors")
 			return nil, nil
 		}
 		if b := sc.lookup(x.Name); b != nil {
@@ -450,7 +450,7 @@ func (c *checker) target(x syntax.Expr, sc *scope, r *routine, read bool) (synta
 		c.attach(x, t)
 		return t, root
 	}
-	c.faultAt(x, diagnostics.AssignmentInvalidTarget, "an assignment target is a variable or self with field and index selectors")
+	c.faultAt(x, diagnostics.AssignmentInvalidTarget, "an assignment target must be a variable or self with field and index selectors")
 	return nil, nil
 }
 
@@ -476,12 +476,12 @@ func (c *checker) compoundStore(s *syntax.CompoundStore, sc *scope, r *routine, 
 	if s.Op == "??=" {
 		n, ok := t.(*syntax.Nullable)
 		if !ok {
-			c.faultAt(s, diagnostics.TypeMismatch, fmt.Sprintf("the target of ??= is a nullable and not %s", show(t)))
+			c.faultAt(s, diagnostics.TypeMismatch, fmt.Sprintf("the target of ??= must be a nullable and not %s", show(t)))
 			return f
 		}
 		v := c.TypeOf(s.Value, sc, r, n.Elem)
 		if v != nil && !Same(unwrap(v), n.Elem) {
-			c.faultAt(s.Value, diagnostics.TypeMismatch, fmt.Sprintf("the value of ??= has the base type %s and not %s", show(n.Elem), show(v)))
+			c.faultAt(s.Value, diagnostics.TypeMismatch, fmt.Sprintf("the value of ??= must have the base type %s and not %s", show(n.Elem), show(v)))
 		}
 		c.stored(f, s.Target, v)
 		return f
@@ -548,7 +548,7 @@ func (c *checker) condFor(s *syntax.CondFor, l *loop, sc *scope, r *routine, f f
 		r.facts = &head
 		t := c.condition(s.Cond, sc, r)
 		if _, nullable := t.(*syntax.Nullable); nullable {
-			c.faultAt(s.Cond, diagnostics.TypeMismatch, fmt.Sprintf("a loop condition is a Bool and not %s", show(t)))
+			c.faultAt(s.Cond, diagnostics.TypeMismatch, fmt.Sprintf("a loop condition must be a Bool and not %s", show(t)))
 			t = nil
 		}
 		yes := head
@@ -858,7 +858,7 @@ func (c *checker) returnStmt(s *syntax.Return, sc *scope, r *routine) {
 		}
 	}
 	if errors > 0 {
-		c.faultAt(s, diagnostics.ErrorMixedReturn, "a return lists success values or one error value")
+		c.faultAt(s, diagnostics.ErrorMixedReturn, "a return must list success values or one error value")
 		return
 	}
 	if len(s.Values) != len(r.results) {
@@ -989,7 +989,7 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 		return f
 	}
 	if c.kernel && s.Subject != nil && !isOutcome && slices.ContainsFunc(s.Arms, func(a *syntax.Arm) bool { return a.Kind == syntax.TypedArm || a.Kind == syntax.NoneArm }) {
-		c.faultAt(s, diagnostics.UnsupportedSyntax, "a kernel match has no member arm and no none arm over a nullable subject")
+		c.faultAt(s, diagnostics.UnsupportedSyntax, "a kernel match cannot have a member arm or a none arm over a nullable subject")
 		return f
 	}
 	var paths []flow
@@ -1052,17 +1052,17 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 			switch {
 			case isOutcome && len(outcome) == 1 && nullable(outcome[0]) == outcome[0]:
 			case isOutcome && len(outcome) > 0:
-				c.reportAt(arm, diagnostics.MatchInvalidArm, "case none selects the success of a call that returns nothing")
+				c.reportAt(arm, diagnostics.MatchInvalidArm, "case none can select only the success of a call that returns nothing")
 			case !isOutcome && subject != nil:
 				if _, ok := subject.(*syntax.Nullable); !ok {
-					c.reportAt(arm, diagnostics.MatchInvalidArm, fmt.Sprintf("case none selects the absence of a nullable subject and not a %s", show(subject)))
+					c.reportAt(arm, diagnostics.MatchInvalidArm, fmt.Sprintf("case none requires a nullable subject and not a %s", show(subject)))
 				}
 			}
 		case syntax.AnyArm:
 			covered = true
 		case syntax.AnyErrorArm:
 			if !isOutcome {
-				c.reportAt(arm, diagnostics.MatchInvalidArm, "any! selects the failures of a call subject")
+				c.reportAt(arm, diagnostics.MatchInvalidArm, "any! requires a call subject")
 			}
 			if arm.Binding != "" {
 				inner.names[arm.Binding] = c.mustRead(&binding{name: arm.Binding, typ: errorType, decl: arm, param: true})
@@ -1111,7 +1111,7 @@ func (c *checker) candidates(s *syntax.Match, arm *syntax.Arm, rest flow, sc *sc
 func (c *checker) resultsArm(arm *syntax.Arm, isOutcome bool, outcome []syntax.Type, inner *scope, r *routine) {
 	switch {
 	case !isOutcome:
-		c.reportAt(arm, diagnostics.MatchInvalidArm, "a list of bindings selects the success of a call with several results")
+		c.reportAt(arm, diagnostics.MatchInvalidArm, "a list of bindings requires a call with several results as its subject")
 	case outcome != nil && len(outcome) != len(arm.Targets):
 		c.reportAt(arm, diagnostics.MatchInvalidArm, fmt.Sprintf("the call yields %s and the arm binds %d results", showAll(outcome), len(arm.Targets)))
 	}
@@ -1220,7 +1220,7 @@ func (c *checker) handled(s *syntax.Handled, sc *scope, r *routine, f flow) flow
 	if len(s.Arms) == 0 {
 		o := s.Origin
 		from := o.Start + strings.LastIndex(o.File.Text[o.Start:o.End], "handle")
-		c.fault(o, from, o.End, diagnostics.HandleMissingBody, "a handler contains one or more arms")
+		c.fault(o, from, o.End, diagnostics.HandleMissingBody, "a handler requires one or more arms")
 	}
 	results, hasValues := c.statementResults(s.Stmt)
 	compound := isCompound(s)
@@ -1229,13 +1229,13 @@ func (c *checker) handled(s *syntax.Handled, sc *scope, r *routine, f flow) flow
 	}
 	for _, arm := range s.Arms {
 		if arm.Kind == syntax.AnyArm && len(arm.Patterns) > 0 {
-			c.faultAt(arm, diagnostics.HandleAnyQualified, "any has no qualifier")
+			c.faultAt(arm, diagnostics.HandleAnyQualified, "any cannot have a qualifier")
 		}
 	}
 	if s.Exhaustive {
 		for _, arm := range s.Arms {
 			if arm.Kind == syntax.AnyArm {
-				c.faultAt(arm, diagnostics.HandleInvalidPattern, "an exhaustive handler has no any arm")
+				c.faultAt(arm, diagnostics.HandleInvalidPattern, "an exhaustive handler cannot have an any arm")
 			}
 		}
 	}
@@ -1256,7 +1256,7 @@ func (c *checker) handled(s *syntax.Handled, sc *scope, r *routine, f flow) flow
 		if arm.Kind == syntax.TypedArm {
 			t = c.resolveType(arm.Type, r.module)
 			if t != nil && !isError(t) {
-				c.faultAt(arm.Type, diagnostics.HandleInvalidPattern, fmt.Sprintf("a handler arm selects an error type and not %s", show(t)))
+				c.faultAt(arm.Type, diagnostics.HandleInvalidPattern, fmt.Sprintf("a handler arm must select an error type and not %s", show(t)))
 				t = nil
 			}
 		}
@@ -1586,12 +1586,12 @@ func region(s syntax.Stmt) *syntax.Block {
 	return nil
 }
 
-// isCompound reports whether a handler protects a block or a loop body, whose statements it recovers one at a time, and not one statement or one region.
+// isCompound reports whether a handler protects a block, a loop body, or the branches of an if, whose statements it recovers one at a time, and not one statement or one region.
 func isCompound(s *syntax.Handled) bool {
 	switch s.Stmt.(type) {
 	case *syntax.Block:
 		return region(s.Stmt) == nil
-	case *syntax.For, *syntax.CondFor, *syntax.IterFor:
+	case *syntax.For, *syntax.CondFor, *syntax.IterFor, *syntax.If:
 		return true
 	}
 	return false

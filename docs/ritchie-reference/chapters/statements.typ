@@ -92,11 +92,11 @@ that opens with a value is an expression statement (#secref(<statements-expressi
 
 A declaration without an initializer uses a variable-case name and introduces the
 name without a value. The compiler accepts a read when every path reaching
-it has initialized the variable (#link(<chap-types>)[Types]). Every
-multi-variable declaration has an `=`. A same-type list writes the type once and shares
-it across the names. A mixed list writes a type before each name. The
-right side is a value list, or a single call that produces one value per
-target. The number of values must match the number of targets.
+it has initialized the variable (#link(<chap-types>)[Types]). A same-type
+list writes the type once and shares it across the names. A mixed list
+writes a type before each name. The right side is a value list, or a single
+call that produces one value per target. The number of values must match
+the number of targets.
 
 ```ritchie
 Decimal balance                     // assigned on a later line, before any read

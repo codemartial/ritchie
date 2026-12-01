@@ -170,7 +170,7 @@ func (p *parser) send(arms bool) Expr {
 	case *Call, *ServiceCall, *QueryCall:
 	default:
 		o := x.Where()
-		p.failAt(o.Start, o.End, diagnostics.UnexpectedToken, "a send takes a call")
+		p.failAt(o.Start, o.End, diagnostics.UnexpectedToken, "a send requires a call")
 	}
 	s := &Send{X: x}
 	if arms && p.got(LBrace) {
@@ -231,11 +231,11 @@ func (p *parser) chain(n int) Expr {
 	op2 := p.next()
 	z := p.level(n - 1)
 	if !sameDirection(op1.Kind, op2.Kind) {
-		p.failAt(op2.Start, op2.End, diagnostics.InvalidChain, "a chained comparison uses operators of one direction")
+		p.failAt(op2.Start, op2.End, diagnostics.InvalidChain, "a chained comparison must use operators of one direction")
 	}
 	if p.atAny(ops) {
 		t := p.tok()
-		p.failAt(t.Start, t.End, diagnostics.InvalidChain, "a chained comparison has at most three operands")
+		p.failAt(t.Start, t.End, diagnostics.InvalidChain, "a chained comparison can have at most three operands")
 	}
 	return &Chain{Origin: p.org(start, ChainExpr), Operands: []Expr{x, y, z}, Ops: []string{op1.Text, op2.Text}}
 }
@@ -260,7 +260,7 @@ func (p *parser) postfix() Expr {
 		case Dot:
 			p.next()
 			if t := p.tok(); t.Kind == Constant {
-				p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a member name is a VARIABLE name; "+diagnostics.Code(t.Text)+" is a CONSTANT")
+				p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a member name must be a VARIABLE name; "+diagnostics.Code(t.Text)+" is a CONSTANT")
 			}
 			name := p.expect(Variable).Text
 			if p.at(LParen) {
@@ -357,7 +357,7 @@ func (p *parser) primary() Expr {
 func (p *parser) noRepeatedQualifier() {
 	if p.at(ColonColon) {
 		t := p.tok()
-		p.failAt(t.Start, t.End, diagnostics.RepeatedQualifier, "a name has at most one module qualifier")
+		p.failAt(t.Start, t.End, diagnostics.RepeatedQualifier, "a name can have at most one module qualifier")
 	}
 }
 
@@ -614,7 +614,7 @@ func (p *parser) slot(start, end int) Expr {
 	failed := !sub.recovered(0, func() {
 		x = sub.expr()
 		if !sub.at(EOF) {
-			sub.failAt(start, end, diagnostics.InterpolationInvalidExpression, "a slot holds one expression without assignment or handler")
+			sub.failAt(start, end, diagnostics.InterpolationInvalidExpression, "a slot must hold one expression without assignment or handler")
 		}
 	})
 	p.diags = append(p.diags, diags...)

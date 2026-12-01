@@ -399,6 +399,124 @@ var futureCases = []futureCase{
     print(wait a + wait b + c + misses)
 }
 `},
+	{"a handler on a block or on a loop whose arms supply or return known values is the arms of the send of each statement that it protects, and one with an arm that runs code waits for each read at its statement", gaugeService + `main() {
+    Int a = 9
+    {
+        a = @Gauge.level(1)
+        Int b = @Gauge.level(2)
+        a = a + b
+    } handle Unavailable! => 0
+    for id in [3, 4] {
+        Int c = @Gauge.level(id)
+        a = a + c
+    } handle any => { return }
+    {
+        Int d = @Gauge.level(5)
+        a = a + d
+    } handle any => {
+        a = a + 1
+        resume 0
+    }
+    print(a)
+}
+`, nil, false, `main() {
+    future<Int> a = 9
+    {
+        a = send @Gauge.level(1) {
+            case Unavailable! => 0
+        }
+        future<Int> b = send @Gauge.level(2) {
+            case Unavailable! => 0
+        }
+        a = wait a + wait b
+    }
+    for id in [3, 4] {
+        future<Int> c = send @Gauge.level(id) {
+            any! => return
+        }
+        a = wait a + wait c
+    }
+    {
+        Int d
+        match wait send @Gauge.level(5) {
+            case Int v => { d = v }
+            any! => {
+                a = wait a + 1
+                d = 0
+            }
+        }
+        a = wait a + d
+    }
+    join
+    print(wait a)
+}
+`},
+	{"the arms of the enclosing handlers that can select a failure of a read are the arms of its send when each supplies known values to the statement of the read or returns known values, and an arm that selects no failure of the read does not make it wait", gaugeService + `main() {
+    Int a = 9
+    Int d = 0
+    {
+        a = @Gauge.level(1) handle Unavailable! => 0
+        Int b = @Gauge.level(2) handle Unavailable! => 0
+        a = a + b
+    } handle Cancelled! => 5
+    {
+        if a > 0 {
+            Int c = @Gauge.level(3)
+            a = a + c
+        }
+    } handle any => { return }
+    {
+        Int e = @Gauge.level(4)
+        a = a + e / d
+    } handle {
+        Unavailable! => 0
+        DivisionByZero! => {
+            d = 1
+            resume a
+        }
+    }
+    print(a)
+}
+`, nil, false, `main() {
+    future<Int> a = 9
+    Int d = 0
+    {
+        a = send @Gauge.level(1) {
+            case Unavailable! => 0
+            case Cancelled! => 5
+        }
+        future<Int> b = send @Gauge.level(2) {
+            case Unavailable! => 0
+            case Cancelled! => 5
+        }
+        a = wait a + wait b
+    }
+    {
+        match {
+            case wait a > 0 => {
+                future<Int> c = send @Gauge.level(3) {
+                    any! => return
+                }
+                a = wait a + wait c
+            }
+        }
+    }
+    {
+        future<Int> e = send @Gauge.level(4) {
+            case Unavailable! => 0
+        }
+        match wait e / d {
+            case Int v => { a = wait a + v }
+            case DivisionByZero! e1 => {
+                d = 1
+                a = wait a
+            }
+        }
+    }
+    join
+    print(wait a)
+}
+`},
 	{"a store of an element, an append, a collection literal, and a loop over a collection of futures move, count uses no future, and a read whose type the store changes waits", gaugeService + `main() {
     Int[] xs = [@Gauge.level(1), 2]
     xs = append(xs, @Gauge.level(3))

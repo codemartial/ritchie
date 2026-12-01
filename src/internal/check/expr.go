@@ -242,7 +242,7 @@ func (c *checker) name(x *syntax.Name, sc *scope, r *routine) syntax.Type {
 				return nil
 			}
 			if holdsFuture(b.typ) && sc.captures(x.Name) {
-				c.faultAt(x, diagnostics.FutureMisplaced, "a closure captures no future")
+				c.faultAt(x, diagnostics.FutureMisplaced, "a closure cannot capture a future")
 				return nil
 			}
 			return c.read(x, b, r)
@@ -611,7 +611,7 @@ func (c *checker) closure(x *syntax.Closure, sc *scope, r *routine, want syntax.
 		case pin != nil:
 			t = pin.Params[i]
 		default:
-			c.faultAt(p, diagnostics.ParameterMissingType, "a closure parameter writes its type unless the closure is the value of a function-typed position")
+			c.faultAt(p, diagnostics.ParameterMissingType, "a closure parameter must write its type unless the closure is the value of a function-typed position")
 		}
 		if t == nil {
 			ok = false
@@ -652,7 +652,7 @@ func (c *checker) closure(x *syntax.Closure, sc *scope, r *routine, want syntax.
 			ft.Results = []syntax.Type{t}
 			inner.results = ft.Results
 		} else if len(inner.results) == 0 {
-			c.faultAt(x.Expr, diagnostics.ExpressionArity, "the closure returns nothing, so its body is a block")
+			c.faultAt(x.Expr, diagnostics.ExpressionArity, "the closure returns nothing, so its body must be a block")
 			return nil
 		} else if !Assignable(t, inner.results[0]) {
 			c.mismatch(x.Expr, t, inner.results[0])
@@ -854,7 +854,7 @@ func (c *checker) fieldRead(x *syntax.FieldRead, sc *scope, r *routine) syntax.T
 func (c *checker) field(x *syntax.FieldRead, recv syntax.Type, r *routine) syntax.Type {
 	from := x.X.Where().End
 	if _, ok := recv.(*syntax.Nullable); ok {
-		message := fmt.Sprintf("a member of a value of type %s is reached only after its absence is resolved", show(recv))
+		message := fmt.Sprintf("a member of a value of type %s can be reached only after its absence is resolved", show(recv))
 		if why := c.absence(x.X, r); why != "" {
 			message += ", and " + why
 		}
@@ -944,7 +944,7 @@ func (c *checker) indexRead(x *syntax.IndexRead, sc *scope, r *routine) syntax.T
 		c.p.callees[x] = &callee{kind: syntax.BuiltinFunction, op: c.indexed("[]", t, key)}
 		return t.Value
 	case *syntax.Nullable:
-		message := fmt.Sprintf("a value of type %s is indexed only after its absence is resolved", show(recv))
+		message := fmt.Sprintf("a value of type %s can be indexed only after its absence is resolved", show(recv))
 		if why := c.absence(x.X, r); why != "" {
 			message += ", and " + why
 		}
@@ -1085,7 +1085,7 @@ func (c *checker) entityOf(written syntax.Type, t syntax.Type, r *routine) *reso
 		return nil
 	}
 	if e.Module != r.module {
-		c.faultAt(written, diagnostics.ModuleUnpublished, "an entity is created and looked up only in its declaring module")
+		c.faultAt(written, diagnostics.ModuleUnpublished, "an entity can be created and looked up only in its declaring module")
 		return nil
 	}
 	return e
@@ -1146,7 +1146,7 @@ func (c *checker) condition(x syntax.Expr, sc *scope, r *routine) syntax.Type {
 		return t
 	}
 	if !Same(t, boolType) {
-		c.faultAt(x, diagnostics.TypeMismatch, fmt.Sprintf("a condition is a Bool and not %s", show(t)))
+		c.faultAt(x, diagnostics.TypeMismatch, fmt.Sprintf("a condition must be a Bool and not %s", show(t)))
 		return nil
 	}
 	return t
@@ -1164,7 +1164,7 @@ func (c *checker) coalesce(x *syntax.Coalesce, sc *scope, r *routine, want synta
 	}
 	n, ok := left.(*syntax.Nullable)
 	if !ok {
-		c.faultAt(x.Left, diagnostics.TypeMismatch, fmt.Sprintf("the left operand of ?? is a nullable and not %s", show(left)))
+		c.faultAt(x.Left, diagnostics.TypeMismatch, fmt.Sprintf("the left operand of ?? must be a nullable and not %s", show(left)))
 		return nil
 	}
 	if v := c.constantOf(x.Left, sc, r); v != nil && !isNoneLit(v) || c.p.collections[x.Left] != nil {
@@ -1176,7 +1176,7 @@ func (c *checker) coalesce(x *syntax.Coalesce, sc *scope, r *routine, want synta
 		return nil
 	}
 	if !Same(unwrap(right), n.Elem) {
-		c.faultAt(x.Right, diagnostics.TypeMismatch, fmt.Sprintf("the right operand of ?? has the base type %s and not %s", show(n.Elem), show(right)))
+		c.faultAt(x.Right, diagnostics.TypeMismatch, fmt.Sprintf("the right operand of ?? must have the base type %s and not %s", show(n.Elem), show(right)))
 		return nil
 	}
 	return right

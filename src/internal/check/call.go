@@ -101,13 +101,13 @@ func (c *checker) argValues(args []*syntax.Arg, rows []*builtin.Row) []syntax.Ex
 			c.faultAt(a, diagnostics.CallMixedArguments, "a positional argument cannot follow a named one")
 			return nil
 		case a.Name != "" && !named:
-			c.faultAt(a.Value, diagnostics.CallMixedArguments, "arguments are all positional or all named")
+			c.faultAt(a.Value, diagnostics.CallMixedArguments, "arguments must be all positional or all named")
 			return nil
 		case a.Name == "":
 			out[i] = a.Value
 			continue
 		case names == nil:
-			c.faultAt(a, diagnostics.CallMixedArguments, "a built-in takes positional arguments")
+			c.faultAt(a, diagnostics.CallMixedArguments, "a built-in requires positional arguments")
 			return nil
 		case at < 0:
 			c.faultAt(a, diagnostics.CallUnknownArgument, "no parameter is named "+a.Name)
@@ -147,7 +147,7 @@ func (c *checker) typeLevelCall(x *syntax.Call, callee *syntax.Name, sc *scope, 
 		return nil, false
 	}
 	if m.Level == resolve.InstanceLevel {
-		c.faultName(callee, from, callee.Name, diagnostics.CallReceiverKind, fmt.Sprintf("%s is an instance method and is called on a value", diagnostics.Code(callee.Name)))
+		c.faultName(callee, from, callee.Name, diagnostics.CallReceiverKind, fmt.Sprintf("%s is an instance method and must be called on a value", diagnostics.Code(callee.Name)))
 		return nil, false
 	}
 	if m.Decl == nil {
@@ -216,9 +216,9 @@ func (c *checker) matchParams(call syntax.Expr, args []*syntax.Arg, params []*sy
 	for i, a := range args {
 		if (a.Name != "") != named {
 			if named {
-				c.faultAt(a.Value, diagnostics.CallMixedArguments, "arguments are all positional or all named")
+				c.faultAt(a.Value, diagnostics.CallMixedArguments, "arguments must be all positional or all named")
 			} else {
-				c.faultAt(a, diagnostics.CallMixedArguments, "arguments are all positional or all named")
+				c.faultAt(a, diagnostics.CallMixedArguments, "arguments must be all positional or all named")
 			}
 			return false
 		}
@@ -270,7 +270,7 @@ func (c *checker) valueCall(x *syntax.Call, ft *syntax.FuncType, sc *scope, r *r
 	ok := true
 	for i, a := range x.Args {
 		if a.Name != "" {
-			c.faultAt(a, diagnostics.CallMixedArguments, "a function value takes positional arguments")
+			c.faultAt(a, diagnostics.CallMixedArguments, "a function value requires positional arguments")
 			return nil, false
 		}
 		if i >= len(ft.Params) {
@@ -300,7 +300,7 @@ func (c *checker) methodCall(x *syntax.MethodCall, sc *scope, r *routine) ([]syn
 	}
 	from := x.Receiver.Where().End
 	if _, ok := recv.(*syntax.Nullable); ok {
-		message := fmt.Sprintf("a method of a value of type %s is called only after its absence is resolved", show(recv))
+		message := fmt.Sprintf("a method of a value of type %s can be called only after its absence is resolved", show(recv))
 		if why := c.absence(x.Receiver, r); why != "" {
 			message += ", and " + why
 		}
@@ -327,7 +327,7 @@ func (c *checker) methodCall(x *syntax.MethodCall, sc *scope, r *routine) ([]syn
 		return nil, false
 	}
 	if m.Level == resolve.TypeLevel {
-		c.faultName(x, from, x.Name, diagnostics.CallReceiverKind, fmt.Sprintf("%s is a type-level method and is called on its type", diagnostics.Code(x.Name)))
+		c.faultName(x, from, x.Name, diagnostics.CallReceiverKind, fmt.Sprintf("%s is a type-level method and must be called on its type", diagnostics.Code(x.Name)))
 		return nil, false
 	}
 	if m.Decl == nil {
@@ -373,7 +373,7 @@ func (c *checker) serviceCall(x *syntax.ServiceCall, sc *scope, r *routine) ([]s
 func (c *checker) dotMember(x *syntax.DotMember, sc *scope, r *routine, want syntax.Type) ([]syntax.Type, bool) {
 	named, ok := unwrap(want).(*syntax.Named)
 	if !ok {
-		c.faultAt(x, diagnostics.TypeContextRequired, "a leading-dot member resolves against the named type written to its left")
+		c.faultAt(x, diagnostics.TypeContextRequired, "a leading-dot member requires a named type written to its left")
 		return nil, false
 	}
 	ref := &syntax.Name{Origin: x.Origin, Owner: named, Name: x.Name}
@@ -412,7 +412,7 @@ func (c *checker) construct(x *syntax.Construct, sc *scope, r *routine) syntax.T
 		catalog := e != nil && e.Kind == resolve.ErrorKind && builtinName(named) != "Error!"
 		switch {
 		case catalog && !c.kernel && !c.debug:
-			c.faultAt(x, diagnostics.ErrorCatalogConstruction, fmt.Sprintf("%s is a catalog error, which application code constructs only in a build with --debug", diagnostics.Code(show(t))))
+			c.faultAt(x, diagnostics.ErrorCatalogConstruction, fmt.Sprintf("%s is a catalog error, which application code can construct only in a build with --debug", diagnostics.Code(show(t))))
 			return nil
 		case catalog && len(x.Args) == 0:
 			return named
@@ -421,7 +421,7 @@ func (c *checker) construct(x *syntax.Construct, sc *scope, r *routine) syntax.T
 		return nil
 	}
 	if e.Module != r.module {
-		c.faultAt(x, diagnostics.ModuleUnpublished, fmt.Sprintf("a literal of %s is written only in module %s", e.Name, e.Module))
+		c.faultAt(x, diagnostics.ModuleUnpublished, fmt.Sprintf("a literal of %s can be written only in module %s", e.Name, e.Module))
 		return nil
 	}
 	if !c.initList(x, x.Args, resolve.FieldsOf(e.Decl), e, sc, r) {
@@ -438,7 +438,7 @@ func (c *checker) initList(x syntax.Expr, args []*syntax.Arg, fields []*syntax.F
 	supplied := map[string]bool{}
 	for i, a := range args {
 		if (a.Name != "") != named {
-			c.faultAt(a, diagnostics.CallMixedArguments, "an initializer is all positional or all named")
+			c.faultAt(a, diagnostics.CallMixedArguments, "an initializer must be all positional or all named")
 			return false
 		}
 		var f *syntax.Field
@@ -543,7 +543,7 @@ func (c *checker) builtinCall(x syntax.Expr, rows []*builtin.Row, args []syntax.
 	}
 	for i, t := range types {
 		if isNone(t) && i < len(args) {
-			c.faultAt(args[i], diagnostics.TypeMismatch, "none has a type only where a nullable type is required")
+			c.faultAt(args[i], diagnostics.TypeMismatch, "none can be typed only where a nullable type is required")
 			return nil, false
 		}
 	}
@@ -567,7 +567,7 @@ func (c *checker) builtinCall(x syntax.Expr, rows []*builtin.Row, args []syntax.
 			case first == nil:
 				first = types[i]
 			case !Same(types[i], first):
-				c.faultAt(a, diagnostics.TypeMismatch, fmt.Sprintf("every typed operand of range has the type %s and not %s", show(first), show(types[i])))
+				c.faultAt(a, diagnostics.TypeMismatch, fmt.Sprintf("every typed operand of range must have the type %s and not %s", show(first), show(types[i])))
 				return nil, false
 			}
 		}

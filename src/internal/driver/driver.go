@@ -221,7 +221,7 @@ func RunMain(args []string, h Host) int {
 	}
 	if slices.ContainsFunc(inv.inputs, func(in string) bool { return strings.HasSuffix(in, BundleSuffix) }) {
 		if len(inv.inputs) != 1 {
-			return inv.failure("a " + BundleSuffix + " bundle is the only input of a run")
+			return inv.failure("a " + BundleSuffix + " bundle must be the only input of a run")
 		}
 		status, err := runBundle(inv.path(inv.inputs[0]), h, programArgs)
 		if err != nil {
