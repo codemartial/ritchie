@@ -58,7 +58,7 @@ var variantCases = map[string][]struct {
 	},
 }
 
-func TestEachVariantOfARowGivesTheResultsOfItsBaseFunction(t *testing.T) {
+func TestRowVariantsMatchBaseFunction(t *testing.T) {
 	for _, r := range Rows {
 		for _, v := range []struct {
 			variant Variant

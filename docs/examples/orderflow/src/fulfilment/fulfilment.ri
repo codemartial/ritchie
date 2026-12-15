@@ -1,0 +1,135 @@
+State {
+    PLACED,
+    RESERVED,
+    PAID,
+    SHIPPED,
+    REJECTED_STOCK,
+    REJECTED_PAYMENT
+}
+
+// An order reaches only one of the final states.
+State.rank() -> Int {
+    match self {
+        case State.PLACED => return 1
+        case State.RESERVED => return 2
+        case State.PAID => return 3
+        any => return 4
+    }
+}
+
+State.final() -> Bool {
+    return self.rank() == 4
+}
+
+$Progress { unique Int order, State state }
+
+// An earlier state can arrive after a later one.
+$Progress.advance(State state) {
+    if state.rank() > self.state.rank() {
+        self.state = state
+    }
+}
+
+$Progress.state() -> State {
+    return self.state
+}
+
+%Progress.inState(State state) {
+    from  $Progress p
+    where p.state == state
+    sort  p.order
+}
+
+%StateCount { State state, Int orders }
+
+%byState() -> %StateCount {
+    from   $Progress p
+    group  by p.state
+    select { state: p.state, orders: count(p) }
+    sort   state
+}
+
+%Revenue { String customer, Decimal revenue }
+
+%revenue() -> %Revenue {
+    from   orders::%OrderLine l, $Progress p
+    where  p.order == l.number \
+        and p.state == State.SHIPPED
+    group  by l.customer
+    select {
+        customer: l.customer,
+        revenue: sum(l.total)
+    }
+    sort   revenue desc, customer
+}
+
+@Fulfilment {}
+
+record(Int order, State state) {
+    $Progress p = $Progress[order: order] \
+        else create $Progress { state: state }
+    // A created progress already holds the state.
+    p.advance(state)
+}
+
+@Fulfilment.placed(Placed e) \
+    <~ orders::Orders {
+    record(e.order, State.PLACED)
+}
+
+@Fulfilment.reserved(Reserved e) \
+    <~ inventory::Inventory {
+    record(e.order, State.RESERVED)
+}
+
+@Fulfilment.refused(OutOfStock e) \
+    <~ inventory::Inventory {
+    record(e.order, State.REJECTED_STOCK)
+}
+
+@Fulfilment.paid(Paid e) \
+    <~ billing::Billing {
+    record(e.order, State.PAID)
+}
+
+// The stock returns before the order is final.
+@Fulfilment.unpaid(PaymentFailed e) \
+    <~ billing::Billing {
+    inventory::@Inventory.release(e.order)
+    record(e.order, State.REJECTED_PAYMENT)
+}
+
+@Fulfilment.shipped(Shipped e) \
+    <~ shipping::Shipping {
+    record(e.order, State.SHIPPED)
+}
+
+@Fulfilment.state(Int order) -> State {
+    return $Progress[order: order].state()
+}
+
+@Fulfilment.inState(State state) -> Int[] {
+    Int[] numbers = []
+    for p in %Progress.inState(state) {
+        numbers = append(numbers, p.order)
+    }
+    return numbers
+}
+
+@Fulfilment.summary() -> String[] {
+    String[] lines = []
+    for c in %byState() {
+        String line = f"{c.state}: {c.orders}"
+        lines = append(lines, line)
+    }
+    return lines
+}
+
+@Fulfilment.revenue() -> String[] {
+    String[] lines = []
+    for r in %revenue() {
+        String line = f"{r.customer}: {r.revenue}"
+        lines = append(lines, line)
+    }
+    return lines
+}

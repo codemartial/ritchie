@@ -1,0 +1,7 @@
+[modules]
+orders = "src/orders"
+inventory = "src/inventory"
+billing = "src/billing"
+shipping = "src/shipping"
+fulfilment = "src/fulfilment"
+app = "src/app"

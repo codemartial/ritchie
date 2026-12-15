@@ -26,7 +26,7 @@ const (
 	elements
 )
 
-// flights is what the rewrite of futures decides for the bodies of a program after phase A: the reads that a send hands to the runtime, the expressions of a future type that stay futures because their use is a move, the reads of an element under a handler, which read the values of their collection, because the handler lowering makes the read the subject of an outcome match, the arms of the reads whose handler belongs to their future, what each local holds, the locals that hold no future because a closure reads them or a statement writes a place inside them, the local collections that hold no future of their whole value because a statement stores to an element of them, the declarations that a store with such a handler takes the place of, the calls that are effects among the expressions that phase B built, and for each parameter that holds a future the local that holds it in its place, because no parameter has a future type.
+// flights is what the rewrite of futures decides for the bodies of a program after phase A, where sent holds the reads that a send hands to the runtime, kept holds the expressions of a future type that stay futures because their use is a move, valued holds the reads of an element under a handler, which read the values of their collection, because the handler lowering makes the read the subject of an outcome match, arms holds the arms of the reads whose handler belongs to their future, held gives what each local holds, fixed holds the locals that hold no future because a closure reads them or a statement writes a place inside them, indexed holds the local collections that hold no future of their whole value because a statement stores to an element of them, merged and dropped hold the declarations that a store with such a handler takes the place of, effects holds the calls that are effects among the expressions that phase B built, and shadows gives for each parameter that holds a future the local that holds it in its place, because no parameter has a future type.
 type flights struct {
 	p          *check.Program
 	sequential bool
@@ -50,7 +50,7 @@ func newFlights(p *check.Program, sequential bool, inline map[*syntax.Handled]bo
 		merged: map[*syntax.Store][]*syntax.VarTarget{}, dropped: map[syntax.Stmt]bool{}, effects: map[syntax.Expr]bool{}, shadows: map[local]string{}}
 }
 
-// pass is one walk of a body under the holdings found so far: the handlers that enclose the statement being walked, for each statement the number of those handlers, counted from the innermost, that recover the statement itself, whether the statement stands in a handler arm, the result types of the routine, the reads that an effect of their own statement follows, and whether the walk found a new holding.
+// pass is one walk of a body under the holdings found so far, where hs holds the handlers that enclose the statement being walked, recovers gives for each statement the number of those handlers, counted from the innermost, that recover the statement itself, orig is set when the statement stands in a handler arm, blocked holds the reads that an effect of their own statement follows, and grew reports whether the walk found a new holding.
 type pass struct {
 	*flights
 	b        *outcomes
@@ -232,7 +232,7 @@ func (w *pass) moves(x syntax.Expr, t syntax.Type) bool {
 	return f != nil && check.Same(f, t)
 }
 
-// futures reports whether a value put into a collection place of a type holds a future as an element: a local collection of futures of the type, or a collection literal one of whose elements is a move, and marks the elements that are moves.
+// futures reports whether a value put into a collection place of a type holds a future as an element, which is the case for a local collection of futures of the type and for a collection literal one of whose elements is a move, and marks the elements that are moves.
 func (w *pass) futures(x syntax.Expr, t syntax.Type, mark bool) bool {
 	elem := element(t)
 	if elem == nil {
@@ -296,7 +296,7 @@ func (w *pass) appended(target, x syntax.Expr) syntax.Expr {
 	return c.Args[1].Value
 }
 
-// store records the stores of a declaration or a store into its targets: the results of one read into several locals, an element of a local collection, or one value for each target.
+// store records the stores of a declaration or a store into its targets, which take the results of one read into several locals, an element of a local collection, or one value for each target.
 func (w *pass) store(targets, values []syntax.Expr, at func(i int) (local, syntax.Type, bool)) {
 	if len(values) == 1 && len(targets) > 1 {
 		rs := w.p.Results(values[0])
@@ -816,13 +816,13 @@ func (fl *flights) targets(ts []*syntax.VarTarget) []*syntax.VarTarget {
 	for i, t := range ts {
 		out[i] = t
 		if w := fl.futureType(t.Type, fl.held[local{t, t.Name}]); w != t.Type {
-			out[i] = &syntax.VarTarget{Origin: t.Origin, Type: w, Name: t.Name}
+			out[i] = &syntax.VarTarget{Origin: t.Origin, Type: w, Name: t.Name, Implied: t.Implied}
 		}
 	}
 	return out
 }
 
-// rewrite returns the kernel form of a sub-expression that the rewrite of futures changes, with its operands rebuilt by inner: a read as a send, alone when its future stays in flight and under a wait otherwise, any other expression of a future type that does not stay a future under a wait, a parameter that holds a future as the local that stands for it, and a call that is an effect recorded as one.
+// rewrite returns the kernel form of a sub-expression that the rewrite of futures changes, with its operands rebuilt by inner, where a read becomes a send, alone when its future stays in flight and under a wait otherwise, any other expression of a future type that does not stay a future goes under a wait, a parameter that holds a future becomes the local that stands for it, and a call that is an effect is recorded as one.
 func (fl *flights) rewrite(y syntax.Expr, inner func(syntax.Expr) syntax.Expr) (syntax.Expr, bool) {
 	o := y.Where()
 	if l, ok := fl.local(y); ok && fl.shadows[l] != "" {

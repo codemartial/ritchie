@@ -19,6 +19,8 @@ var (
 	byteType    = named("Byte")
 	errorType   = named("Error!")
 	noneType    = named("none")
+	uuidType    = named("UUId")
+	endpoint    = named("endpoint")
 	bytesType   = &syntax.Array{Elem: byteType}
 )
 
@@ -126,7 +128,7 @@ func Same(a, b syntax.Type) bool {
 	return false
 }
 
-// Assignable reports whether a value of one type stands where another is required: the same type, a narrower signed integer, a value injected into its nullable, an error type where Error! is required, or a value or a collection of values where a future or a collection of futures of the same type is required, which then holds the values.
+// Assignable reports whether a value of one type stands where another is required, which holds for the same type, for a narrower signed integer, for a value injected into its nullable, for an error type where Error! is required, for a value where a future of a type that it stands for is required, and for a collection of values where a collection of futures of the same type is required, which then hold the values.
 func Assignable(from, to syntax.Type) bool {
 	if from == nil || to == nil {
 		return false
@@ -135,7 +137,7 @@ func Assignable(from, to syntax.Type) bool {
 		return true
 	}
 	if f, ok := to.(*syntax.Future); ok {
-		return Same(from, f.Elem)
+		return Assignable(from, f.Elem)
 	}
 	if Futures(to) && !Futures(from) {
 		return Same(from, Waited(to))

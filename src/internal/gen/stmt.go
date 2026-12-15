@@ -27,6 +27,7 @@ type fn struct {
 	caught  []string
 	relayed map[string]string
 	self    syntax.Type
+	entity  bool
 	copies  []entryCopy
 	group   string
 	leaves  bool
@@ -111,15 +112,27 @@ func (e *emitter) routine(d *syntax.Func) {
 	if en.Owner != nil {
 		owner = en.Owner.Name
 	}
-	f := &fn{e: e, out: &e.decls, module: module, loc: e.location(module, owner, d.Name)}
+	f := &fn{e: e, out: &e.decls, module: module, loc: e.location(module, owner, d.Name), entity: en.Routine == resolve.EntityMethod}
 	f.push()
 	params := []string{invocation + " rlr.Invocation"}
+	if f.entity && e.p.Creates(d) {
+		params = append(params, creation+" *entity.Creation")
+	}
 	var args []string
 	for _, p := range d.Params {
 		t := e.t.Type(p.Type)
 		f.scopes[0][p.Name] = t
-		params = append(params, localName(p.Name)+" "+e.goType(t))
-		args = append(args, fmt.Sprintf("rlr.Argument{Name: %q, Value: %s}", p.Name, e.display(t, localName(p.Name))))
+		g, v := e.goType(t), localName(p.Name)
+		if e.p.Participant(p) {
+			owner := typeName(en.Owner.Module, en.Owner.Name)
+			if _, array := t.(*syntax.Array); array {
+				g, v = "[]*"+owner, identifiersName(en.Owner.Module, en.Owner.Name)+"("+v+")"
+			} else {
+				g, v = "*"+owner, v+"."+identifier
+			}
+		}
+		params = append(params, localName(p.Name)+" "+g)
+		args = append(args, fmt.Sprintf("rlr.Argument{Name: %q, Value: %s}", p.Name, e.display(t, v)))
 	}
 	f.raiser = fmt.Sprintf("rlr.Snapshot(%s)", strings.Join(append([]string{strconv.Itoa(f.loc)}, args...), ", "))
 	for _, r := range d.Results {
@@ -179,7 +192,7 @@ func (f *fn) passOn(err string, callee *syntax.Func) string {
 
 // extend returns a received error with the propagation step of this routine, which a system error that a service call raised here does not add.
 func (f *fn) extend(received string, callee *syntax.Func) string {
-	if f.e.remote(callee) {
+	if f.remote(callee) {
 		return fmt.Sprintf("rlr.Leave(%s, %d)", received, f.loc)
 	}
 	return fmt.Sprintf("rlr.Bubble(%s, %d)", received, f.loc)
@@ -187,7 +200,7 @@ func (f *fn) extend(received string, callee *syntax.Func) string {
 
 // received returns the error of a failed call as this routine receives it, with the callee module's history compacted when the callee is declared in another module, and a system error of a service call raised here.
 func (f *fn) received(err string, callee *syntax.Func) string {
-	if f.e.remote(callee) {
+	if f.remote(callee) {
 		return f.arrived(err)
 	}
 	x := err + ".(rlr.RitchieError)"
@@ -286,7 +299,7 @@ func (f *fn) stmt(s syntax.Stmt) {
 	}
 }
 
-// varDecl declares each target after evaluating the values, from one value per target or from the results of one call, and needs no read of its own, because the checker rejects an unread local, except for a constant, every use of which the lowering may have substituted.
+// varDecl declares each target after evaluating the values, from one value per target or from the results of one call, and needs no read of its own, because the checker rejects an unread local, except for a constant, every use of which the lowering may have substituted, and for a variable that the parser declared for a get-or-create with a then block.
 func (f *fn) varDecl(s *syntax.VarDecl) {
 	if k, ok := f.kept[s]; ok && k.n > 0 {
 		t := s.Targets[0]
@@ -309,7 +322,7 @@ func (f *fn) varDecl(s *syntax.VarDecl) {
 	}
 	for i, t := range s.Targets {
 		_, future := types[i].(*syntax.Future)
-		f.declare(t.Name, types[i], future || syntax.ClassifyBare(t.Name) == syntax.Constant)
+		f.declare(t.Name, types[i], future || t.Implied || syntax.ClassifyBare(t.Name) == syntax.Constant)
 	}
 }
 
@@ -653,7 +666,7 @@ func (f *fn) ret(s *syntax.Return) {
 	f.line("return %s", strings.Join(append(values, "nil"), ", "))
 }
 
-// match writes a match: an outcome match when its subject is a fallible operation and an arm selects an outcome, the evaluation of a subject that only an any arm follows, a value match, or a match without a subject.
+// match writes a match as an outcome match when its subject is a fallible operation and an arm selects an outcome, as the evaluation of a subject that only an any arm follows, as a value match, or as a match without a subject.
 func (f *fn) match(s *syntax.Match) {
 	switch {
 	case s.Subject == nil:
@@ -667,6 +680,8 @@ func (f *fn) match(s *syntax.Match) {
 			f.line("_ = %s", f.expr(s.Subject))
 		}
 		f.armBody(s.Arms[0], "", false)
+	case f.e.streamOf(f.e.p.TypeOf(s.Subject)) != nil:
+		f.eventMatch(s)
 	default:
 		t := f.e.p.TypeOf(s.Subject)
 		subject := f.stableExpr(s.Subject)
@@ -680,7 +695,7 @@ func (f *fn) plainArm(arm *syntax.Arm) { f.armBody(arm, "", false) }
 // fallible reports whether an expression has a form whose evaluation can fail with an outcome of its own.
 func fallible(x syntax.Expr) bool {
 	switch x := x.(type) {
-	case *syntax.Prim, *syntax.Format, *syntax.IndexRead, *syntax.Slice, *syntax.Call, *syntax.MethodCall, *syntax.ServiceCall:
+	case *syntax.Prim, *syntax.Format, *syntax.IndexRead, *syntax.Slice, *syntax.Call, *syntax.MethodCall, *syntax.ServiceCall, *syntax.Create, *syntax.Lookup, *syntax.GetOrCreate, *syntax.QueryCall, *syntax.Publish:
 		return true
 	case *syntax.Wait:
 		_, sent := x.X.(*syntax.Send)
@@ -892,11 +907,15 @@ func (f *fn) outcome(s *syntax.Match) {
 	}
 }
 
-// resultTypes returns the result types of a fallible operation: those of a call, or the one type of an operator, index, slice, or formatted string.
+// resultTypes returns the result types of a fallible operation: those of a call or of a get-or-create that yields whether it created the instance, or the one type of any other operation.
 func (f *fn) resultTypes(x syntax.Expr) []syntax.Type {
 	switch x.(type) {
 	case *syntax.Call, *syntax.MethodCall, *syntax.ServiceCall, *syntax.Wait:
 		return f.e.p.Results(x)
+	case *syntax.GetOrCreate:
+		if rs := f.e.p.Results(x); len(rs) > 0 {
+			return rs
+		}
 	}
 	return []syntax.Type{f.e.p.TypeOf(x)}
 }
@@ -945,6 +964,11 @@ func (f *fn) closure(x *syntax.Closure) string {
 				inner.scopes[0][n.Name] = t
 			}
 		case *syntax.Self:
+			if en := f.e.entityOf(f.self); en != nil && !captured["self"] {
+				captured["self"] = true
+				names, types, values = append(names, "self"), append(types, "*"+typeName(en.Module, en.Name)), append(values, "self")
+				inner.self = f.self
+			}
 			if !captured["self"] && f.self != nil {
 				captured["self"] = true
 				g := f.e.goType(f.self)

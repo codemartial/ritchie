@@ -1,0 +1,117 @@
+// A member is known by name.
+Owner := String
+
+Tier { BASIC, GOLD }
+
+Tier.fee() -> Decimal {
+    return self == Tier.GOLD ? 0.00 : 1.50
+}
+
+// A wallet owes its fee for this many periods.
+Int PERIODS = 3
+
+Short! { Decimal balance, Decimal amount }
+
+$Wallet {
+    unique Owner owner
+    Tier tier
+    Decimal balance = 0.00
+    Decimal owed = 0.00
+    Int periods = 0
+}
+
+// A commit that breaks this raises Rejected!.
+$Wallet.__invariants() -> Bool {
+    return self.balance >= 0.00
+}
+
+// Each event is keyed by its wallet identity.
+Ledger~> {
+    Opened { $Wallet# wallet }
+    Credited {
+        $Wallet# wallet
+        Decimal amount
+        Decimal balance
+    }
+    Debited {
+        $Wallet# wallet
+        Decimal amount
+        Decimal balance
+    }
+}
+
+Payments~> {
+    Paid {
+        Owner payer
+        Owner payee
+        Decimal amount
+    }
+}
+
+Fees~> {
+    Due { $Wallet# wallet }
+}
+
+// A wallet and its first events commit together.
+$Wallet.open(Owner owner, Tier tier) {
+    $Wallet w = create $Wallet {
+        owner: owner
+        tier: tier
+    }
+    Ledger~>Opened { wallet: w.id }
+    Fees~>Due { wallet: w.id } every 100ms
+}
+
+$Wallet.credit(Decimal amount) -> Decimal {
+    self.balance += amount
+    Ledger~>Credited {
+        wallet: self.id
+        amount: amount
+        balance: self.balance
+    }
+    return self.balance
+}
+
+// Both wallets and all events commit together.
+$Wallet.pay(
+    $Wallet to, Decimal amount
+) -> Decimal | Short! {
+    if amount > self.balance {
+        return Short! {
+            balance: self.balance
+            amount: amount
+        }
+    }
+    self.balance -= amount
+    Ledger~>Debited {
+        wallet: self.id
+        amount: amount
+        balance: self.balance
+    }
+    to.credit(amount)
+    Payments~>Paid {
+        payer: self.owner
+        payee: to.owner
+        amount: amount
+    }
+    return self.balance
+}
+
+// A Due accepted before the cancel is ignored.
+$Wallet.accrue() {
+    if self.periods == PERIODS {
+        return
+    }
+    self.owed += self.tier.fee()
+    self.periods += 1
+    if self.periods == PERIODS {
+        Fees~>Due.cancel(self.id)
+    }
+}
+
+$Wallet.line() -> String {
+    String held = f"balance {self.balance}"
+    String fees = f"fees owed {self.owed}"
+    String time = f"after {self.periods} periods"
+    return f"{self.owner}: {held}, {fees} {time}"
+}

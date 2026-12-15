@@ -42,7 +42,7 @@ func (m *Modes) Refers(s *syntax.IterFor) bool { return m != nil && m.refers[s] 
 // Snapshot reports whether an iterator loop walks an independent copy of its source.
 func (m *Modes) Snapshot(s *syntax.IterFor) bool { return m != nil && m.snapshots[s] }
 
-// owner is the state of the ownership analysis of one kernel program: the table, the parameters of each routine that its body leaves unmutated, the units, the unit of each routine, and the iterator loops over a place.
+// owner is the state of the ownership analysis of one kernel program, where lent holds the parameters of each routine that its body leaves unmutated, routine gives the unit of each routine, and loops holds the iterator loops over a place.
 type owner struct {
 	p       *Program
 	modes   *Modes
@@ -52,7 +52,7 @@ type owner struct {
 	loops   []*hold
 }
 
-// unit is one routine or closure under analysis: the routine, which encloses the closure of a closure unit, its statements, whether self is a struct that the routine can change in place, the declarations of a closure, the operands that can be consumed, the results that can be, the declarations that can share their value, and the iterator loops that enclose the statement being recorded.
+// unit is one routine or closure under analysis, where fn encloses the closure of a closure unit, self reports whether self is a struct that the routine can change in place, declared holds the declarations of a closure, sites and results hold the operands and the results that can be consumed, shares holds the declarations that can share their value, and held holds the iterator loops that enclose the statement being recorded.
 type unit struct {
 	o        *owner
 	fn       *syntax.Func
@@ -79,7 +79,7 @@ type statement struct {
 	before []syntax.Expr
 }
 
-// site is one operand that reads a fixed place of a root that its unit owns: the operation that takes it, or nil when its statement does, whether it is the first operand of a built-in with an in-place function, whether that built-in call is the one value of its statement, so that its failure leaves the storage as it was and no later operation of the statement can fail, whether the in-place function leaves every element of the operand as it was, whether a read reaches the operand when its statement fails, the enclosing iterator loops whose source the place can hold, which walk an independent copy when the operand is consumed, whether an enclosing iterator loop bars the consumption, because it walks futures or its variable refers to an element that the place lies in, and whether the analysis found it consumed.
+// site is one operand that reads a fixed place of a root that its unit owns, where call is the operation that takes it, or nil when its statement does, inPlace reports whether it is the first operand of a built-in with an in-place function, whole reports whether that built-in call is the one value of its statement, so that its failure leaves the storage as it was and no later operation of the statement can fail, keeps reports whether the in-place function leaves every element of the operand as it was, failing reports whether a read reaches the operand when its statement fails, held holds the enclosing iterator loops whose source the place can hold, which walk an independent copy when the operand is consumed, bound reports whether an enclosing iterator loop bars the consumption, because it walks futures or its variable refers to an element that the place lies in, and taken reports whether the analysis found it consumed.
 type site struct {
 	x       syntax.Expr
 	at      place
@@ -225,7 +225,7 @@ func constant(r root) bool {
 	return false
 }
 
-// owned reports whether a unit owns the storage of a root, so that a read of a place at the root can be consumed: self in a unit that can change it in place, a local that a closure captured, a parameter that the routine mutates, the copied variable of an iterator loop that does not refer to its element, and every other local that is no constant.
+// owned reports whether a unit owns the storage of a root, so that a read of a place at the root can be consumed, which holds for self in a unit that can change it in place, for a local that a closure captured, for a parameter that the routine mutates and that is no participant of an entity method, for the copied variable of an iterator loop that does not refer to its element and does not visit participants, and for every other local that is no constant.
 func (u *unit) owned(r root) bool {
 	switch {
 	case r.self:
@@ -237,10 +237,13 @@ func (u *unit) owned(r root) bool {
 	}
 	switch d := r.decl.(type) {
 	case *syntax.Param:
+		if u.o.p.parts[d] {
+			return false
+		}
 		i := slices.Index(u.fn.Params, d)
 		return u.closure != nil || i < 0 || !u.o.lends(u.fn)[i]
 	case *syntax.IterFor:
-		return r.name == copied(u.o.p, d) && !u.o.modes.refers[d]
+		return r.name == copied(u.o.p, d) && !u.o.modes.refers[d] && !u.o.p.Instances(d.Source)
 	}
 	return true
 }
@@ -316,7 +319,7 @@ func (o *owner) lends(fn *syntax.Func) []bool {
 	return out
 }
 
-// borrows reports whether a call of a routine passes the argument at a position without a copy: the routine leaves the parameter unmutated, the argument is a place at a local, at a constant whose value is a collection, or at self in a unit that can change it in place, the receiver of the call does not start at the root of the argument, and no other operand of the call writes that root.
+// borrows reports whether a call of a routine passes the argument at a position without a copy, which requires that the routine leaves the parameter unmutated, that the argument is a place at a local, at a constant whose value is a collection, or at self in a unit that can change it in place, that the receiver of the call does not start at the root of the argument, and that no other operand of the call writes that root.
 func (u *unit) borrows(i int, xs []syntax.Expr, fn *syntax.Func, recv syntax.Expr) bool {
 	o := u.o
 	if i >= len(fn.Params) || !o.lends(fn)[i] {
@@ -552,9 +555,12 @@ func (o *owner) catches(arm *syntax.Arm) bool {
 	return arm.Kind == syntax.AnyErrorArm || arm.Kind == syntax.TypedArm && isError(o.p.Table.Type(arm.Type))
 }
 
-// exhaustive reports whether one arm of a match runs for every value of its subject, or for every evaluation of a match without a subject.
+// exhaustive reports whether one arm of a match runs for every value of its subject, or for every evaluation of a match without a subject, where the arms of a match on a value of a stream that select every event of the stream together run for every value.
 func (o *owner) exhaustive(s *syntax.Match) bool {
 	none := slices.ContainsFunc(s.Arms, func(arm *syntax.Arm) bool { return arm.Kind == syntax.NoneArm })
+	if subject := o.p.types[s.Subject]; o.p.Table.EventsOf(subject) != nil && len(o.p.unselected(s, subject)) == 0 {
+		return true
+	}
 	return slices.ContainsFunc(s.Arms, func(arm *syntax.Arm) bool {
 		switch arm.Kind {
 		case syntax.AnyArm, syntax.ResultsArm:
@@ -566,7 +572,7 @@ func (o *owner) exhaustive(s *syntax.Match) bool {
 	})
 }
 
-// clean reports whether no other operand of the statement of a site reads storage of the site after the operation of the site takes it: an operand that overlaps the place of the site stands inside another operand of that operation or inside an index operand of a target, which the statement evaluates before its values, or is another operand of that operation whose type is of the flat copy class, because the operation takes its operands after it has evaluated them all, or the in-place function of the site leaves every element of its operand as it was and no receiver takes the storage of the other operand, and no method call of the statement can change the place or a root that a computation of the place reads.
+// clean reports whether no other operand of the statement of a site reads storage of the site after the operation of the site takes it, which holds when every operand that overlaps the place of the site stands inside another operand of that operation or inside an index operand of a target, which the statement evaluates before its values, or is another operand of that operation whose type is of the flat copy class, because the operation takes its operands after it has evaluated them all, or the in-place function of the site leaves every element of its operand as it was and no receiver takes the storage of the other operand, and when no method call of the statement can change the place or a root that a computation of the place reads.
 func (u *unit) clean(s *site) bool {
 	p := u.o.p
 	ok := true
@@ -703,7 +709,7 @@ func (o *owner) alters(stmts []syntax.Stmt, at place, open map[*syntax.Func]bool
 	return false, false
 }
 
-// changes reports whether a statement, outside its closures, can change a part of the value of a place: a store to a part, a call of a method that can change its receiver on a part, or such a call on a receiver that holds the place, when the callee is not known or its body changes a part of that place of its receiver before it replaces it.
+// changes reports whether a statement, outside its closures, can change a part of the value of a place by a store to a part, by a call of a method that can change its receiver on a part, or by such a call on a receiver that holds the place, when the callee is not known or its body changes a part of that place of its receiver before it replaces it.
 func (o *owner) changes(s syntax.Stmt, at place, open map[*syntax.Func]bool) bool {
 	part := func(to place) bool { return len(to.steps) > len(at.steps) && to.within(at) }
 	found := false

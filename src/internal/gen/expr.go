@@ -25,18 +25,26 @@ type attempt struct {
 
 // expr returns the Go expression of a single-valued kernel expression, writing the statements its evaluation needs before it.
 func (f *fn) expr(x syntax.Expr) string {
+	if ix, ok := x.(*syntax.IndexRead); ok && f.e.p.Instances(ix.X) {
+		return f.instance(x) + "." + identifier
+	}
 	switch x := x.(type) {
 	case *syntax.Lit:
 		return f.e.literal(x, f.e.p.TypeOf(x))
+	case *syntax.Endpoint:
+		return f.e.endpoint(x)
 	case *syntax.Name:
 		return f.name(x)
 	case *syntax.Self:
+		if f.e.entityOf(f.self) != nil {
+			return "self." + identifier
+		}
 		return "(*self)"
 	case *syntax.Prim:
 		return f.prim(x)
 	case *syntax.Logical:
 		return f.logical(x)
-	case *syntax.Format, *syntax.Call, *syntax.MethodCall, *syntax.ServiceCall, *syntax.IndexRead, *syntax.Slice:
+	case *syntax.Format, *syntax.Call, *syntax.MethodCall, *syntax.ServiceCall, *syntax.IndexRead, *syntax.Slice, *syntax.Create, *syntax.Lookup, *syntax.GetOrCreate, *syntax.QueryCall, *syntax.Publish:
 		a := f.attempt(x, true)
 		f.propagate(a)
 		return a.results[0]
@@ -67,9 +75,6 @@ func (f *fn) expr(x syntax.Expr) string {
 		return f.dict(x)
 	case *syntax.FieldRead:
 		return f.payload(x, f.field(x))
-	case *syntax.Create, *syntax.Lookup, *syntax.QueryCall:
-		f.e.unsupported(x)
-		return "nil"
 	default:
 		panic(fmt.Sprintf("gen: unexpected expression %T", x))
 	}
@@ -130,6 +135,9 @@ func (f *fn) name(x *syntax.Name) string {
 		return "nil"
 	}
 	if _, ok := f.local(x.Name); ok && x.Module == "" {
+		if f.e.p.Instance(x) {
+			return localName(x.Name) + "." + identifier
+		}
 		return f.payload(x, localName(x.Name))
 	}
 	var en *resolve.Entry
@@ -205,7 +213,7 @@ func (f *fn) failure(a attempt) (string, *syntax.Func) {
 	return a.err, a.callee
 }
 
-// attempt evaluates a fallible operation without testing its failure: a call, or an operator, index, slice, or formatted string with a fault set.
+// attempt evaluates a fallible operation without testing its failure, which is a call, or an operator, index, slice, or formatted string with a fault set, where an operation of the unit of an entity is a call.
 func (f *fn) attempt(x syntax.Expr, keep bool) attempt {
 	switch x := x.(type) {
 	case *syntax.Call:
@@ -214,6 +222,16 @@ func (f *fn) attempt(x syntax.Expr, keep bool) attempt {
 		return f.methodCall(x, keep)
 	case *syntax.ServiceCall:
 		return f.serviceCall(x, keep)
+	case *syntax.Create:
+		return f.create(x, keep)
+	case *syntax.Lookup:
+		return f.lookup(x, keep)
+	case *syntax.Publish:
+		return f.publish(x)
+	case *syntax.GetOrCreate:
+		return f.getOrCreate(x, keep)
+	case *syntax.QueryCall:
+		return f.queryCall(x, keep)
 	case *syntax.Wait:
 		return f.waitSend(x.X.(*syntax.Send), keep)
 	case *syntax.IndexRead:
@@ -281,6 +299,12 @@ func (f *fn) invoke(call string, results int, site check.RaiseSet, callee *synta
 
 // call writes a call of a declared function, a function value, a type-level method, or a built-in.
 func (f *fn) call(x *syntax.Call, keep bool) attempt {
+	if op := f.e.p.StreamOperation(x); op != nil {
+		return f.streamOperation(op, x, keep)
+	}
+	if c := f.e.p.Cancellation(x); c != nil {
+		return f.cancel(c, x)
+	}
 	if op := f.e.p.Operation(x); op != nil {
 		if len(x.Args) > 0 && check.Futures(f.e.p.TypeOf(x.Args[0].Value)) {
 			if op.Row.Name == "append" {
@@ -292,7 +316,16 @@ func (f *fn) call(x *syntax.Call, keep bool) attempt {
 	}
 	results := len(f.e.p.Results(x))
 	if fn := f.e.p.CalleeOf(x).Func(); fn != nil {
+		if k := f.e.p.CalleeOf(x); k.Remote() {
+			_, vs := f.argList(x.Args, fn)
+			a := f.operation(f.e.t.Of(fn).Owner, fn.Name, f.e.p.Marks.Mutates(fn), vs, f.e.p.Results(x), keep)
+			a.callee = fn
+			return a
+		}
 		args := f.args(x.Args, fn, false)
+		if f.entity && f.e.p.Creates(fn) {
+			args = invocation + ", " + creation + strings.TrimPrefix(args, invocation)
+		}
 		return f.invoke(f.e.funcName(fn)+"("+args+")", results, f.e.p.Site(x), fn, keep)
 	}
 	ft := f.e.p.TypeOf(x.Callee).(*syntax.FuncType)
@@ -303,12 +336,18 @@ func (f *fn) call(x *syntax.Call, keep bool) attempt {
 	return f.invoke(vals[0]+"("+strings.Join(vals[1:], ", ")+")", results, f.e.p.Site(x), nil, keep)
 }
 
-// methodCall writes a call on a receiver: a struct method on the receiver's place, a type-level method of a struct, or a built-in method.
+// methodCall writes a call on a receiver as a struct method on the receiver's place, as a type-level method of a struct, or as a built-in method, where the unit of an entity type executes a call of a method on an entity.
 func (f *fn) methodCall(x *syntax.MethodCall, keep bool) attempt {
 	if op := f.e.p.Operation(x); op != nil {
 		return f.builtin(op, x, append([]syntax.Expr{x.Receiver}, argValues(x.Args)...), keep)
 	}
+	if f.e.p.CalleeOf(x) == nil && check.Transition(x.Name) != 0 {
+		return f.transition(x)
+	}
 	fn := f.e.p.CalleeOf(x).Func()
+	if f.e.p.CalleeOf(x).Remote() {
+		return f.entityCall(x, fn, keep)
+	}
 	results := len(f.e.p.Results(x))
 	if f.e.t.Of(fn).Level == resolve.TypeLevel {
 		args := f.args(x.Args, fn, false)
@@ -322,7 +361,7 @@ func (f *fn) methodCall(x *syntax.MethodCall, keep bool) attempt {
 	return f.invoke(recv+"."+f.e.funcName(fn)+"("+args+")", results, f.e.p.Site(x), fn, keep)
 }
 
-// placeCall writes a method call on an element or entry receiver as one operation: the index and key operands, the arguments, the resolution of the place, the call through copies of the dictionary entries on the path, and their write-back, where a failed resolution is the fault of the attempt and skips the call.
+// placeCall writes a method call on an element or entry receiver as one operation that consists of the index and key operands, the arguments, the resolution of the place, the call through copies of the dictionary entries on the path, and their write-back, where a failed resolution is the fault of the attempt and skips the call.
 func (f *fn) placeCall(x *syntax.MethodCall, fn *syntax.Func, keep bool) attempt {
 	var checks []string
 	recv := f.mutand(x.Receiver, &checks)
@@ -369,12 +408,16 @@ func (f *fn) mutand(x syntax.Expr, checks *[]string) string {
 	return f.place(x, checks)
 }
 
-// receiver returns the addressable Go place of a method receiver, so that the method changes the value the receiver names.
+// receiver returns the addressable Go place of a method receiver, so that the method changes the value the receiver names, or a temporary that holds the value when the receiver is an enum member reached through its type, which is no place.
 func (f *fn) receiver(x syntax.Expr) string {
 	switch x := x.(type) {
 	case *syntax.Self:
 		return "self"
-	case *syntax.Name, *syntax.FieldRead:
+	case *syntax.Name:
+		if x.Owner == nil {
+			return f.place(x, nil)
+		}
+	case *syntax.FieldRead:
 		return f.place(x, nil)
 	case *syntax.IndexRead:
 		if _, dict := f.e.p.TypeOf(x.X).(*syntax.Dict); dict {
@@ -406,12 +449,22 @@ func (f *fn) args(args []*syntax.Arg, fn *syntax.Func, settled bool) string {
 	return strings.Join(append([]string{invocation}, vs...), ", ")
 }
 
-// argList returns the kernel arguments of a call of a declared routine and their converted Go values.
+// argList returns the kernel arguments of a call of a declared routine and their converted Go values, where an instance of the transaction that is the argument of a participant is passed as the pointer to its state.
 func (f *fn) argList(args []*syntax.Arg, fn *syntax.Func) ([]syntax.Expr, []string) {
 	xs := argValues(args)
-	out := f.operands(xs)
+	out := make([]string, len(xs))
+	passed := func(i int) bool { return f.e.p.Participant(fn.Params[i]) && f.e.p.Instance(xs[i]) }
 	for i, x := range xs {
-		out[i] = f.e.convert(f.e.p.TypeOf(x), f.e.t.Type(fn.Params[i].Type), f.copy(x, out[i]))
+		if passed(i) {
+			out[i] = f.instance(x)
+			continue
+		}
+		out[i] = f.expr(x)
+	}
+	for i, x := range xs {
+		if !passed(i) {
+			out[i] = f.e.convert(f.e.p.TypeOf(x), f.e.t.Type(fn.Params[i].Type), f.copy(x, out[i]))
+		}
 	}
 	return xs, out
 }
@@ -804,9 +857,15 @@ var errorMembers = map[string]string{
 	"ErrorLocation.typeName": "%s.TypeName", "ErrorLocation.function": "%s.Function",
 }
 
-// field writes the read of a field of a struct, of the payload of an error, or of a built-in member.
+// field writes the read of a field of a struct, of the payload of an error, of the state of an entity through an instance of the transaction, or of a built-in member, where the identifier of an entity is the entity itself.
 func (f *fn) field(x *syntax.FieldRead) string {
 	t := f.e.p.TypeOf(x.X)
+	if en := f.e.entityOf(t); en != nil && f.e.p.Instance(x.X) {
+		if !f.e.entityField(t, x.Name) {
+			return f.instance(x.X) + "." + identifier
+		}
+		return f.instance(x.X) + "." + fieldName(x.Name)
+	}
 	v := f.expr(x.X)
 	if en := f.e.entry(t); en != nil && en.Kind == resolve.ErrorKind {
 		for _, fd := range resolve.FieldsOf(en.Decl) {
@@ -817,6 +876,15 @@ func (f *fn) field(x *syntax.FieldRead) string {
 	}
 	if f.e.structOf(t) != nil {
 		return v + "." + fieldName(x.Name)
+	}
+	if en := f.e.entityOf(t); en != nil {
+		declared := false
+		for _, fd := range resolve.FieldsOf(en.Decl) {
+			declared = declared || fd.Name == x.Name
+		}
+		if !declared && x.Name == identifier {
+			return v
+		}
 	}
 	owner := builtinName(t)
 	if isError(t) {
@@ -844,7 +912,7 @@ func (f *fn) stable(x syntax.Expr, v string) bool {
 		return true
 	}
 	switch x := x.(type) {
-	case *syntax.Lit:
+	case *syntax.Lit, *syntax.Endpoint:
 		return true
 	case *syntax.Prim:
 		_, lit := x.Args[0].(*syntax.Lit)

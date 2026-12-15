@@ -67,7 +67,7 @@ func TestRuneBoundaries(t *testing.T) {
 	}
 }
 
-func TestSlicesDistinguishBoundsFromBoundaries(t *testing.T) {
+func TestSlicesSeparateBoundsAndEdges(t *testing.T) {
 	s := "héllo"
 	tests := []struct {
 		lo, hi int64
@@ -107,7 +107,7 @@ func TestSlicesDistinguishBoundsFromBoundaries(t *testing.T) {
 	}
 }
 
-func TestIndexAndCheckRaiseBeforeTouchingTheArray(t *testing.T) {
+func TestIndexChecksBeforeAccess(t *testing.T) {
 	b := []byte{1, 2, 3}
 	if must(index(b, 2)) != 3 {
 		t.Error("index reads the wrong element")
@@ -195,7 +195,7 @@ func TestBytewiseOrderIsUnsigned(t *testing.T) {
 	}
 }
 
-func TestStringFromBytesIsTheOneValidatingEntry(t *testing.T) {
+func TestStringFromBytesValidates(t *testing.T) {
 	valid := [][]byte{[]byte(""), []byte("ascii"), []byte("héllo"), []byte("\U0001F600"), {0}}
 	for _, b := range valid {
 		if err := second(StringFromBytes(b)); err != NoFault {
@@ -295,7 +295,7 @@ func TestCheckedLengthsWithSyntheticCounts(t *testing.T) {
 	}
 }
 
-func TestTransformationsMatchTheStandardLibrary(t *testing.T) {
+func TestTransformsMatchStdlib(t *testing.T) {
 	inputs := []string{"", "straße", "ÀÉÎ ǅ", "i", "İ", "ſ", "\u00a0 a b \n", "\u2003x\u2003", "aaaa", "héy", "abc", "a::b", ",a,,b,", "\U0001F600x"}
 	for _, s := range inputs {
 		if must(ToUpper(s)) != strings.ToUpper(s) || must(ToLower(s)) != strings.ToLower(s) || Trim(s) != strings.TrimSpace(s) {

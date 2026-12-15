@@ -1,0 +1,106 @@
+// A query reads one snapshot of the entities.
+$Customer { String name, String city }
+
+$Order {
+    Int number
+    $Customer customer
+    Decimal total
+}
+
+// A projection with a source is a view.
+%OrderLine {
+    from   $Order o
+    select { number: o.number, total: o.total }
+}
+
+// A view is a source of other queries.
+%large(Decimal floor) -> %OrderLine {
+    from   %OrderLine l
+    where  l.total >= floor
+    sort   l.total desc
+}
+
+%Revenue {
+    String name
+    Int orders
+    Decimal revenue
+}
+
+// The optional source keeps every customer.
+%revenue() -> %Revenue {
+    from   $Customer c, $Order? o
+    where  o.customer == c
+    group  by c
+    select {
+        name: c.name
+        orders: count(o)
+        revenue: sum(o.total)
+    }
+    sort   name
+}
+
+// The join drops customers without orders.
+%spenders(Decimal floor) -> %Revenue {
+    from   $Customer c, $Order o
+    where  o.customer == c
+    group  by c
+    select {
+        name: c.name
+        orders: count(o)
+        revenue: sum(o.total)
+    }
+    having revenue > floor // filters groups
+}
+
+%Name { String name }
+
+%withoutOrders() -> %Name {
+    from   $Customer c
+    where  not exists($Order o
+                      where o.customer == c)
+    select { name: c.name }
+}
+
+%City { String city }
+
+%cities() -> %City {
+    from   $Customer c
+    select distinct { city: c.city }
+    sort   city
+}
+
+main() {
+    $Customer asha = create $Customer {
+        name: "Asha", city: "Pune"
+    }
+    $Customer dara = create $Customer {
+        name: "Dara", city: "Pune"
+    }
+    create $Customer {
+        name: "Emre", city: "Oslo"
+    }
+    create $Order {
+        number: 1, customer: asha, total: 150.00
+    }
+    create $Order {
+        number: 2, customer: asha, total: 20.00
+    }
+    create $Order {
+        number: 3, customer: dara, total: 80.00
+    }
+    for l in %large(50.00) {
+        print(f"order {l.number}: {l.total}")
+    }
+    for r in %revenue() {
+        print(f"{r.name} {r.orders} {r.revenue}")
+    }
+    for r in %spenders(100.00) {
+        print(f"{r.name} {r.orders} {r.revenue}")
+    }
+    for n in %withoutOrders() {
+        print(f"{n.name} has no order")
+    }
+    for c in %cities() {
+        print(c.city)
+    }
+}

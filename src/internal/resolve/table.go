@@ -24,10 +24,12 @@ const (
 	MethodKind
 	ServiceKind
 	EntityKind
-	ProjectionKind
+	ViewKind
 	QueryKind
 	ContractKind
 	BuiltinKind
+	StreamKind
+	EventKind
 )
 
 // reach is the rule of the visibility table that a kind follows outside its declaring module.
@@ -45,21 +47,23 @@ var kinds = [...]struct {
 	name  string
 	reach reach
 }{
-	StructKind:     {"struct", publishedType},
-	EnumKind:       {"enum", publishedType},
-	ErrorKind:      {"error type", anyModule},
-	AliasKind:      {"alias", declaringModule},
-	SumKind:        {"sum type", publishedType},
-	DistinctKind:   {"distinct type", publishedType},
-	ConstantKind:   {"constant", declaringModule},
-	FunctionKind:   {"function", declaringModule},
-	MethodKind:     {"method", receiverReach},
-	ServiceKind:    {"service", anyModule},
-	EntityKind:     {"entity type", entityReach},
-	ProjectionKind: {"projection", anyModule},
-	QueryKind:      {"query", receiverReach},
-	ContractKind:   {"contract", anyModule},
-	BuiltinKind:    {"built-in type", anyModule},
+	StructKind:   {"struct", publishedType},
+	EnumKind:     {"enum", publishedType},
+	ErrorKind:    {"error type", anyModule},
+	AliasKind:    {"alias", declaringModule},
+	SumKind:      {"sum type", publishedType},
+	DistinctKind: {"distinct type", publishedType},
+	ConstantKind: {"constant", declaringModule},
+	FunctionKind: {"function", declaringModule},
+	MethodKind:   {"method", receiverReach},
+	ServiceKind:  {"service", anyModule},
+	EntityKind:   {"entity type", entityReach},
+	ViewKind:     {"view", anyModule},
+	QueryKind:    {"query", receiverReach},
+	ContractKind: {"contract", anyModule},
+	BuiltinKind:  {"built-in type", anyModule},
+	StreamKind:   {"stream", anyModule},
+	EventKind:    {"event", anyModule},
 }
 
 func (k Kind) String() string { return kinds[k].name }
@@ -201,7 +205,7 @@ func (t *Table) Scope(module, name string) *Entry {
 // Module reports whether a module name is one of the source set or a standard module.
 func (t *Table) Module(name string) bool { return t.modules[name] }
 
-// FieldsOf returns the fields of a struct, error, or entity declaration, and nil for any other declaration.
+// FieldsOf returns the fields of a struct, error, entity, or event declaration, and nil for any other declaration.
 func FieldsOf(d syntax.Node) []*syntax.Field {
 	switch d := d.(type) {
 	case *syntax.Struct:
@@ -210,8 +214,52 @@ func FieldsOf(d syntax.Node) []*syntax.Field {
 		return d.Fields
 	case *syntax.Entity:
 		return d.Fields
+	case *syntax.Event:
+		return d.Fields
 	}
 	return nil
+}
+
+// EventsOf returns the events of the stream that a canonical type denotes, in declaration order, and nil for any other type.
+func (t *Table) EventsOf(ty syntax.Type) []*Entry {
+	n, ok := ty.(*syntax.Named)
+	if !ok {
+		return nil
+	}
+	e := t.Lookup(n.Module, n.Name)
+	if e == nil || e.Kind != StreamKind {
+		return nil
+	}
+	var events []*Entry
+	for _, ev := range e.Decl.(*syntax.Stream).Events {
+		if entry := t.decls[ev]; entry != nil {
+			events = append(events, entry)
+		}
+	}
+	return events
+}
+
+// EventOf returns the event of the stream that a canonical type denotes whose name a written type is without the name of the stream, and nil for any other pair of types.
+func (t *Table) EventOf(stream, written syntax.Type) *Entry {
+	n, ok := written.(*syntax.Named)
+	if !ok || n.Module != "" || len(n.Args) > 0 {
+		return nil
+	}
+	for _, e := range t.EventsOf(stream) {
+		if e.Name == e.Owner.Name+n.Name {
+			return e
+		}
+	}
+	return nil
+}
+
+// ViewName returns the name of the view that an entity has without a declaration.
+func ViewName(entity *Entry) string { return "%" + strings.TrimPrefix(entity.Name, "$") }
+
+// Implicit reports whether a declaration is the view that an entity has without a declaration.
+func (e *Entry) Implicit() bool {
+	_, entity := e.Decl.(*syntax.Entity)
+	return e.Kind == ViewKind && entity
 }
 
 // Visible reports whether a declaration may be named from a module.
@@ -221,6 +269,12 @@ func Visible(e *Entry, from string) bool {
 
 // public reports whether a declaration may be named from every module.
 func public(e *Entry) bool {
+	if e.Kind == DistinctKind {
+		return true
+	}
+	if e.Implicit() {
+		return false
+	}
 	switch kinds[e.Kind].reach {
 	case anyModule:
 		return true

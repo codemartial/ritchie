@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"ritchie.dev/rlr/mesh"
 )
@@ -100,7 +101,7 @@ func TestStartRunsTheEntryAsAClientOfTheUnits(t *testing.T) {
 	}
 }
 
-func TestStartWithoutMainOrServeRejectsTheProgram(t *testing.T) {
+func TestStartNeedsMainOrServe(t *testing.T) {
 	out, exits := stubProcess(t)
 	r := installEcho(t)
 	Start(Application{Module: "shop", Units: []UnitSpec{pricingUnit(false)}})
@@ -115,7 +116,7 @@ func TestStartWithoutMainOrServeRejectsTheProgram(t *testing.T) {
 	}
 }
 
-func TestArriveRaisesASystemErrorInTheCallerOnce(t *testing.T) {
+func TestArriveRaisesSystemErrorOnce(t *testing.T) {
 	RegisterLocations([]LocationMeta{{Module: "shop", Function: "main"}, {Module: "lib", Function: "quote"}})
 	e := Arrive(NewError(Unavailable.TypeID(), nil), "shop", 0, "main()")
 	e = Leave(e, 0)
@@ -141,7 +142,7 @@ func TestFaultingEntry(t *testing.T) {
 	Run("app", func() error { panic("host fault in the entry") })
 }
 
-func TestAFaultingEntryEndsWithADefectReportOrWithThePanicOfGoUnderThePanicVariable(t *testing.T) {
+func TestFaultingEntryReportsDefectOrPanic(t *testing.T) {
 	run := func(extra ...string) (string, int) {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestFaultingEntry$")
 		cmd.Env = append(os.Environ(), append(extra, faultingEntryEnv+"=1")...)
@@ -161,5 +162,29 @@ func TestAFaultingEntryEndsWithADefectReportOrWithThePanicOfGoUnderThePanicVaria
 	report, status = run(PanicEnv + "=1")
 	if status != 2 || !strings.HasPrefix(report, "panic: host fault in the entry") || !strings.Contains(report, "goroutine ") || strings.Contains(report, "internal defect") {
 		t.Errorf("fault under %s=1 = status %d, standard error %q, want status 2 and the panic report of Go with its goroutine trace", PanicEnv, status, report)
+	}
+}
+
+func TestCallBudgetDefaultsToTwoSeconds(t *testing.T) {
+	for _, name := range []string{EntryBudgetEnv, OutboundLimitEnv, LogLevelEnv, MessageCapacityEnv, MessageWorkersEnv} {
+		if value, set := os.LookupEnv(name); set {
+			os.Unsetenv(name)
+			t.Cleanup(func() { os.Setenv(name, value) })
+		}
+	}
+	s, err := readSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.budget != 2*time.Second {
+		t.Errorf("default budget = %v, want 2s", s.budget)
+	}
+	t.Setenv(EntryBudgetEnv, "750")
+	s, err = readSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.budget != 750*time.Millisecond {
+		t.Errorf("budget under %s=750 is %v, want 750ms", EntryBudgetEnv, s.budget)
 	}
 }

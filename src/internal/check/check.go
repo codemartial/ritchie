@@ -24,25 +24,36 @@ type Program struct {
 	Ahead   map[*syntax.IterFor]*Ahead
 	Modes   *Modes
 
-	types       map[syntax.Expr]syntax.Type
-	results     map[syntax.Expr][]syntax.Type
-	callees     map[syntax.Expr]*callee
-	constant    map[syntax.Expr]syntax.Expr
-	collections map[syntax.Expr]*Constant
-	values      map[syntax.Node]*Constant
-	defaults    map[syntax.Node]syntax.Expr
-	chains      map[*syntax.Chain][]*Operation
-	locals      map[syntax.Node]syntax.Type
-	loopVars    map[*syntax.IterFor][]syntax.Type
-	narrowed    map[syntax.Expr]bool
-	bindings    map[syntax.Expr]*binding
-	stored      map[syntax.Expr]*binding
-	noop        map[*syntax.Arm]map[string]bool
-	recovered   map[*syntax.Handled][]syntax.Type
-	raises      map[Node]RaiseSet
-	sites       map[syntax.Expr]RaiseSet
-	escapes     map[syntax.Stmt]RaiseSet
-	cyclic      map[*resolve.Entry]bool
+	types         map[syntax.Expr]syntax.Type
+	results       map[syntax.Expr][]syntax.Type
+	callees       map[syntax.Expr]*callee
+	endpoints     map[*syntax.Endpoint]*resolve.Entry
+	publications  map[*syntax.Publish]*Publication
+	streamOps     map[*syntax.Call]*StreamOperation
+	cancellations map[*syntax.Call]*Cancellation
+	constant      map[syntax.Expr]syntax.Expr
+	collections   map[syntax.Expr]*Constant
+	values        map[syntax.Node]*Constant
+	defaults      map[syntax.Node]syntax.Expr
+	chains        map[*syntax.Chain][]*Operation
+	locals        map[syntax.Node]syntax.Type
+	loopVars      map[*syntax.IterFor][]syntax.Type
+	narrowed      map[syntax.Expr]bool
+	bindings      map[syntax.Expr]*binding
+	stored        map[syntax.Expr]*binding
+	noop          map[*syntax.Arm]map[string]bool
+	recovered     map[*syntax.Handled][]syntax.Type
+	raises        map[Node]RaiseSet
+	sites         map[syntax.Expr]RaiseSet
+	escapes       map[syntax.Stmt]RaiseSet
+	cyclic        map[*resolve.Entry]bool
+	parts         map[*syntax.Param]bool
+	creates       map[*syntax.Func]bool
+
+	columns      map[*resolve.Entry][]*syntax.Field
+	queryRows    map[*syntax.Query]*resolve.Entry
+	querySources map[syntax.Node]*QuerySource
+	queryRoots   map[*syntax.Name]QueryRoot
 }
 
 // Recovered returns the result types of the one statement that a handler recovers, or nil for a handler on a block or a loop, or on a statement without results.
@@ -191,6 +202,7 @@ const (
 
 // checker holds the state of one check of a source set, where settled, path, and held are the progress, the chain, and the values of the demands for declaration-level constant expressions, evaluated remembers each evaluation of an expression of a body that gave a value or reported a fault, and defect is the first internal error of the constant evaluator.
 type checker struct {
+	owning     *routine
 	p          *Program
 	kernel     bool
 	debug      bool
@@ -211,6 +223,7 @@ type checker struct {
 	unselected int
 	domain     map[string]bool
 	deferred   map[syntax.Expr]deferredValue
+	viewing    map[*resolve.Entry]bool
 }
 
 // deferredValue is the scope and routine of a contextual value of a block or loop handler arm, which is typed against each statement the arm recovers once raise sets are known.
@@ -255,10 +268,13 @@ func (c *checker) collect() []diagnostics.Record {
 	return diags
 }
 
-// unreadLocals reports each declared local variable and optional arm binding that no statement reads in a program without another fault, as Go rejects it, where loop variables, parameters, and the binding a typed match arm requires may stay unread.
+// unreadLocals reports each declared local variable and optional arm binding that no statement reads in a program without another fault, as Go rejects it, where loop variables, parameters, the binding a typed match arm requires, a variable that the parser names, and the binding _ may stay unread.
 func (c *checker) unreadLocals() {
 	for _, b := range c.readable {
-		if !b.read {
+		if t, ok := b.decl.(*syntax.VarTarget); ok && t.Implied {
+			continue
+		}
+		if !b.read && b.name != syntax.Discarded {
 			c.faultName(b.decl, b.decl.Where().Start, b.name, diagnostics.VariableUnread, diagnostics.Code(b.name)+" is declared and not read")
 		}
 	}
@@ -301,26 +317,37 @@ func internal(what string, diags []diagnostics.Record) error {
 func newChecker(files []*syntax.File, kernel bool) *checker {
 	return &checker{
 		p: &Program{
-			Files:       files,
-			types:       map[syntax.Expr]syntax.Type{},
-			results:     map[syntax.Expr][]syntax.Type{},
-			callees:     map[syntax.Expr]*callee{},
-			constant:    map[syntax.Expr]syntax.Expr{},
-			collections: map[syntax.Expr]*Constant{},
-			values:      map[syntax.Node]*Constant{},
-			defaults:    map[syntax.Node]syntax.Expr{},
-			chains:      map[*syntax.Chain][]*Operation{},
-			locals:      map[syntax.Node]syntax.Type{},
-			loopVars:    map[*syntax.IterFor][]syntax.Type{},
-			narrowed:    map[syntax.Expr]bool{},
-			bindings:    map[syntax.Expr]*binding{},
-			stored:      map[syntax.Expr]*binding{},
-			noop:        map[*syntax.Arm]map[string]bool{},
-			recovered:   map[*syntax.Handled][]syntax.Type{},
-			raises:      map[Node]RaiseSet{},
-			sites:       map[syntax.Expr]RaiseSet{},
-			escapes:     map[syntax.Stmt]RaiseSet{},
-			cyclic:      map[*resolve.Entry]bool{},
+			Files:         files,
+			types:         map[syntax.Expr]syntax.Type{},
+			results:       map[syntax.Expr][]syntax.Type{},
+			callees:       map[syntax.Expr]*callee{},
+			endpoints:     map[*syntax.Endpoint]*resolve.Entry{},
+			publications:  map[*syntax.Publish]*Publication{},
+			streamOps:     map[*syntax.Call]*StreamOperation{},
+			cancellations: map[*syntax.Call]*Cancellation{},
+			constant:      map[syntax.Expr]syntax.Expr{},
+			collections:   map[syntax.Expr]*Constant{},
+			values:        map[syntax.Node]*Constant{},
+			defaults:      map[syntax.Node]syntax.Expr{},
+			chains:        map[*syntax.Chain][]*Operation{},
+			locals:        map[syntax.Node]syntax.Type{},
+			loopVars:      map[*syntax.IterFor][]syntax.Type{},
+			narrowed:      map[syntax.Expr]bool{},
+			bindings:      map[syntax.Expr]*binding{},
+			parts:         map[*syntax.Param]bool{},
+			creates:       map[*syntax.Func]bool{},
+			stored:        map[syntax.Expr]*binding{},
+			noop:          map[*syntax.Arm]map[string]bool{},
+			recovered:     map[*syntax.Handled][]syntax.Type{},
+			raises:        map[Node]RaiseSet{},
+			sites:         map[syntax.Expr]RaiseSet{},
+			escapes:       map[syntax.Stmt]RaiseSet{},
+			cyclic:        map[*resolve.Entry]bool{},
+
+			columns:      map[*resolve.Entry][]*syntax.Field{},
+			queryRows:    map[*syntax.Query]*resolve.Entry{},
+			querySources: map[syntax.Node]*QuerySource{},
+			queryRoots:   map[*syntax.Name]QueryRoot{},
 		},
 		kernel:     kernel,
 		settled:    map[syntax.Node]progress{},
@@ -332,6 +359,7 @@ func newChecker(files []*syntax.File, kernel bool) *checker {
 		deadAt:     map[origin]*syntax.Arm{},
 		handlerArm: map[*syntax.Arm]bool{},
 		deferred:   map[syntax.Expr]deferredValue{},
+		viewing:    map[*resolve.Entry]bool{},
 	}
 }
 
@@ -343,6 +371,7 @@ func (c *checker) run() {
 		}
 	})
 	c.declarations(c.initializers)
+	c.views()
 	c.declarations(func(d syntax.Decl) {
 		if d, ok := d.(*syntax.Func); ok {
 			c.routine(d, c.p.Table.Of(d), d.Where().File.Module)
@@ -353,6 +382,7 @@ func (c *checker) run() {
 	c.inferRaises()
 	c.reportRaises()
 	c.p.Marks = c.p.Graph.marks(c.mutating, c.entity)
+	c.transactions()
 }
 
 // declarations visits every top-level declaration of the source set in order.
@@ -364,10 +394,25 @@ func (c *checker) declarations(visit func(syntax.Decl)) {
 	}
 }
 
-// mutating reports whether a fixture declares a service method mutating.
+// mutating reports whether a fixture declares a service method mutating, or whether a routine is an entity method that has a participant or whose body can change an instance of its transaction.
 func (c *checker) mutating(fn *syntax.Func) bool {
 	e := c.p.Table.Of(fn)
-	return e != nil && e.Owner != nil && slices.Contains(c.p.Options.Mutating, strings.TrimPrefix(e.Owner.Name, "@")+"."+fn.Name)
+	if e == nil || e.Owner == nil {
+		return false
+	}
+	if e.Routine == resolve.EntityMethod && fn.Body != nil {
+		return c.p.declaresParticipant(fn) || c.stores(fn.Body, true)
+	}
+	return slices.Contains(c.p.Options.Mutating, strings.TrimPrefix(e.Owner.Name, "@")+"."+fn.Name)
+}
+
+// reactor reports whether a service method is a reactor.
+func (c *checker) reactor(e *resolve.Entry) bool {
+	if e == nil || e.Owner == nil {
+		return false
+	}
+	fn, ok := e.Decl.(*syntax.Func)
+	return ok && Reactor(fn)
 }
 
 // entity reports whether a fixture declares a service as an entity-type target.
@@ -436,7 +481,11 @@ func (c *checker) initializers(d syntax.Decl) {
 		c.fieldDefaults(d.Fields)
 	case *syntax.Entity:
 		c.fieldDefaults(d.Fields)
-	case *syntax.Enum, *syntax.Projection, *syntax.Service, *syntax.Alias, *syntax.Sum, *syntax.Distinct,
+	case *syntax.Stream:
+		for _, ev := range d.Events {
+			c.fieldDefaults(ev.Fields)
+		}
+	case *syntax.Enum, *syntax.View, *syntax.Service, *syntax.Alias, *syntax.Sum, *syntax.Distinct,
 		*syntax.Contract, *syntax.Conformance, *syntax.Bad:
 	default:
 		panic(fmt.Sprintf("check: unexpected declaration %T", d))
@@ -585,10 +634,14 @@ func (c *checker) length(t *resolve.Table, x *syntax.Name, module string) (synta
 	return lit, diags
 }
 
-// enumValues checks that the backing values of an enum share one type.
+// enumValues checks that every member of an enum carries a backing value or none does, and that the backing values share one type.
 func (c *checker) enumValues(d *syntax.Enum) {
 	var backing syntax.Type
+	backed := len(d.Members) > 0 && d.Members[0].Value != nil
 	for _, m := range d.Members {
+		if (m.Value != nil) != backed {
+			c.faultAt(m, diagnostics.TypeMismatch, fmt.Sprintf("either every member of %s carries a backing value or none does", d.Name))
+		}
 		if m.Value == nil {
 			continue
 		}

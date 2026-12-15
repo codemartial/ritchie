@@ -29,14 +29,14 @@ func report(stderr string) string {
 	return out.String()
 }
 
-func TestACatalogErrorConstructionIsRejectedWithoutTheDebugOption(t *testing.T) {
+func TestCatalogErrorNeedsDebugOption(t *testing.T) {
 	out, status := runWith(t, catalogConstruction)
 	if status != ExitRejected || !strings.Contains(out, "[error.catalog-construction]") {
 		t.Errorf("rcrun - = status %d output %q, want status %d and error.catalog-construction", status, out, ExitRejected)
 	}
 }
 
-func TestADebugBuildRaisesTheCatalogErrorThatItConstructs(t *testing.T) {
+func TestDebugBuildRaisesCatalogError(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs generated programs")
 	}

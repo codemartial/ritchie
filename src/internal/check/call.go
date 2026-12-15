@@ -126,12 +126,18 @@ func (c *checker) argValues(args []*syntax.Arg, rows []*builtin.Row) []syntax.Ex
 
 // typeLevelCall types a call through a type: a user type-level method or a built-in conversion.
 func (c *checker) typeLevelCall(x *syntax.Call, callee *syntax.Name, sc *scope, r *routine, want []syntax.Type) ([]syntax.Type, bool) {
+	if syntax.EventType(callee.Owner) && callee.Name == syntax.CancelCall {
+		return c.cancellation(x, callee, sc, r)
+	}
 	owner := c.resolveType(callee.Owner, r.module)
 	if owner == nil {
 		return nil, false
 	}
 	from := callee.Owner.Where().End
 	if named, ok := owner.(*syntax.Named); ok {
+		if e := c.p.Table.Lookup(named.Module, named.Name); e != nil && e.Kind == resolve.StreamKind {
+			return c.streamOperation(x, callee, e, r)
+		}
 		if e := c.p.Table.Lookup(named.Module, named.Name); e != nil && e.Kind == resolve.EnumKind {
 			for _, m := range e.Decl.(*syntax.Enum).Members {
 				if m.Name == callee.Name {
@@ -174,6 +180,10 @@ func (c *checker) routineCall(x syntax.Expr, e *resolve.Entry, sc *scope, r *rou
 	fn := e.Decl.(*syntax.Func)
 	var args []*syntax.Arg
 	kind := syntax.LocalFunction
+	message := Message(x)
+	if message && !c.addressed(x, e, fn) {
+		return nil, false
+	}
 	switch x := x.(type) {
 	case *syntax.Call:
 		args = x.Args
@@ -186,6 +196,10 @@ func (c *checker) routineCall(x syntax.Expr, e *resolve.Entry, sc *scope, r *rou
 	case *syntax.ServiceCall:
 		args = x.Args
 		kind = syntax.ServiceMethod
+		if c.reactor(e) {
+			c.faultAt(x, diagnostics.UnsupportedSyntax, fmt.Sprintf("%s is a reactor, which the runtime activates with the events of its stream and no program calls", diagnostics.Code(fn.Name)))
+			return nil, false
+		}
 	}
 	switch e.Routine {
 	case resolve.EntityMethod:
@@ -193,10 +207,14 @@ func (c *checker) routineCall(x syntax.Expr, e *resolve.Entry, sc *scope, r *rou
 	case resolve.ServiceMethod:
 		kind = syntax.ServiceMethod
 	}
-	remote := kind == syntax.EntityMethod && (r.entry == nil || r.entry.Owner != e.Owner) || kind == syntax.ServiceMethod
-	k := &callee{kind: kind, fn: fn, entry: e, remote: remote}
+	remote := kind == syntax.EntityMethod && !c.ownInstance(x, e, r) || kind == syntax.ServiceMethod || message
+	k := &callee{kind: kind, fn: fn, entry: e, remote: remote, message: message, mutates: message}
 	c.edge(r, x, k)
-	ok := c.matchParams(x, args, fn.Params, sc, r)
+	ok := c.matchParams(x, args, fn.Params, sc, r, kind == syntax.ServiceMethod)
+	if message {
+		c.p.results[x] = nil
+		return nil, ok
+	}
 	results := c.funcType(fn).Results
 	for _, t := range results {
 		if t == nil {
@@ -207,8 +225,20 @@ func (c *checker) routineCall(x syntax.Expr, e *resolve.Entry, sc *scope, r *rou
 	return results, ok
 }
 
+// ownInstance reports whether a call of an entity method executes in the transaction of the method that holds it, which holds for a method of that entity called on self or on a participant.
+func (c *checker) ownInstance(x syntax.Expr, e *resolve.Entry, r *routine) bool {
+	if r.entry == nil || r.entry.Owner != e.Owner {
+		return false
+	}
+	m, ok := x.(*syntax.MethodCall)
+	if !ok {
+		return true
+	}
+	return r.closure == nil && c.p.Instance(m.Receiver)
+}
+
 // matchParams checks an argument list against declared parameters: all positional or all named, each required parameter supplied once, each value assignable.
-func (c *checker) matchParams(call syntax.Expr, args []*syntax.Arg, params []*syntax.Param, sc *scope, r *routine) bool {
+func (c *checker) matchParams(call syntax.Expr, args []*syntax.Arg, params []*syntax.Param, sc *scope, r *routine, boundary bool) bool {
 	t := c.p.Table
 	ok, typed := true, true
 	named := len(args) > 0 && args[0].Name != ""
@@ -246,7 +276,7 @@ func (c *checker) matchParams(call syntax.Expr, args []*syntax.Arg, params []*sy
 			p = params[i]
 		}
 		supplied[p.Name] = true
-		if c.assign(a.Value, sc, r, t.Type(p.Type)) == nil {
+		if c.assignAt(a.Value, sc, r, t.Type(p.Type), boundary) == nil {
 			typed = false
 		}
 	}
@@ -312,6 +342,13 @@ func (c *checker) methodCall(x *syntax.MethodCall, sc *scope, r *routine) ([]syn
 		return nil, false
 	}
 	m := c.p.Table.Method(recv, x.Name)
+	if x.Message && (m == nil || m.Decl == nil) {
+		c.faultName(x, from, x.Name, diagnostics.UnsupportedSyntax, fmt.Sprintf("a message has a method of a service or of an entity as its destination, and %s declares no method %s", diagnostics.Code(show(recv)), diagnostics.Code(x.Name)))
+		return nil, false
+	}
+	if m == nil && c.transition(x, recv, r) {
+		return nil, true
+	}
 	if m == nil {
 		if named, ok := recv.(*syntax.Named); ok {
 			if e := c.p.Table.Lookup(named.Module, named.Name); e != nil && e.Decl != nil {
@@ -408,7 +445,7 @@ func (c *checker) construct(x *syntax.Construct, sc *scope, r *routine) syntax.T
 		return nil
 	}
 	e := c.p.Table.Lookup(named.Module, named.Name)
-	if e == nil || e.Kind != resolve.StructKind && e.Kind != resolve.ErrorKind || e.Decl == nil {
+	if e == nil || e.Kind != resolve.StructKind && e.Kind != resolve.ErrorKind && e.Kind != resolve.EventKind || e.Decl == nil {
 		catalog := e != nil && e.Kind == resolve.ErrorKind && builtinName(named) != "Error!"
 		switch {
 		case catalog && !c.kernel && !c.debug:
@@ -491,7 +528,7 @@ func (c *checker) builtinCall(x syntax.Expr, rows []*builtin.Row, args []syntax.
 			least = n
 		}
 		if row.Variadic {
-			most = 1 << 30
+			most = unlimited
 		} else if n > most {
 			most = n
 		}
@@ -502,11 +539,11 @@ func (c *checker) builtinCall(x syntax.Expr, rows []*builtin.Row, args []syntax.
 		offset = 1
 	}
 	if len(args) < least {
-		c.fault(o, o.End-1, o.End, diagnostics.CallMissingArgument, fmt.Sprintf("%s requires %d or more arguments", diagnostics.Code(rows[0].Name), least-offset))
+		c.fault(o, o.End-1, o.End, diagnostics.CallMissingArgument, diagnostics.Code(rows[0].Name)+arity(rows, least-offset, most-offset))
 		return nil, false
 	}
 	if len(args) > most {
-		c.faultAt(args[most], diagnostics.CallExtraArgument, fmt.Sprintf("%s takes at most %d arguments", diagnostics.Code(rows[0].Name), most-offset))
+		c.faultAt(args[most], diagnostics.CallExtraArgument, diagnostics.Code(rows[0].Name)+arity(rows, least-offset, most-offset))
 		return nil, false
 	}
 	var one syntax.Type
@@ -553,7 +590,13 @@ func (c *checker) builtinCall(x syntax.Expr, rows []*builtin.Row, args []syntax.
 	}
 	if row == nil {
 		if at >= 0 && at < len(args) {
-			c.faultAt(args[at], diagnostics.TypeMismatch, fmt.Sprintf("%s does not accept a value of type %s here", diagnostics.Code(rows[0].Name), diagnostics.Code(show(types[at]))))
+			message := fmt.Sprintf("%s does not accept a value of type %s here", diagnostics.Code(rows[0].Name), diagnostics.Code(show(types[at])))
+			known := slices.Clone(types)
+			clear(known[at:])
+			if want := requiredParams(rows, known)[at]; want != nil && !Same(want, endpoint) {
+				message += fmt.Sprintf("; the parameter has the type %s", diagnostics.Code(show(want)))
+			}
+			c.faultAt(args[at], diagnostics.TypeMismatch, message)
 		} else if at >= 0 {
 			c.faultAt(x, diagnostics.TypeMismatch, fmt.Sprintf("%s does not accept these argument types", diagnostics.Code(rows[0].Name)))
 		}
@@ -657,6 +700,27 @@ func (c *checker) selectRowOf(rows []*builtin.Row, types []syntax.Type) (*builti
 		}
 	}
 	return nil, nil, best
+}
+
+const unlimited = 1 << 30
+
+// arity returns the clause that states how many arguments a built-in takes, where a built-in that takes one argument of one type states the type.
+func arity(rows []*builtin.Row, least, most int) string {
+	switch {
+	case most >= unlimited-1:
+		return fmt.Sprintf(" takes %d or more arguments", least)
+	case least != most:
+		return fmt.Sprintf(" takes from %d to %d arguments", least, most)
+	case most == 0:
+		return " takes no arguments"
+	case most > 1:
+		return fmt.Sprintf(" takes exactly %d arguments", most)
+	}
+	inputs := len(rows[0].Inputs)
+	if want := requiredParams(rows, make([]syntax.Type, inputs))[inputs-1]; want != nil {
+		return " takes exactly 1 argument of the type " + diagnostics.Code(show(want))
+	}
+	return " takes exactly 1 argument"
 }
 
 // requiredParams returns, for each untyped position of types, the parameter type without letters on which every row that accepts the typed positions agrees, or nil where no such type exists.

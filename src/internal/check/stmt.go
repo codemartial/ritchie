@@ -21,6 +21,7 @@ func (c *checker) routine(fn *syntax.Func, e *resolve.Entry, module string) {
 	}
 	t := c.p.Table
 	r := &routine{fn: fn, entry: e, module: module, node: Node{Func: fn}}
+	c.owning = r
 	c.nodes = append(c.nodes, r.node)
 	for _, res := range fn.Results {
 		rt := t.Type(res)
@@ -57,6 +58,9 @@ func (c *checker) routine(fn *syntax.Func, e *resolve.Entry, module string) {
 		}
 		sc.names[p.Name] = &binding{name: p.Name, typ: pt, decl: p, param: true}
 		c.p.locals[p] = pt
+		if e.Routine == resolve.EntityMethod {
+			c.participant(p, pt, e.Owner)
+		}
 	}
 	c.body(fn.Body, sc, r, newFlow())
 }
@@ -276,7 +280,7 @@ func (c *checker) valueList(values []syntax.Expr, types []syntax.Type, sc *scope
 
 // assignable checks a typed single value against the type its position requires.
 func (c *checker) assignable(x syntax.Expr, got, want syntax.Type) bool {
-	if isNone(got) || !Assignable(got, want) && !c.fixedConstant(x, got, want) {
+	if isNone(got) || !Assignable(got, want) && !c.fixedConstant(x, got, want) && !c.represents(got, want, c.owning) {
 		c.mismatch(x, got, want)
 		return false
 	}
@@ -371,6 +375,19 @@ func (c *checker) stored(f flow, x syntax.Expr, value syntax.Type) {
 	}
 }
 
+// identityOf reports whether a type is the identity of the entity type that another type is, which is the type of the identifier that every entity has, where an entity type that declares a field id has that field in its methods.
+func (c *checker) identityOf(reference syntax.Type, id *syntax.Named) bool {
+	n, ok := reference.(*syntax.Named)
+	if !ok || n.Module != id.Module || n.Name+"#" != id.Name {
+		return false
+	}
+	e := c.p.Table.Lookup(id.Module, id.Name)
+	if e == nil || e.Kind != resolve.EntityKind || !e.Identity {
+		return false
+	}
+	return !slices.ContainsFunc(resolve.FieldsOf(e.Decl), func(f *syntax.Field) bool { return f.Name == "id" })
+}
+
 // present reports whether a value of a type always holds a value: it is known and not nullable.
 func present(t syntax.Type) bool {
 	_, nullable := t.(*syntax.Nullable)
@@ -424,6 +441,10 @@ func (c *checker) target(x syntax.Expr, sc *scope, r *routine, read bool) (synta
 			return nil, nil
 		}
 		t := c.field(x, recv, r)
+		if id, ok := t.(*syntax.Named); ok && x.Name == "id" && c.identityOf(recv, id) {
+			c.faultAt(x, diagnostics.AssignmentInvalidTarget, "the identifier of an instance of an entity cannot be assigned")
+			return nil, nil
+		}
 		c.attach(x, t)
 		return t, root
 	case *syntax.IndexRead:
@@ -492,10 +513,11 @@ func (c *checker) compoundStore(s *syntax.CompoundStore, sc *scope, r *routine, 
 	if v == nil {
 		return f
 	}
-	types := []syntax.Type{t, v}
+	shown := []syntax.Type{t, v}
+	types, _ := c.erased(shown, r)
 	row, bind, _ := c.selectRow(builtin.Operator, op, types)
-	if row == nil || !Assignable(instantiate(row.Results[0], bind, t), t) {
-		c.operatorFault(s, s.Op, types, r)
+	if row == nil || !Assignable(instantiate(row.Results[0], bind, types[0]), types[0]) {
+		c.operatorFault(s, s.Op, shown, r)
 		return f
 	}
 	c.p.callees[s.Target] = &callee{kind: syntax.BuiltinFunction, op: c.resolved(row, bind, types)}
@@ -730,10 +752,7 @@ func (c *checker) iterFor(s *syntax.IterFor, l *loop, sc, inner *scope, r *routi
 	if elems != nil {
 		if len(s.Vars) != len(elems) {
 			o := s.Origin
-			from := o.Start + len("for ")
-			if s.Label != "" {
-				from = strings.Index(o.File.Text[o.Start:o.End], "for ") + o.Start + len("for ")
-			}
+			from := loopVars(s)
 			text := o.File.Text[from:o.End]
 			end := from + strings.Index(text, " in ")
 			c.fault(o, from, end, diagnostics.VariableArity, fmt.Sprintf("the source yields %d values per step for %d loop variables", len(elems), len(s.Vars)))
@@ -744,7 +763,12 @@ func (c *checker) iterFor(s *syntax.IterFor, l *loop, sc, inner *scope, r *routi
 		}
 	}
 	c.p.loopVars[s] = nil
-	for _, v := range s.Vars {
+	from := loopVars(s)
+	for i, v := range s.Vars {
+		if slices.Contains(s.Vars[:i], v) {
+			from += strings.IndexByte(s.Origin.File.Text[from:], ',') + 1
+			c.faultName(s, from, v, diagnostics.NameDuplicateName, fmt.Sprintf("the loop variable %s is declared more than once", diagnostics.Code(v)))
+		}
 		if inner.names[v] == nil {
 			inner.names[v] = &binding{name: v, decl: s, param: true}
 		}
@@ -828,7 +852,9 @@ func (c *checker) returnStmt(s *syntax.Return, sc *scope, r *routine) {
 				c.faultAt(s, diagnostics.FunctionResultArity, fmt.Sprintf("the routine returns %d values and not 1", len(r.results)))
 				return
 			}
-			c.assignable(s.Values[0], t, want)
+			if !c.served(r) || !c.identifies(t, want) {
+				c.assignable(s.Values[0], t, want)
+			}
 			return
 		}
 	}
@@ -866,10 +892,15 @@ func (c *checker) returnStmt(s *syntax.Return, sc *scope, r *routine) {
 		return
 	}
 	for i, v := range s.Values {
-		if types[i] != nil {
+		if types[i] != nil && (!c.served(r) || !c.identifies(types[i], r.results[i])) {
 			c.assignable(v, types[i], r.results[i])
 		}
 	}
+}
+
+// served reports whether a routine is the body of a service method, whose results cross the boundary of the service.
+func (c *checker) served(r *routine) bool {
+	return r.closure == nil && r.entry != nil && r.entry.Routine == resolve.ServiceMethod
 }
 
 // noResults reports a concise arm that supplies values to a recovered statement without results.
@@ -962,7 +993,7 @@ func (c *checker) ifStmt(s *syntax.If, sc *scope, r *routine, f flow) flow {
 	return meet(then.edge(fmt.Sprintf("on the path where %s is true", text(s.Cond))), other.edge(fmt.Sprintf("on the path where %s is false", text(s.Cond))))
 }
 
-// match walks a match statement: a value match, a nullable match, an outcome match on a call, or a match without a subject.
+// match walks a match statement, which is a value match, a nullable match, an outcome match on a call, or a match without a subject.
 func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 	var subject syntax.Type
 	var outcome []syntax.Type
@@ -988,7 +1019,9 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 	if s.Subject != nil && !isOutcome && subject != nil && slices.ContainsFunc(s.Arms, func(a *syntax.Arm) bool { return a.Kind == syntax.CaseArm }) && c.laterEquality(s.Subject, subject) {
 		return f
 	}
-	if c.kernel && s.Subject != nil && !isOutcome && slices.ContainsFunc(s.Arms, func(a *syntax.Arm) bool { return a.Kind == syntax.TypedArm || a.Kind == syntax.NoneArm }) {
+	if c.kernel && s.Subject != nil && !isOutcome && slices.ContainsFunc(s.Arms, func(a *syntax.Arm) bool {
+		return a.Kind == syntax.TypedArm && !syntax.EventType(a.Type) || a.Kind == syntax.NoneArm
+	}) {
 		c.faultAt(s, diagnostics.UnsupportedSyntax, "a kernel match cannot have a member arm or a none arm over a nullable subject")
 		return f
 	}
@@ -1014,10 +1047,18 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 				r.facts = &g
 				break
 			}
+			against := subject
+			if !isOutcome && c.p.Table.EventsOf(subject) != nil {
+				c.reportAt(arm, diagnostics.MatchInvalidArm, "an arm of a match on the events of a stream selects one event or is "+diagnostics.Code("any"))
+				against = nil
+			}
 			for _, p := range arm.Patterns {
-				c.candidate(p, s, subject, isOutcome, inner, r)
+				c.candidate(p, s, against, isOutcome, inner, r)
 			}
 		case syntax.TypedArm:
+			if e := c.p.Table.EventOf(subject, arm.Type); e != nil && !isOutcome {
+				c.p.Table.Fix(arm.Type, &syntax.Named{Module: e.Module, Name: e.Name})
+			}
 			t := c.resolveType(arm.Type, r.module)
 			if t != nil {
 				switch {
@@ -1028,6 +1069,10 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 						covered = true
 					case len(outcome) != 1 || !presentMember(outcome[0], t):
 						c.reportAt(arm.Type, diagnostics.MatchInvalidArm, fmt.Sprintf("the call yields %s and not %s", showAll(outcome), show(t)))
+					}
+				case c.p.Table.EventsOf(subject) != nil:
+					if !c.p.eventOf(t, subject) {
+						c.reportAt(arm.Type, diagnostics.MatchInvalidArm, fmt.Sprintf("the subject is a value of the stream %s, and %s is not one of its events", diagnostics.Code(streamName(subject)), diagnostics.Code(show(t))))
 					}
 				case subject != nil:
 					if n, ok := subject.(*syntax.Nullable); !ok || !Same(t, n.Elem) {
@@ -1074,6 +1119,9 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 		}
 		paths = append(paths, g.edge(armEdge(arm)))
 	}
+	if !covered && !isOutcome {
+		covered = c.everyEvent(s, subject)
+	}
 	if !covered {
 		if s.Subject == nil {
 			paths = append(paths, rest.edge("on the path where no candidate of the match at "+where(s)+" holds"))
@@ -1082,6 +1130,45 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 		}
 	}
 	return meetAll(paths)
+}
+
+// everyEvent reports whether the subject of a match without an any arm is a value of a stream, whose events the arms select one by one, and reports each event of the stream that has no arm.
+func (c *checker) everyEvent(s *syntax.Match, subject syntax.Type) bool {
+	events := c.p.Table.EventsOf(subject)
+	if events == nil {
+		return false
+	}
+	stream := streamName(subject)
+	for _, e := range c.p.unselected(s, subject) {
+		c.reportAt(s, diagnostics.UnsupportedSyntax, "the match has no arm for the event "+diagnostics.Code(strings.TrimPrefix(e.Name, e.Owner.Name))+" of the stream "+diagnostics.Code(stream)+"; add an arm for the event or an "+diagnostics.Code("any")+" arm")
+	}
+	return true
+}
+
+// unselected returns the events of the stream of a subject type that no arm of a match selects, in declaration order.
+func (p *Program) unselected(s *syntax.Match, subject syntax.Type) []*resolve.Entry {
+	var out []*resolve.Entry
+	for _, e := range p.Table.EventsOf(subject) {
+		selected := slices.ContainsFunc(s.Arms, func(arm *syntax.Arm) bool {
+			t, ok := p.Table.Type(arm.Type).(*syntax.Named)
+			return arm.Kind == syntax.TypedArm && ok && t.Module == e.Module && t.Name == e.Name
+		})
+		if !selected {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// eventOf reports whether a canonical type is the type of one event of the stream that a subject type denotes.
+func (p *Program) eventOf(t, subject syntax.Type) bool {
+	n, ok := t.(*syntax.Named)
+	return ok && slices.ContainsFunc(p.Table.EventsOf(subject), func(e *resolve.Entry) bool { return e.Module == n.Module && e.Name == n.Name })
+}
+
+// streamName returns the name of the stream that a canonical type denotes, as a declaration writes it.
+func streamName(t syntax.Type) string {
+	return strings.TrimSuffix(t.(*syntax.Named).Name, syntax.Emits.String())
 }
 
 // armEdge describes the edge from the end of a match arm to the end of the match.
@@ -1107,6 +1194,15 @@ func (c *checker) candidates(s *syntax.Match, arm *syntax.Arm, rest flow, sc *sc
 	return yes
 }
 
+// loopVars returns the offset of the first variable of an iterator loop.
+func loopVars(s *syntax.IterFor) int {
+	from := s.Start + len("for ")
+	if s.Label != "" {
+		from += strings.Index(s.File.Text[s.Start:s.End], "for ")
+	}
+	return from
+}
+
 // resultsArm binds the targets of a success arm of an outcome match whose subject has several results, each at the type of its result.
 func (c *checker) resultsArm(arm *syntax.Arm, isOutcome bool, outcome []syntax.Type, inner *scope, r *routine) {
 	switch {
@@ -1123,7 +1219,7 @@ func (c *checker) resultsArm(arm *syntax.Arm, isOutcome bool, outcome []syntax.T
 		if isOutcome && len(outcome) == len(arm.Targets) && !Same(t, outcome[i]) {
 			c.reportAt(target.Type, diagnostics.MatchInvalidArm, fmt.Sprintf("result %d of the call is %s and not %s", i+1, show(outcome[i]), show(t)))
 		}
-		inner.names[target.Name] = &binding{name: target.Name, typ: t, decl: target, param: true}
+		c.declare(inner, target.Type.Where().End, &binding{name: target.Name, typ: t, decl: target, param: true})
 		c.p.locals[target] = t
 	}
 }
@@ -1156,10 +1252,10 @@ func showAll(types []syntax.Type) string {
 	return strings.Join(parts, ", ")
 }
 
-// fallibleForm reports whether an expression has a form whose evaluation can fail with an outcome of its own: a call, an operator, index, slice, or formatted string, or the wait for a read at the place of its send.
+// fallibleForm reports whether an expression has a form whose evaluation can fail with an outcome of its own, which is a call, an operator, index, slice, or formatted string, an entity creation, lookup, or get-or-create, a query call, or the wait for a read at the place of its send.
 func fallibleForm(x syntax.Expr) bool {
 	switch x.(type) {
-	case *syntax.Prim, *syntax.Format, *syntax.IndexRead, *syntax.Slice:
+	case *syntax.Prim, *syntax.Format, *syntax.IndexRead, *syntax.Slice, *syntax.Create, *syntax.Lookup, *syntax.GetOrCreate, *syntax.QueryCall, *syntax.Publish:
 		return true
 	case *syntax.Send:
 		return false
@@ -1188,7 +1284,7 @@ func (c *checker) candidate(p syntax.Expr, s *syntax.Match, subject syntax.Type,
 	if t == nil {
 		return
 	}
-	if Assignable(t, subject) && (!isNone(t) || !isOutcome) {
+	if (Assignable(t, subject) || c.represents(t, subject, r)) && (!isNone(t) || !isOutcome) {
 		return
 	}
 	if Same(t, boolType) && !Same(subject, boolType) && s.Subject != nil {

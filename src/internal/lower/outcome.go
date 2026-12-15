@@ -27,7 +27,7 @@ type outcomes struct {
 	stopped bool
 }
 
-// segment is the rest of an enclosing statement list after the statement being lowered: how to lower it in its own context, whether it is empty, and the loop whose body the list is.
+// segment is the rest of an enclosing statement list after the statement being lowered, where lower lowers it in its own context and loop is the loop whose body the list is.
 type segment struct {
 	lower func() ([]syntax.Stmt, int)
 	empty bool
@@ -79,7 +79,7 @@ type original struct {
 	outer   *original
 }
 
-// ctx is the position of phase B: the enclosing handlers innermost first, the enclosing loops, the rests of the enclosing lists innermost first, the arm body being lowered, and the original error.
+// ctx is the position of phase B, where hs and cont hold the enclosing handlers and the rests of the enclosing lists innermost first, arm is the arm body being lowered, and orig is the original error.
 type ctx struct {
 	hs    []handler
 	loops []syntax.Stmt
@@ -457,7 +457,7 @@ type placed struct {
 	transfers bool
 }
 
-// site is one fallible operation of a statement in evaluation order: its bound names, one per result, its results, the error arms of its outcome match, which are nil for an operation that is only lifted, and whether it is a selector of an assignment target that is read only to validate its place.
+// site is one fallible operation of a statement in evaluation order, where names holds one bound name per result, arms holds the error arms of its outcome match and is nil for an operation that is only lifted, and validate reports whether it is a selector of an assignment target that is read only to validate its place.
 type site struct {
 	x        syntax.Expr
 	names    []string
@@ -510,7 +510,7 @@ func selectors(x syntax.Expr, path, last *[]candidate) {
 // opsIn visits the operations of an expression in evaluation order, with the operands of and and or that are evaluated conditionally marked, where a read whose future stays in flight is no operation of its statement, because the routine does not wait for it there, and neither is an append to a local collection of futures, because an outcome match binds no collection of futures.
 func (b *outcomes) opsIn(x syntax.Expr, conditional bool, visit func(syntax.Expr, bool)) {
 	switch x := x.(type) {
-	case nil, *syntax.Lit, *syntax.Name, *syntax.Self, *syntax.Closure:
+	case nil, *syntax.Lit, *syntax.Name, *syntax.Self, *syntax.Closure, *syntax.Endpoint:
 	case *syntax.Prim:
 		for _, a := range x.Args {
 			b.opsIn(a, conditional, visit)
@@ -536,6 +536,31 @@ func (b *outcomes) opsIn(x syntax.Expr, conditional bool, visit func(syntax.Expr
 		if !b.fl.kept[x] {
 			visit(x, conditional)
 		}
+	case *syntax.Create:
+		for _, a := range x.Args {
+			b.opsIn(a.Value, conditional, visit)
+		}
+		visit(x, conditional)
+	case *syntax.Lookup:
+		b.opsIn(x.Value, conditional, visit)
+		visit(x, conditional)
+	case *syntax.Publish:
+		b.opsIn(x.Value, conditional, visit)
+		if x.Delay != nil {
+			b.opsIn(x.Delay, conditional, visit)
+		}
+		visit(x, conditional)
+	case *syntax.GetOrCreate:
+		b.opsIn(x.Lookup.Value, conditional, visit)
+		for _, a := range x.Create.Args {
+			b.opsIn(a.Value, conditional, visit)
+		}
+		visit(x, conditional)
+	case *syntax.QueryCall:
+		for _, a := range x.Args {
+			b.opsIn(a.Value, conditional, visit)
+		}
+		visit(x, conditional)
 	case *syntax.Send:
 		for _, o := range b.operandsOf(x.X) {
 			b.opsIn(o, conditional, visit)
@@ -820,7 +845,7 @@ func (b *outcomes) simple(s syntax.Stmt, c ctx) ([]syntax.Stmt, int) {
 	return append(head, out...), k
 }
 
-// match lowers a match: a source outcome match gains arms for the failures its own arms leave to the enclosing handlers, the operations of a subject become sites, a candidate with a site begins a nested match inside the arm that selection reaches, and the enclosing rests that one arm nests are appended to every other arm that continues.
+// match lowers a match, where a source outcome match gains arms for the failures its own arms leave to the enclosing handlers, the operations of a subject become sites, a candidate with a site begins a nested match inside the arm that selection reaches, and the enclosing rests that one arm nests are appended to every other arm that continues.
 func (b *outcomes) match(s *syntax.Match, c ctx) ([]syntax.Stmt, int) {
 	o := s.Origin
 	if b.isOutcome(s) {

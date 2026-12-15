@@ -2,7 +2,7 @@ package rlr
 
 import "testing"
 
-func TestStructValueDisplaysUnderTheFormattingModule(t *testing.T) {
+func TestStructDisplaysUnderFormatModule(t *testing.T) {
 	inner := StructValue{Module: "geo", Name: "Point", Fields: []Field{{"x", int64(1)}, {"y", int8(-2)}}}
 	outer := StructValue{Module: "app", Name: "Box", Fields: []Field{
 		{"at", inner}, {"label", "a \"b\"\n"}, {"tag", []byte{0, 'z'}}, {"ratio", 0.5}, {"on", true}, {"b", uint8(7)},
@@ -50,7 +50,7 @@ func TestQuoteStringUsesTheLiteralEscapes(t *testing.T) {
 	}
 }
 
-func TestLogAndFormatRenderStructsUnderTheirModule(t *testing.T) {
+func TestLogFormatRenderStructs(t *testing.T) {
 	out, _ := stubProcess(t)
 	p := StructValue{Module: "geo", Name: "Point", Fields: []Field{{"s", "q"}}}
 	Log("geo", p)

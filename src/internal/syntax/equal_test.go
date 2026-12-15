@@ -2,7 +2,7 @@ package syntax
 
 import "testing"
 
-func TestEqualHoldsExactlyUpToAConsistentRenamingOfLocalNames(t *testing.T) {
+func TestEqualUpToLocalRenaming(t *testing.T) {
 	tests := []struct {
 		fact  string
 		left  string
@@ -49,7 +49,7 @@ func TestEqualHoldsExactlyUpToAConsistentRenamingOfLocalNames(t *testing.T) {
 	}
 }
 
-func TestDifferenceReportsTheFirstDifferingLine(t *testing.T) {
+func TestDifferenceReportsFirstLine(t *testing.T) {
 	left, _ := parseText("left", "main() {\n    Int a = 1\n    log(a)\n    log(2)\n}\n")
 	right, _ := parseText("right", "main() {\n    Int b = 1\n    log(b)\n    log(3)\n}\n")
 	line, l, r := Difference(left, right)

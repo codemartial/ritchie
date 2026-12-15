@@ -48,7 +48,7 @@ func TestNowReadsTheBoundClockInUTC(t *testing.T) {
 	}
 }
 
-func TestNowOutsideTheDateTimeDomainInvalidatesTheRun(t *testing.T) {
+func TestNowOutOfDomainInvalidates(t *testing.T) {
 	out, exits := stubProcess(t)
 	installFixed(t, time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), 0)
 	Now()
@@ -60,7 +60,7 @@ func TestNowOutsideTheDateTimeDomainInvalidatesTheRun(t *testing.T) {
 	}
 }
 
-func TestBitSetDisplaysSixteenLowercaseHexDigits(t *testing.T) {
+func TestBitSetDisplaysSixteenHexDigits(t *testing.T) {
 	for _, tt := range []struct {
 		v    BitSet
 		want string
@@ -134,7 +134,7 @@ func TestGeneratorCopiesContinueIndependently(t *testing.T) {
 	}
 }
 
-func TestDisplayRecordsProvenanceUnchangedByDraws(t *testing.T) {
+func TestDisplayProvenanceIgnoresDraws(t *testing.T) {
 	installFixed(t, time.Time{}, 12345)
 	fresh := NewRandom()
 	if got := fresh.Display(""); got != "r::Random {}" {
@@ -160,7 +160,7 @@ func TestDisplayRecordsProvenanceUnchangedByDraws(t *testing.T) {
 	}
 }
 
-func TestSeedlessGeneratorsFollowTheBoundEntropy(t *testing.T) {
+func TestSeedlessGeneratorsUseEntropy(t *testing.T) {
 	installFixed(t, time.Time{}, 100)
 	a := NewRandom()
 	installFixed(t, time.Time{}, 100)
@@ -233,7 +233,7 @@ func TestRangeCoversEveryEndpointPair(t *testing.T) {
 	}
 }
 
-func TestRangeWithEqualEndpointsConsumesNoDraw(t *testing.T) {
+func TestEqualEndpointsConsumeNoDraw(t *testing.T) {
 	a, b := SeedRandom(seedOf(5, -1, 0)), SeedRandom(seedOf(5, -1, 0))
 	for _, x := range []int64{0, 7, -7, math.MinInt64, math.MaxInt64} {
 		if got := Range(&a, x, x); got != x {

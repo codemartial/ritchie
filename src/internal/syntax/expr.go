@@ -155,7 +155,7 @@ func (p *parser) level(n int) Expr {
 // callAhead reports whether a token can begin the call that a send takes, which no token after a name in a source program can.
 func callAhead(t Token) bool {
 	switch t.Kind {
-	case Variable, TypeName, ServiceType, ProjectionType, QueryName:
+	case Variable, TypeName, ServiceType, ViewType, QueryName:
 		return true
 	}
 	return false
@@ -185,7 +185,7 @@ func (p *parser) send(arms bool) Expr {
 	return s
 }
 
-// sendArm parses one arm of a send: case and an error type, or any!, then the known values that the arm supplies, an empty brace pair for none, or return with the values that the routine returns.
+// sendArm parses one arm of a send, which is case and an error type, or any!, followed by the known values that the arm supplies, an empty brace pair for none, or return with the values that the routine returns.
 func (p *parser) sendArm() *SendArm {
 	start := p.pos
 	arm := &SendArm{}
@@ -269,6 +269,14 @@ func (p *parser) postfix() Expr {
 			} else {
 				x = &FieldRead{Origin: p.org(start, FieldReadExpr), X: x, Name: name}
 			}
+		case Arrow:
+			if !p.messageArrow() {
+				return x
+			}
+			p.next()
+			name := p.next().Text
+			args := p.args()
+			x = &MethodCall{Origin: p.org(start, MethodCallExpr), Receiver: x, Name: name, Args: args, Message: true}
 		case LParen:
 			args := p.args()
 			x = &Call{Origin: p.org(start, CallExpr), Callee: x, Args: args}
@@ -309,10 +317,19 @@ func (p *parser) primary() Expr {
 		p.next()
 		return &Self{p.org(start, SelfExpr)}
 	case KwCreate:
-		return p.create()
+		return p.creation()
 	case Variable:
 		if p.peek(1).Kind == FatArrow && !p.pattern {
 			return p.closure(start)
+		}
+		if t.Text == LookupFunction && p.peek(1).Kind == LParen && p.peek(2).Kind == EntityType && p.peek(3).Kind == Comma {
+			p.next()
+			p.next()
+			ts := p.pos
+			entity := &Named{Name: p.next().Text}
+			entity.Origin = p.org(ts, NamedType)
+			p.next()
+			return p.lookupCall(start, entity, Testing)
 		}
 		if p.peek(1).Kind != ColonColon {
 			p.next()
@@ -330,12 +347,13 @@ func (p *parser) primary() Expr {
 	case Constant:
 		p.next()
 		return &Name{Origin: p.org(start, NameExpr), Name: t.Text}
-	case TypeName, TypeParam, EntityType, ServiceType, ProjectionType, ErrorType:
+	case TypeName, TypeParam, EntityType, ServiceType, ViewType, ErrorType:
 		return p.typedPrimary(start, "")
 	case QueryName:
 		p.next()
+		step := p.cursorStep()
 		args := p.args()
-		return &QueryCall{Origin: p.org(start, QueryCallExpr), Name: t.Text, Args: args}
+		return &QueryCall{Origin: p.org(start, QueryCallExpr), Name: t.Text, Step: step, Args: args}
 	case LParen:
 		if !p.pattern && p.closureAhead() {
 			return p.closure(start)
@@ -361,7 +379,7 @@ func (p *parser) noRepeatedQualifier() {
 	}
 }
 
-// typedPrimary parses the primary forms that begin with a type name: construction, member references, lookups, and direct calls.
+// typedPrimary parses the primary forms that begin with a type name, which are construction, member references, lookups, and direct calls.
 func (p *parser) typedPrimary(start int, module string) Expr {
 	t := p.next()
 	named := &Named{Origin: p.org(start, NamedType), Module: module, Name: t.Text}
@@ -371,6 +389,12 @@ func (p *parser) typedPrimary(start int, module string) Expr {
 			named.Args = p.typeArgs()
 			named.Origin = p.org(start, NamedType)
 		}
+		if p.peek(1).Kind != Dot {
+			p.streamSuffix(named)
+		} else if p.got(Emits) {
+			named.Name += Emits.String()
+		}
+		named.Origin = p.org(start, NamedType)
 		p.noRepeatedQualifier()
 		if p.at(LBrace) {
 			args := p.initList()
@@ -384,19 +408,38 @@ func (p *parser) typedPrimary(start int, module string) Expr {
 		if p.at(LBracket) {
 			return p.lookup(start, named)
 		}
+		if p.at(Dot) && p.peek(1).Text == LookupMethod && p.peek(2).Kind == LParen {
+			p.next()
+			p.next()
+			p.next()
+			return p.lookupCall(start, named, Getting)
+		}
+		if p.got(Emits) {
+			named.Name += Emits.String()
+			named.Origin = p.org(start, NamedType)
+		}
 		return p.typeMember(start, named)
 	case ServiceType:
 		p.noRepeatedQualifier()
-		p.expect(Dot)
+		if module == StandardModule {
+			return p.standardCall(start, named)
+		}
+		message := p.messageArrow()
+		if message {
+			p.next()
+		} else {
+			p.expect(Dot)
+		}
 		name := p.expect(Variable).Text
 		args := p.args()
-		return &ServiceCall{Origin: p.org(start, ServiceCallExpr), Service: named, Name: name, Args: args}
-	case ProjectionType:
+		return &ServiceCall{Origin: p.org(start, ServiceCallExpr), Service: named, Name: name, Args: args, Message: message}
+	case ViewType:
 		p.noRepeatedQualifier()
 		p.expect(Dot)
 		name := p.expect(Variable).Text
+		step := p.cursorStep()
 		args := p.args()
-		return &QueryCall{Origin: p.org(start, QueryCallExpr), Projection: named, Name: name, Args: args}
+		return &QueryCall{Origin: p.org(start, QueryCallExpr), View: named, Name: name, Step: step, Args: args}
 	}
 	p.noRepeatedQualifier()
 	var args []*Arg
@@ -425,19 +468,14 @@ func (p *parser) typeMember(start int, owner Type) Expr {
 // lookup parses an entity lookup and its get-or-create continuation.
 func (p *parser) lookup(start int, entity *Named) Expr {
 	p.expect(LBracket)
-	key := ""
-	if p.at(Variable) && p.peek(1).Kind == Colon {
-		key = p.next().Text
-		p.next()
-	}
-	value := p.expr()
+	key, value := p.lookupKey()
 	p.expect(RBracket)
 	l := &Lookup{Origin: p.org(start, LookupExpr), Type: entity, Key: key, Value: value}
 	if !p.at(KwElse) {
 		return l
 	}
 	p.next()
-	c := p.create()
+	c := p.creation()
 	var then *Block
 	if p.got(KwThen) {
 		then = p.block()
@@ -445,7 +483,23 @@ func (p *parser) lookup(start int, entity *Named) Expr {
 	return &GetOrCreate{Origin: p.org(start, GetOrCreateExpr), Lookup: l, Create: c, Then: then}
 }
 
-func (p *parser) create() *Create {
+// lookupKey parses the key of a lookup: an identity, or the name of a unique field with its value.
+func (p *parser) lookupKey() (key string, value Expr) {
+	if p.at(Variable) && p.peek(1).Kind == Colon {
+		key = p.next().Text
+		p.next()
+	}
+	return key, p.expr()
+}
+
+// lookupCall parses the rest of a lookup that yields a nullable entity or whether the instance exists, after the opening parenthesis and the entity.
+func (p *parser) lookupCall(start int, entity *Named, form LookupForm) Expr {
+	key, value := p.lookupKey()
+	p.expect(RParen)
+	return &Lookup{Origin: p.org(start, LookupExpr), Form: form, Type: entity, Key: key, Value: value}
+}
+
+func (p *parser) creation() *Create {
 	start := p.pos
 	p.expect(KwCreate)
 	ts := p.pos
@@ -478,14 +532,14 @@ func (p *parser) closure(start int) Expr {
 	if p.at(Variable) {
 		ps := p.pos
 		name := p.next().Text
-		params = []*Param{{Origin: p.org(ps, ParamNode), Name: name}}
+		params = []*Param{{Origin: p.org(ps, ParamNode), Name: p.distinct(name)}}
 	} else {
 		p.expect(LParen)
 		for !p.at(RParen) {
 			ps := p.pos
 			t, _ := p.tryType()
 			name := p.expect(Variable).Text
-			params = append(params, &Param{Origin: p.org(ps, ParamNode), Type: t, Name: name})
+			params = append(params, &Param{Origin: p.org(ps, ParamNode), Type: t, Name: p.distinct(name)})
 			if !p.got(Comma) {
 				break
 			}
@@ -560,6 +614,9 @@ func (p *parser) arg() *Arg {
 	if p.at(Variable) && p.peek(1).Kind == Colon {
 		name = p.next().Text
 		p.next()
+	}
+	if p.serviceMethodAhead() {
+		return &Arg{Origin: p.org(start, ArgNode), Name: name, Value: p.endpoint()}
 	}
 	value := p.expr()
 	return &Arg{Origin: p.org(start, ArgNode), Name: name, Value: value}

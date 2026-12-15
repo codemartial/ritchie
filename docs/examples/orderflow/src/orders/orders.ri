@@ -1,0 +1,73 @@
+Orders~> {
+    Placed {
+        Int order
+        String customer
+        String item
+        Int quantity
+        Decimal total
+    }
+}
+
+Invalid! { Int order }
+
+$Order {
+    unique Int number
+    String customer
+    String item
+    Int quantity
+    Decimal total
+}
+
+// The order and its event commit together.
+$Order.place(
+    Int number,
+    String customer,
+    String item,
+    Int quantity,
+    Decimal total
+) {
+    create $Order {
+        number: number,
+        customer: customer,
+        item: item,
+        quantity: quantity,
+        total: total
+    }
+    Orders~>Placed {
+        order: number,
+        customer: customer,
+        item: item,
+        quantity: quantity,
+        total: total
+    }
+}
+
+// Other modules query orders through this view.
+%OrderLine {
+    from   $Order o
+    select {
+        number: o.number,
+        customer: o.customer,
+        total: o.total
+    }
+}
+
+@Orders {}
+
+@Orders.place(
+    Int number,
+    String customer,
+    String item,
+    Int quantity,
+    Decimal total
+) -> none | Invalid! {
+    if quantity < 1 or total < 0.00 {
+        return Invalid! { order: number }
+    }
+    // Placing a number again changes nothing.
+    $Order.place(
+        number, customer, item, quantity, total
+    ) handle {
+        Duplicate! => return
+    }
+}

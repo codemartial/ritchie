@@ -83,7 +83,7 @@ func TestSentence(t *testing.T) {
 		`the literal "\"x\"" fails`:   `The literal "\"x\"" fails.`,
 		"the ` token is invalid":      "The ` token is invalid.",
 		`expected ")" to close`:       `Add ")" to close.`,
-		"every value may not differ":  "Each value cannot differ.",
+		"every value may not differ":  "Every value cannot differ.",
 		"x cannot stand as y":         "X cannot be y.",
 		"x beside y":                  "X beside y.",
 		"message?":                    "Message?",

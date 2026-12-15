@@ -16,9 +16,10 @@ import (
 
 var scalars = map[string]string{
 	"Int": "int64", "Int64": "int64", "Int8": "int8", "Int16": "int16", "Int32": "int32",
-	"Float": "float64", "Bool": "bool", "Byte": "uint8", "String": "string", "BitSet": "rlr.BitSet",
+	"Float": "float64", "Bool": "bool", "Byte": "uint8", "String": "string", "BitSet": "rlr.BitSet", "UUId": "rlr.UUId",
 	"Decimal": "rlr.Decimal", "Date": "rlr.Date", "Time": "rlr.Time", "DateTime": "rlr.DateTime",
 	"Duration": "rlr.Duration", "Error!": "rlr.RitchieError", "ErrorStep": "rlr.ErrorStep",
+	"endpoint":  "string",
 	"ErrorType": "rlr.ErrorTypeDesc", "ErrorField": "rlr.ErrorFieldDesc", "ErrorLocation": "rlr.ErrorLocationDesc",
 }
 
@@ -27,9 +28,15 @@ var rlrValues = map[string]bool{
 	"ErrorStep": true, "ErrorType": true, "ErrorField": true, "ErrorLocation": true,
 }
 
-// builtinName returns the name of the built-in type that a type is, or the empty string.
+// builtinName returns the name of the built-in type that a type is, or the empty string, where an entity and the identity of an entity type are the UUId that identifies the instance, and a type of the change stream of an entity type is none of them.
 func builtinName(t syntax.Type) string {
-	if n, ok := t.(*syntax.Named); ok && n.Module == "" && len(n.Args) == 0 {
+	n, ok := t.(*syntax.Named)
+	switch {
+	case !ok:
+		return ""
+	case strings.HasPrefix(n.Name, "$") && !strings.Contains(n.Name, syntax.Emits.String()):
+		return "UUId"
+	case n.Module == "" && len(n.Args) == 0:
 		return n.Name
 	}
 	return ""
@@ -60,9 +67,9 @@ func (e *emitter) entry(t syntax.Type) *resolve.Entry {
 	return en
 }
 
-// structOf returns the declaration of a struct type, or nil.
+// structOf returns the declaration of a struct type, of an event, whose values are structs, or of a view, whose rows are values with one field for each column, or nil.
 func (e *emitter) structOf(t syntax.Type) *resolve.Entry {
-	if en := e.entry(t); en != nil && en.Kind == resolve.StructKind {
+	if en := e.entry(t); en != nil && (en.Kind == resolve.StructKind || en.Kind == resolve.ViewKind || en.Kind == resolve.EventKind) {
 		return en
 	}
 	return nil
@@ -89,14 +96,23 @@ func (e *emitter) goType(t syntax.Type) string {
 		if g, ok := scalars[builtinName(t)]; ok {
 			return g
 		}
-		if t.Module == "r" && (t.Name == "Clock" || t.Name == "Random") {
+		if t.Module == "r" && (t.Name == "Clock" || t.Name == "Random" || t.Name == "Gateway") {
 			return "rlr." + t.Name
+		}
+		if t.Module == syntax.StandardModule && t.Name == "@Gateway" {
+			return "rlr.Gateway"
 		}
 		if en := e.structOf(t); en != nil {
 			return typeName(en.Module, en.Name)
 		}
 		if en := e.enumOf(t); en != nil {
 			return typeName(en.Module, en.Name)
+		}
+		if en := e.streamOf(t); en != nil {
+			return typeName(en.Module, en.Name)
+		}
+		if en := e.entry(t); en != nil && en.Kind == resolve.DistinctKind {
+			return e.goType(e.t.Type(en.Decl.(*syntax.Distinct).Repr))
 		}
 	case *syntax.Future:
 		return "rlr.Future[" + e.goType(t.Elem) + "]"
@@ -163,7 +179,7 @@ func (e *emitter) projection(t syntax.Type) (string, bool) {
 		return "", false
 	}
 	var fields []string
-	for _, f := range resolve.FieldsOf(en.Decl) {
+	for _, f := range e.p.Fields(en) {
 		p, ok := e.projection(e.t.Type(f.Type))
 		if !ok {
 			return "", false
@@ -183,7 +199,7 @@ func (e *emitter) project(t syntax.Type, x string) string {
 	}
 	p, _ := e.projection(t)
 	var fields []string
-	for _, f := range resolve.FieldsOf(e.structOf(t).Decl) {
+	for _, f := range e.p.Fields(e.structOf(t)) {
 		fields = append(fields, e.project(e.t.Type(f.Type), x+"."+fieldName(f.Name)))
 	}
 	return p + "{" + strings.Join(fields, ", ") + "}"
@@ -221,7 +237,7 @@ func (e *emitter) comparable(t syntax.Type, seen map[*resolve.Entry]bool) bool {
 			return false
 		}
 		seen[en] = true
-		for _, f := range resolve.FieldsOf(en.Decl) {
+		for _, f := range e.p.Fields(en) {
 			if !e.comparable(e.t.Type(f.Type), seen) {
 				return false
 			}
@@ -232,7 +248,7 @@ func (e *emitter) comparable(t syntax.Type, seen map[*resolve.Entry]bool) bool {
 		return true
 	}
 	switch builtinName(t) {
-	case "Int", "Int64", "Int8", "Int16", "Int32", "Bool", "Byte", "String", "BitSet", "Date", "Time":
+	case "Int", "Int64", "Int8", "Int16", "Int32", "Bool", "Byte", "String", "BitSet", "Date", "Time", "UUId":
 		return true
 	}
 	return false
@@ -415,12 +431,12 @@ func (e *emitter) equal(t syntax.Type, a, b string) string {
 		return "rlr.Equal" + name + "(" + a + ", " + b + ")"
 	}
 	if isError(t) {
-		if en := e.entry(t); en != nil && len(resolve.FieldsOf(en.Decl)) > 0 {
+		if en := e.entry(t); en != nil && len(e.p.Fields(en)) > 0 {
 			return "rlr.EqualErrors(" + a + ", " + b + ", " + typeName(en.Module, en.Name) + ".equal)"
 		}
 		return "rlr.SameType(" + a + ", " + b + ")"
 	}
-	if e.structOf(t) != nil {
+	if e.structOf(t) != nil || e.streamOf(t) != nil {
 		return a + ".equal(" + b + ")"
 	}
 	return a + " == " + b
@@ -430,7 +446,7 @@ func (e *emitter) equal(t syntax.Type, a, b string) string {
 func (e *emitter) equalFn(t syntax.Type) string {
 	g := e.goType(t)
 	switch {
-	case e.structOf(t) != nil:
+	case e.structOf(t) != nil || e.streamOf(t) != nil:
 		return g + ".equal"
 	case rlrValues[builtinName(t)]:
 		return "rlr.Equal" + builtinName(t)

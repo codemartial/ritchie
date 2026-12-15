@@ -1,0 +1,18 @@
+deposit bob 20.00, key d1: 200 "25.00"
+the same deposit, key d1: 200 "25.00"
+the same deposit, no key: 200 "45.00"
+deposit for eve: 404 {"type":"urn:ritchie:error:NotFound","title":"NotFound!","status":404,"detail":"NotFound!"}
+place order 7, key p7: 204 
+the same order, key p7: 204 
+place order 8 without a quantity: 422 {"type":"urn:ritchie:error:Invalid","title":"Invalid!","status":422,"detail":"Invalid! { order: 8 }","ritchieFields":{"order":8}}
+place order 9 for five gadgets: 204 
+place order 10 with a malformed body: 400 {"type":"urn:ritchie:error:Malformed","title":"Malformed!","status":400,"detail":"Malformed!: the JSON value is not a number"}
+state of order 7: 200 "SHIPPED"
+state of order 9: 200 "REJECTED_STOCK"
+state of order 8: 404 {"type":"urn:ritchie:error:NotFound","title":"NotFound!","status":404,"detail":"NotFound!"}
+shipped orders: 200 [1,6,7]
+orders by state: 200 ["REJECTED_PAYMENT: 2","REJECTED_STOCK: 2","SHIPPED: 3"]
+revenue by customer: 200 ["ada: 60.00","bob: 15.00","dee: 10.00"]
+balance of bob: 200 "30.00"
+widgets in stock: 200 1
+a method that is not registered: 404 

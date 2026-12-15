@@ -25,6 +25,7 @@ var persistentRoots = map[string]string{
 var runtimeShared = map[string]string{
 	"rlr.scanners": "the pool of JSON decoders, each cleared of its input and pooled only after an input of at most 1 KiB",
 	"rlr.encoders": "the pool of JSON encoders, each zeroed of its output and pooled only after an output of at most 4 KiB",
+	"rlr.gateway":  "the registrations of the Gateway of the standard module, one budget per registered method, which hold no value of an invocation",
 }
 
 var immutableTables = map[string]bool{

@@ -62,7 +62,7 @@ func operation(p *Program) syntax.Expr {
 	return found
 }
 
-func TestTheEvaluatorExecutesExactlyTheMappingsThatTheTableDerivesAsConstantCapable(t *testing.T) {
+func TestEvaluatorMatchesConstantTable(t *testing.T) {
 	samples := []string{
 		`sample() { print(WHOLE) }`,
 		`sample() { log(WHOLE) }`,
@@ -266,9 +266,16 @@ func TestTheEvaluatorExecutesExactlyTheMappingsThatTheTableDerivesAsConstantCapa
 		`sample(r::Clock clock) -> DateTime { return clock.time() }`,
 		`sample(r::Clock clock) { clock.sleep(SPAN) }`,
 		`sample(r::Clock clock) -> Duration { return clock.offset() }`,
+		`sample() { r::Gateway.external("m.S.m", SPAN) }`,
+		`sample() { r::Gateway.internal("m.S.m", SPAN) }`,
+		"sample() { r::@Gateway.external(@Svc.m) }\n@Svc {}\n@Svc.m() -> Int { return 1 }",
+		"sample() { r::@Gateway.external(@Svc.m, SPAN) }\n@Svc {}\n@Svc.m() -> Int { return 1 }",
+		"sample() { r::@Gateway.internal(@Svc.m) }\n@Svc {}\n@Svc.m() -> Int { return 1 }",
+		"sample() { r::@Gateway.internal(@Svc.m, SPAN) }\n@Svc {}\n@Svc.m() -> Int { return 1 }",
 		`sample() -> r::Random { return r::Random.new() }`,
 		`sample() -> r::Random { return r::Random.seed(SEED) }`,
 		`sample(r::Random source) -> BitSet { return source.bits() }`,
+		`sample(r::Random source) -> UUId { return source.uuid() }`,
 		`sample(r::Random source) -> Float { return source.ratio() }`,
 		`sample(r::Random source) -> Int { return source.range(WHOLE, WHOLE) }`,
 		`sample() -> Bool { return TINY < TINY }`,
@@ -353,7 +360,7 @@ func TestTheEvaluatorExecutesExactlyTheMappingsThatTheTableDerivesAsConstantCapa
 	}
 }
 
-func TestEachConstantExpressionEvaluatesToItsStatedValue(t *testing.T) {
+func TestConstantsEvaluateToStatedValue(t *testing.T) {
 	const prelude = "Color { RED, GREEN }\nPoint { Int x }\nInt BASE = 21\nString TAG = \"x\"\nByte[] DATA = b\"ab\"\ntwice(Int n) -> Int { return n * 2 }\n"
 	tests := []struct {
 		typ   string
@@ -460,7 +467,7 @@ func TestEachConstantExpressionEvaluatesToItsStatedValue(t *testing.T) {
 	}
 }
 
-func TestEachFaultOfAConstantExpressionIsRejectedWithItsStatedCodes(t *testing.T) {
+func TestConstantFaultsHaveCodes(t *testing.T) {
 	rows := []row{
 		{"a constant initializer that names no constant is an unknown name",
 			[]testsrc.File{{Text: "Int VALUE = MISSING\n"}},

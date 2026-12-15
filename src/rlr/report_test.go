@@ -39,7 +39,7 @@ func TestLogToARejectingSinkChangesNothing(t *testing.T) {
 	}
 }
 
-func TestTerminalReportToARejectingSinkStillExitsOne(t *testing.T) {
+func TestTerminalReportRejectedExitsOne(t *testing.T) {
 	installMetadata(t)
 	sink, exits := installRejectingSink(t, 0)
 	Run("app", func() error { return Bubble(Raise(NewError(FirstDeclared+1, nil), 0, "deep()"), 3) })
@@ -57,7 +57,7 @@ func TestPartialReportWriteIsNotRetried(t *testing.T) {
 	}
 }
 
-func TestSecondaryReportToARejectingSinkLeavesTheErrorAndDispositionAlone(t *testing.T) {
+func TestSecondaryReportRejectedKeepsError(t *testing.T) {
 	installMetadata(t)
 	sink, exits := installRejectingSink(t, 0)
 	original := Bubble(Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, "deep(c: 1)"), 1)
@@ -71,7 +71,7 @@ func TestSecondaryReportToARejectingSinkLeavesTheErrorAndDispositionAlone(t *tes
 	}
 }
 
-func TestSnapshotOfARoutineWithoutParametersNamesTheRoutine(t *testing.T) {
+func TestSnapshotWithoutParamsShowsRoutine(t *testing.T) {
 	installMetadata(t)
 	if got := Snapshot(0); got != "deep()" {
 		t.Errorf("Snapshot(deep) = %q, want deep()", got)
@@ -96,7 +96,7 @@ func TestReceivedSnapshotTextIsNotReRendered(t *testing.T) {
 	}
 }
 
-func TestRunIgnoresSIGPIPESoBrokenPipeWritesFailInBand(t *testing.T) {
+func TestRunIgnoresSIGPIPE(t *testing.T) {
 	installMetadata(t)
 	_, exits := stubProcess(t)
 	r, w, err := os.Pipe()

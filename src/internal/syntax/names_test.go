@@ -17,7 +17,7 @@ func parsed(name, text string) (*syntax.File, string) {
 	return trees[0], ""
 }
 
-func TestANameOfTheWrongClassInADeclaredPositionIsReportedAtTheNameWithItsRule(t *testing.T) {
+func TestWrongNameClassReportedAtName(t *testing.T) {
 	tests := []struct {
 		text string
 		want string
@@ -40,7 +40,7 @@ func TestANameOfTheWrongClassInADeclaredPositionIsReportedAtTheNameWithItsRule(t
 	}
 }
 
-func TestAConditionLoopAndATypedDeclarationKeepTheirForms(t *testing.T) {
+func TestConditionLoopDeclKeepForms(t *testing.T) {
 	const text = "Int LIMIT = 4\n\nPt { Int x }\n\nmain() {\n    Pt p = Pt { x: 1 }\n    p.x = LIMIT\n    Int n = 0\n    for n < LIMIT { n += 1 }\n    for i, x in [1, 2] { print(i + x) }\n    for LIMIT > n { n += 1 }\n}\n"
 	if _, diags := parsed("case.ri", text); diags != "" {
 		t.Errorf("diagnostics %s", diags)

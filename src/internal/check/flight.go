@@ -76,7 +76,7 @@ func (c *checker) send(x *syntax.Send, sc *scope, r *routine) ([]syntax.Type, bo
 	return futures, ok
 }
 
-// wait types a wait: the results of the read of a send at its place, the value of a future, or the collection of the values of a collection of futures.
+// wait types a wait as the results of the read of a send at its place, as the value of a future, or as the collection of the values of a collection of futures.
 func (c *checker) wait(x *syntax.Wait, sc *scope, r *routine) ([]syntax.Type, bool) {
 	var results []syntax.Type
 	if s, ok := x.X.(*syntax.Send); ok {
@@ -146,7 +146,7 @@ func (n Node) body() *syntax.Block {
 	return nil
 }
 
-// placed reports each future type, send, and wait of a declaration that stands where the kernel does not admit it: a future type outside the type of a local variable or of the elements of a local collection, arms on a send that is no whole value and no statement, an arm value that is no known value, a wait for a future as the subject of an outcome match, and a send whose operand is no remote read and no call of a reader.
+// placed reports each future type, send, and wait of a declaration that stands where the kernel does not admit it, which is a future type outside the type of a local variable or of the elements of a local collection, arms on a send that is no whole value and no statement, an arm value that is no known value, a wait for a future as the subject of an outcome match, and a send whose operand is no remote read and no call of a reader.
 func (p *Program) placed(d syntax.Decl, report func(n syntax.Node, start int, message string)) {
 	admitted := map[syntax.Node]bool{}
 	armed := map[syntax.Node]bool{}
@@ -283,7 +283,7 @@ func (w *reach) holds(xs ...syntax.Expr) (send, effect bool) {
 	return send, effect
 }
 
-// simple applies the expressions of one statement to the fact before it: an effect, or an exit, that a send reaches is reported and takes the join, and a send of the statement reaches what follows.
+// simple applies the expressions of one statement to the fact before it, where an effect, or an exit, that a send reaches is reported and takes the join, and a send of the statement reaches what follows.
 func (w *reach) simple(s syntax.Stmt, exit, flying bool, xs ...syntax.Expr) bool {
 	send, effect := w.holds(xs...)
 	if (effect || exit) && flying {

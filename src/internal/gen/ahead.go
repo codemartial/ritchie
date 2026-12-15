@@ -49,7 +49,7 @@ func valueName(s syntax.Stmt) string {
 	return localName(s.(*syntax.Store).Targets[0].(*syntax.Name).Name)
 }
 
-// pipeline writes an iterator loop whose reads run ahead: the type of the record that an iteration keeps, with the count of the values that it computed ahead, each value, the arm that each match selected, and the task of each send, and one Go loop over the iterations of rlr.Ahead, which calls the function written by lead for each element at most the window of the runtime ahead of the body, where an array is walked by index, so that the body reads each element when it reaches it, and the entries of a dictionary and the values of a range are kept with their iteration.
+// pipeline writes an iterator loop whose reads run ahead as the type of the record that an iteration keeps, with the count of the values that it computed ahead, each value, the arm that each match selected, and the task of each send, and as one Go loop over the iterations of rlr.Ahead, which calls the function written by lead for each element at most the window of the runtime ahead of the body, where an array is walked by index, so that the body reads each element when it reaches it, and the entries of a dictionary and the values of a range are kept with their iteration.
 func (f *fn) pipeline(s *syntax.IterFor, a *check.Ahead) {
 	f.e.serial++
 	typ := fmt.Sprintf("k%d", f.e.serial)

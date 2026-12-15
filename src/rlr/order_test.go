@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestLessFloatPlacesNaNsFirstAndTreatsSignedZerosAsEqual(t *testing.T) {
+func TestLessFloatNaNFirstZerosEqual(t *testing.T) {
 	nan := math.NaN()
 	tests := []struct {
 		a, b float64

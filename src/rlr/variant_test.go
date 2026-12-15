@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestEachBlockCopyIsAFreshArrayWithoutSpareCapacity(t *testing.T) {
+func TestBlockCopyIsFreshArray(t *testing.T) {
 	xs := []int64{1, 2, 3}
 	for name, out := range map[string][]int64{
 		"AppendBlock":   must(AppendBlock(xs, 4)),
@@ -45,7 +45,7 @@ func sortsAlike[T any](t *testing.T, name string, value func(int64) T, less func
 	}
 }
 
-func TestTheUnstableSortGivesTheResultOfTheStableSortForEveryTypeOfAnIndistinguishableOrder(t *testing.T) {
+func TestUnstableSortMatchesStableResult(t *testing.T) {
 	sortsAlike(t, "Int8", func(v int64) int8 { return int8(v - 32) }, Less[int8], Same[int8])
 	sortsAlike(t, "Int16", func(v int64) int16 { return int16(v - 32) }, Less[int16], Same[int16])
 	sortsAlike(t, "Int32", func(v int64) int32 { return int32(v - 32) }, Less[int32], Same[int32])

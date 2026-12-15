@@ -10,7 +10,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// Ahead is the entry of an iterator loop in the table of loops whose reads run ahead: the sends that are dispatched ahead, the declarations and stores of the body that compute what those sends need, where a declaration without a value has the number zero, and the matches whose arm the walk ahead selects, each with its number in the order of the body, and whether the walk ahead reads the loop variables.
+// Ahead is the entry of an iterator loop in the table of loops whose reads run ahead, which gives each send that is dispatched ahead, each declaration and store of the body that computes what those sends need, and each match whose arm the walk ahead selects its number in the order of the body, where a declaration without a value has the number zero and Vars reports whether the walk ahead reads the loop variables.
 type Ahead struct {
 	Sends   map[*syntax.Send]int
 	Values  map[syntax.Stmt]int
@@ -76,7 +76,7 @@ func computes(r *builtin.Row) bool {
 	return !r.Effect && !r.Standalone && !r.ResultNone && !r.Ref
 }
 
-// lead is the analysis of one iterator loop: the declarations of its body, the variables that the body stores, whether it stores self, the locals of the body that are fixed early, whether the loop variables are, and what the walk of the body met under branch conditions that are fixed early and outside every nested loop, in the order of the body.
+// lead is the analysis of one iterator loop, which holds the declarations and the stored variables of its body, whether the body stores self, which locals of the body and whether the loop variables are fixed early, and what the walk of the body met under branch conditions that are fixed early and outside every nested loop, in the order of the body.
 type lead struct {
 	p        *Program
 	loop     *syntax.IterFor
@@ -280,7 +280,7 @@ func (l *lead) fixedValue(x syntax.Expr) bool {
 		return !slices.ContainsFunc(args, func(a *syntax.Arg) bool { return !l.fixedValue(a.Value) })
 	}
 	switch x := x.(type) {
-	case *syntax.Lit:
+	case *syntax.Lit, *syntax.Endpoint:
 		return true
 	case *syntax.Name:
 		d := p.Local(x)
@@ -405,7 +405,7 @@ func (l *lead) sent(x *syntax.Send) bool {
 	})
 }
 
-// table returns the entry of the loop from what the walk met: the sends, the statements that store to a local of the body that a send, a match of the entry, or another such statement reads, and the matches that enclose a send, an exit, or such a statement, or nil when the walk met no send.
+// table returns the entry of the loop from what the walk met, or nil when the walk met no send, where the entry holds the sends, the statements that store to a local of the body that a send, a match of the entry, or another such statement reads, and the matches that enclose a send, an exit, or such a statement.
 func (l *lead) table() *Ahead {
 	a := &Ahead{Sends: map[*syntax.Send]int{}, Values: map[syntax.Stmt]int{}, Matches: map[*syntax.Match]int{}, Vars: l.vars}
 	need := map[syntax.Node]bool{}

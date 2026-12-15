@@ -2,7 +2,7 @@ package syntax
 
 import "testing"
 
-func TestEachLiteralCanonicalisesToItsStatedText(t *testing.T) {
+func TestLiteralsCanonicaliseToText(t *testing.T) {
 	tests := []struct {
 		fact string
 		kind Kind

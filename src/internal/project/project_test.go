@@ -76,6 +76,7 @@ func TestRejectedMetadata(t *testing.T) {
 		{"array root", "[modules]\nbank = [\"src\", 2]\n", diagnostics.ProjectInvalidRoot, "[\"src\", 2]"},
 		{"inline table root", "[modules]\nbank = { dir = \"src\" }\n", diagnostics.ProjectInvalidRoot, "{ dir = \"src\" }"},
 		{"duplicate key", "[modules]\nbank = \"a\"\nbank = \"b\"\n", diagnostics.ProjectInvalidFile, "bank"},
+		{"standard module name", "[modules]\nr = \"src\"\n", diagnostics.ProjectInvalidModuleName, "r"},
 		{"duplicate table", "[modules]\n[modules]\n", diagnostics.ProjectInvalidFile, "[modules]"},
 		{"missing equals", "[modules]\nbank \"src\"\n", diagnostics.ProjectInvalidFile, "\""},
 		{"missing value", "[modules]\nbank =\n", diagnostics.ProjectInvalidFile, ""},

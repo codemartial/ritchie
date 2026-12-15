@@ -219,16 +219,10 @@ svg { font-family: "TX-02", "Iosevka Term", monospace; font-size: 14px; }
     <text x="56" y="356">i</text>
     <text x="64" y="356">c</text>
     <text x="72" y="356">e</text>
-    <text x="368" y="356">C</text>
-    <text x="376" y="356">o</text>
-    <text x="384" y="356">l</text>
-    <text x="392" y="356">l</text>
-    <text x="400" y="356">e</text>
-    <text x="408" y="356">c</text>
-    <text x="416" y="356">t</text>
-    <text x="424" y="356">i</text>
-    <text x="432" y="356">o</text>
-    <text x="440" y="356">n</text>
+    <text x="392" y="356">V</text>
+    <text x="400" y="356">i</text>
+    <text x="408" y="356">e</text>
+    <text x="416" y="356">w</text>
 </g>
 </g>
 </svg>

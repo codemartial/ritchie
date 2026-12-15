@@ -244,7 +244,7 @@ func (c *collector) form(t syntax.Type) string {
 			return "$T"
 		case ServiceKind:
 			return "@T"
-		case ProjectionKind:
+		case ViewKind:
 			return "%T"
 		case ErrorKind:
 			return "T!"

@@ -2,7 +2,7 @@ package mesh
 
 import "testing"
 
-func TestOutcomeOfSettlesEveryResponseByTheMutationMark(t *testing.T) {
+func TestOutcomeOfUsesMutationMark(t *testing.T) {
 	tests := []struct {
 		name    string
 		r       Response

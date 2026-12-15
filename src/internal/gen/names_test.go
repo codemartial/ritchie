@@ -59,7 +59,7 @@ func (n name) goName() string {
 	}
 }
 
-func TestEachRitchieNameHasItsStatedGoIdentifier(t *testing.T) {
+func TestNamesMapToGoIdentifiers(t *testing.T) {
 	table := []struct {
 		name name
 		want string
@@ -84,7 +84,7 @@ func TestEachRitchieNameHasItsStatedGoIdentifier(t *testing.T) {
 	}
 }
 
-func FuzzDistinctRitchieNamesHaveDistinctGoIdentifiers(f *testing.F) {
+func FuzzDistinctNamesMapDistinctly(f *testing.F) {
 	f.Add(uint8(1), "", "", "a_b", uint8(1), "", "", "a")
 	f.Add(uint8(1), "a_b", "", "c", uint8(1), "a", "", "b_c")
 	f.Add(uint8(1), "m", "", "Broken!", uint8(1), "m", "", "Broken_x")

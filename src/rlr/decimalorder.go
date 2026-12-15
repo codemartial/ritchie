@@ -96,7 +96,7 @@ func extremeDecimal(best, x Decimal, min bool) Decimal {
 }
 
 // DecimalKey is the dictionary key projection of a Decimal.
-type DecimalKey struct{ lo, hi uint64 }
+type DecimalKey Decimal
 
 // KeyOfDecimal is the key projection of d.
 func KeyOfDecimal(d Decimal) DecimalKey {

@@ -165,6 +165,8 @@ func renderScalar(v any) (string, bool) {
 		return v.String(), true
 	case BitSet:
 		return v.String(), true
+	case UUId:
+		return v.String(), true
 	case bool:
 		return strconv.FormatBool(v), true
 	case uint8:

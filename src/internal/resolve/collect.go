@@ -51,6 +51,7 @@ type collector struct {
 	lengths    Length
 	resolving  map[syntax.Type]bool
 	collecting bool
+	implicit   []syntax.Decl
 }
 
 // Collect builds the declaration table of the parsed files of every module in a source set, where length evaluates each constant that a fixed array type writes as its length.
@@ -83,7 +84,13 @@ func Collect(files []*syntax.File, length Length) (*Table, []diagnostics.Record)
 			c.attach(d)
 		}
 	}
+	for _, d := range c.implicit {
+		c.attach(d)
+	}
 	c.settleMembers()
+	for _, d := range c.implicit {
+		c.resolveDecl(d)
+	}
 	for _, f := range files {
 		for _, d := range f.Decls {
 			c.resolveDecl(d)
@@ -132,7 +139,9 @@ func declName(d syntax.Decl) (string, int) {
 		return d.Name, from
 	case *syntax.Service:
 		return d.Name, from
-	case *syntax.Projection:
+	case *syntax.Stream:
+		return d.Name, from
+	case *syntax.View:
 		return d.Name, from
 	case *syntax.Alias:
 		return d.Name, from
@@ -174,11 +183,17 @@ func (c *collector) declare(d syntax.Decl) {
 	case *syntax.Entity:
 		if e := c.add(d, EntityKind); e != nil {
 			c.t.entries[Key{e.Module, e.Name + "#"}] = &Entry{Kind: EntityKind, Module: e.Module, Name: e.Name + "#", Decl: d, Identity: true}
+			c.implicitView(d, e)
+			c.changeStream(d, e)
 		}
 	case *syntax.Service:
 		c.add(d, ServiceKind)
-	case *syntax.Projection:
-		c.add(d, ProjectionKind)
+	case *syntax.Stream:
+		if e := c.add(d, StreamKind); e != nil {
+			c.events(d, e)
+		}
+	case *syntax.View:
+		c.add(d, ViewKind)
 	case *syntax.Alias:
 		if strings.HasSuffix(d.Name, "#") {
 			c.atName(d, d.Start, d.Name, diagnostics.UnsupportedSyntax, "an alias of an entity identity is not supported")
@@ -207,6 +222,30 @@ func (c *collector) declare(d syntax.Decl) {
 	default:
 		panic(fmt.Sprintf("resolve: unexpected declaration %T", d))
 	}
+}
+
+// events enters each event of a stream under the name of the stream followed by the name of the event, which is the type of a value of that event, and reports an event that the stream declares more than once.
+func (c *collector) events(d *syntax.Stream, stream *Entry) {
+	for _, ev := range d.Events {
+		key := Key{stream.Module, stream.Name + ev.Name}
+		if c.t.entries[key] != nil {
+			c.atName(ev, ev.Start, ev.Name, diagnostics.ModuleDuplicateDecl, fmt.Sprintf("the stream %s declares the event %s more than once", strings.TrimSuffix(stream.Name, syntax.Emits.String()), ev.Name))
+			continue
+		}
+		e := &Entry{Kind: EventKind, Module: key.Module, Name: key.Name, Decl: ev, Owner: stream}
+		c.t.entries[key] = e
+		c.t.decls[ev] = e
+	}
+}
+
+// implicitView enters the view that an entity has without a declaration: its name is the name of the entity with the sigil of a view, its rows are the instances of the entity, and only the module of the entity reads it.
+func (c *collector) implicitView(d *syntax.Entity, e *Entry) {
+	key := Key{e.Module, ViewName(e)}
+	if c.t.entries[key] != nil {
+		c.atName(d, d.Start, d.Name, diagnostics.ModuleDuplicateDecl, fmt.Sprintf("the name %s is declared more than once in the module", key.Name))
+		return
+	}
+	c.t.entries[key] = &Entry{Kind: ViewKind, Module: e.Module, Name: key.Name, Decl: d}
 }
 
 // add enters a declaration under its module and name, or reports a duplicate.
@@ -245,8 +284,12 @@ func (c *collector) attach(d syntax.Decl) {
 		c.fieldMembers(d, d.Fields)
 	case *syntax.Entity:
 		c.fieldMembers(d, d.Fields)
-	case *syntax.Projection:
+	case *syntax.View:
 		c.fieldMembers(d, d.Columns)
+	case *syntax.Stream:
+		for _, ev := range d.Events {
+			c.fieldMembers(ev, ev.Fields)
+		}
 	case *syntax.Enum:
 		if e := c.t.decls[d]; e != nil {
 			for _, m := range d.Members {
@@ -264,7 +307,7 @@ func (c *collector) attach(d syntax.Decl) {
 		if d.Receiver == nil {
 			return
 		}
-		if owner := c.receiver(d.Receiver, moduleOf(d), ProjectionKind); owner != nil {
+		if owner := c.receiver(d.Receiver, moduleOf(d), ViewKind); owner != nil {
 			c.members[owner] = append(c.members[owner], member{name: d.Name, node: d, from: d.Receiver.Where().End})
 		}
 	case *syntax.Service, *syntax.Alias, *syntax.Sum, *syntax.Distinct, *syntax.Const, *syntax.Contract, *syntax.Conformance, *syntax.Bad:
@@ -273,7 +316,7 @@ func (c *collector) attach(d syntax.Decl) {
 	}
 }
 
-func (c *collector) fieldMembers(d syntax.Decl, fields []*syntax.Field) {
+func (c *collector) fieldMembers(d syntax.Node, fields []*syntax.Field) {
 	e := c.t.decls[d]
 	if e == nil {
 		return
@@ -312,7 +355,7 @@ func (c *collector) receiver(n syntax.Type, module string, allowed ...Kind) *Ent
 	return e
 }
 
-// settleMembers rejects duplicate members and enters each method under its receiver.
+// settleMembers rejects duplicate members and enters each method under its receiver, where an entity has a field and a method of one name, because a field is read in the methods of the entity alone and a method is called, and where the invariant of an entity is called on an instance, whether or not its body uses self.
 func (c *collector) settleMembers() {
 	for owner, ms := range c.members {
 		slices.SortStableFunc(ms, func(a, b member) int {
@@ -322,7 +365,11 @@ func (c *collector) settleMembers() {
 		owner.members = map[string]*Entry{}
 		seen := map[string]member{}
 		for _, m := range ms {
-			if prior, dup := seen[m.name]; dup {
+			prior, dup := seen[m.name]
+			if dup && owner.Kind == EntityKind && (prior.method == nil) != (m.method == nil) {
+				dup = false
+			}
+			if dup {
 				reason := diagnostics.MemberDuplicateDeclaration
 				if prior.method != nil && m.method != nil {
 					reason = diagnostics.MethodDuplicateDeclaration
@@ -335,6 +382,9 @@ func (c *collector) settleMembers() {
 			case *syntax.Func:
 				e := &Entry{Kind: MethodKind, Module: owner.Module, Name: n.Name, Decl: n, Owner: owner,
 					Routine: routineOf(owner.Kind), Level: levelOf(n)}
+				if owner.Kind == EntityKind && n.Name == InvariantMethod {
+					e.Level = InstanceLevel
+				}
 				owner.members[n.Name] = e
 				c.t.decls[n] = e
 			case *syntax.Query:
@@ -382,7 +432,12 @@ func (c *collector) resolveDecl(d syntax.Decl) {
 		c.errorFields(d.Fields)
 	case *syntax.Entity:
 		c.resolveFields(d.Fields, m)
-	case *syntax.Projection:
+	case *syntax.Stream:
+		for _, ev := range d.Events {
+			c.resolveFields(ev.Fields, m)
+		}
+		c.checkStream(d)
+	case *syntax.View:
 		c.resolveFields(d.Columns, m)
 		for _, s := range d.From {
 			c.resolveType(s.Type, m)
@@ -397,10 +452,15 @@ func (c *collector) resolveDecl(d syntax.Decl) {
 		}
 	case *syntax.Distinct:
 		c.resolveType(d.Repr, m)
+		if bad, what := c.uncarried(c.t.types[d.Repr]); bad != nil {
+			c.at(bad, diagnostics.TypeMismatch, "a distinct type is a value type, and its representation cannot hold "+what)
+		}
 	case *syntax.Const:
 		c.resolveType(d.Type, m)
 	case *syntax.Func:
-		c.resolveParams(d.Params, m)
+		if d.Consumes == nil || c.reactor(d, m) {
+			c.resolveParams(d.Params, m)
+		}
 		for _, t := range d.Results {
 			c.resolveType(t, m)
 		}
@@ -411,6 +471,9 @@ func (c *collector) resolveDecl(d syntax.Decl) {
 		c.resolveParams(d.Params, m)
 		if d.Result != nil {
 			c.resolveType(d.Result, m)
+		}
+		for _, s := range d.Clauses.From {
+			c.resolveType(s.Type, m)
 		}
 	case *syntax.Enum, *syntax.Service, *syntax.Contract, *syntax.Conformance, *syntax.Bad:
 	default:
@@ -436,7 +499,7 @@ func (c *collector) errorFields(fields []*syntax.Field) {
 	}
 }
 
-// uncarried returns the part of a canonical type that an error field cannot hold, with its category.
+// uncarried returns the part of a canonical type that is not a value, which neither an error field nor the representation of a distinct type can hold, with its category.
 func (c *collector) uncarried(t syntax.Type) (syntax.Type, string) {
 	switch t := t.(type) {
 	case *syntax.Named:
@@ -608,13 +671,16 @@ func before(a, b syntax.Node) bool {
 	return oa.File.Index < ob.File.Index || oa.File.Index == ob.File.Index && oa.Start < ob.Start
 }
 
-// checkBoundaries checks that every parameter and result type of a service method crosses a service boundary.
+// checkBoundaries checks that every parameter and result type of a service method crosses a service boundary, except the parameter of a reactor.
 func (c *collector) checkBoundaries(files []*syntax.File) {
 	for _, f := range files {
 		for _, d := range f.Decls {
 			fn, ok := d.(*syntax.Func)
 			e := c.t.decls[d]
 			if !ok || e == nil || e.Routine != ServiceMethod {
+				continue
+			}
+			if fn.Consumes != nil {
 				continue
 			}
 			for _, t := range append(paramTypes(fn.Params), fn.Results...) {
@@ -634,7 +700,7 @@ func paramTypes(params []*syntax.Param) []syntax.Type {
 	return types
 }
 
-// crosses reports whether values of a canonical type may cross a service boundary: the values, structs, enums, collections of these, errors, and entity identities of the reference's boundary rule, with a distinct type taking its representation's form, and not a sum type, which neither the rule nor the HTTP/JSON adapter gives a form.
+// crosses reports whether values of a canonical type may cross a service boundary, which the reference's boundary rule grants to the values, structs, enums, collections of these, errors, and entity identities, with a distinct type taking its representation's form, and not to a sum type, which neither the rule nor the HTTP/JSON adapter gives a form.
 func (c *collector) crosses(t syntax.Type, seen map[*Entry]bool) bool {
 	switch t := t.(type) {
 	case *syntax.Named:
@@ -661,8 +727,24 @@ func (c *collector) crosses(t syntax.Type, seen map[*Entry]bool) bool {
 		case DistinctKind:
 			r := c.t.types[e.Decl.(*syntax.Distinct).Repr]
 			return public(e) && (r == nil || c.crosses(r, seen))
+		case ViewKind:
+			if v, ok := e.Decl.(*syntax.View); ok {
+				for _, f := range v.Columns {
+					if r := c.t.types[f.Type]; r != nil && !c.crosses(r, seen) {
+						return false
+					}
+				}
+			}
+			return true
 		case SumKind:
 			return false
+		case EventKind:
+			for _, f := range FieldsOf(e.Decl) {
+				if r := c.t.types[f.Type]; r != nil && !c.crosses(r, seen) {
+					return false
+				}
+			}
+			return !e.Owner.Changes()
 		}
 		return false
 	case *syntax.Array:

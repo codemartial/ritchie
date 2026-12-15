@@ -1,0 +1,45 @@
+// A domain error moves the event to quarantine.
+Jobs~> {
+    Job { String kind }
+}
+
+Unsupported! { String kind }
+
+$Run { unique String kind, Int count = 0 }
+
+$Run.add() {
+    self.count += 1
+}
+
+$Run.count() -> Int {
+    return self.count
+}
+
+@Worker {}
+
+@Worker.run(Job j) <~ Jobs {
+    if j.kind != "copy" {
+        return Unsupported! { kind: j.kind }
+    }
+    $Run r = ($Run[kind: j.kind]
+        else create $Run {})
+    r.add()
+}
+
+// The lag counts events not yet settled.
+report() {
+    for Jobs~>.lag(@Worker.run) > 0 {
+        r::Clock.sleep(10ms)
+    }
+    Int copies = $Run[kind: "copy"].count()
+    print(f"copies: {copies}")
+}
+
+main() {
+    Jobs~>Job { kind: "copy" }
+    Jobs~>Job { kind: "shred" }
+    report()
+    // A rewind delivers every retained event.
+    Jobs~>.rewind(@Worker.run)
+    report()
+}

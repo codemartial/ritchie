@@ -1,7 +1,9 @@
 // This file parses written types.
 package syntax
 
-import "ritchie.dev/internal/diagnostics"
+import (
+	"ritchie.dev/internal/diagnostics"
+)
 
 // parseType parses a type: a named type with its nullable and array suffixes, a function type, a dictionary type, or the future type of the kernel, which the word future before < begins.
 func (p *parser) parseType() Type {
@@ -80,7 +82,7 @@ func (p *parser) named() *Named {
 	}
 	t := p.tok()
 	switch t.Kind {
-	case TypeName, TypeParam, EntityType, ServiceType, ProjectionType, ErrorType:
+	case TypeName, TypeParam, EntityType, ServiceType, ViewType, ErrorType:
 		p.next()
 	default:
 		p.fail("expected a type")
@@ -88,6 +90,12 @@ func (p *parser) named() *Named {
 	n := &Named{Module: module, Name: t.Text}
 	if t.Kind == TypeName && p.at(Less) {
 		n.Args = p.typeArgs()
+	}
+	if t.Kind == TypeName && p.got(Emits) {
+		n.Name += Emits.String()
+		if p.at(TypeName) {
+			n.Name += p.next().Text
+		}
 	}
 	if t.Kind == EntityType && p.got(Hash) {
 		n.Name += "#"

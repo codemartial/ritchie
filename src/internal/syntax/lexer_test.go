@@ -23,16 +23,16 @@ func lexKinds(t *testing.T, text string) []Kind {
 	return kinds
 }
 
-func TestTheLexerClassifiesEachInputAsItsStatedTokenSequence(t *testing.T) {
+func TestLexerYieldsStatedTokens(t *testing.T) {
 	tests := []struct {
 		fact  string
 		input string
 		want  []Kind
 	}{
 		{"a bare word is sorted by case into its archetype", "x T PI Int", []Kind{Variable, TypeParam, Constant, TypeName, EOF}},
-		{"a sigil before a type name forms one token", "$Account @Mailer\n%Order\n%byDay", []Kind{EntityType, ServiceType, Newline, ProjectionType, Newline, QueryName, EOF}},
+		{"a sigil before a type name forms one token", "$Account @Mailer\n%Order\n%byDay", []Kind{EntityType, ServiceType, Newline, ViewType, Newline, QueryName, EOF}},
 		{"percent between operands is the operator even without spaces", "a%b", []Kind{Variable, Percent, Variable, EOF}},
-		{"percent before an operand is the projection sigil", "x = %byDay", []Kind{Variable, Assign, QueryName, EOF}},
+		{"percent before an operand is the view sigil", "x = %byDay", []Kind{Variable, Assign, QueryName, EOF}},
 		{"an attached bang after a type is the error suffix", "NotFound!", []Kind{ErrorType, EOF}},
 		{"a bang before equals is the inequality operator", "Int!=x", []Kind{TypeName, NotEq, Variable, EOF}},
 		{"any with an attached bang is the remaining-failures arm head", "any! e", []Kind{KwAnyError, Variable, EOF}},
@@ -70,7 +70,7 @@ func TestTheLexerClassifiesEachInputAsItsStatedTokenSequence(t *testing.T) {
 	}
 }
 
-func TestAFormattedStringTokenHoldsItsTextPartsAndSlotSpans(t *testing.T) {
+func TestFormattedStringTokenParts(t *testing.T) {
 	f, _ := source.New("lex", 0, []byte("f\"a{{b}} {x + 1} c\""))
 	toks, diags := Lex(f)
 	if len(diags) > 0 {

@@ -238,8 +238,6 @@ func sentenceLine(message string) string {
 }
 
 var prose = strings.NewReplacer(
-	"Every ", "Each ",
-	"every ", "each ",
 	" may not ", " cannot ",
 	" cannot stand as ", " cannot be ",
 	" can be absent", " can be missing",

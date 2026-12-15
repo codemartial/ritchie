@@ -4,7 +4,7 @@ import (
 	"testing"
 )
 
-func TestFaultsNameTheCatalogAndOriginateWithoutHistory(t *testing.T) {
+func TestFaultsOriginateWithoutHistory(t *testing.T) {
 	installMetadata(t)
 	names := map[Fault]string{
 		NoFault:               "",
@@ -68,7 +68,7 @@ func TestDeclaredTypesRegisterAfterTheCatalog(t *testing.T) {
 	}
 }
 
-func TestBubbledOriginRecordsTheCheckLocationsOnly(t *testing.T) {
+func TestBubbledOriginRecordsCheckLocations(t *testing.T) {
 	installMetadata(t)
 	e := Bubble(Cross(Bubble(Origin(OutOfRange, 0, ""), 1), "app"), 3)
 	want := "OutOfRange!\n  at app::main\n  via OutOfRange! at lib::mid"

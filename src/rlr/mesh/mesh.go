@@ -2,9 +2,13 @@
 package mesh
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,12 +27,32 @@ type Envelope struct {
 	Margin               time.Duration
 }
 
-// Request is one invocation as a unit receives it, where the target closes Stop when the cancel signal of the caller arrives.
+// Request is one invocation as a unit receives it, where the target closes Stop when the cancel signal of the caller arrives, Identity is the identity of the interaction, which every attempt and every repeated execution of its cause carries and which is empty for an invocation that cannot mutate, and Cause is the identity of the invocation that issued it.
 type Request struct {
 	Envelope Envelope
 	Method   string
 	Args     []any
 	Stop     <-chan struct{}
+	Identity string
+	Cause    string
+}
+
+// Derive returns the identity of an interaction that an execution with the identity cause issued, from the parts that distinguish it among the interactions of that execution, so that a repeated execution of the cause issues the same identity.
+func Derive(cause string, parts ...string) string {
+	h := sha256.New()
+	h.Write([]byte(cause))
+	for _, p := range parts {
+		h.Write([]byte{0})
+		h.Write([]byte(p))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// fresh returns the identity of an interaction that no other interaction caused.
+func fresh() string {
+	var b [16]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // AppResponse is the final response that the handler of a completed invocation returns.
@@ -128,9 +152,10 @@ type Sink interface {
 
 const DefaultLimit = 255
 
-// Runtime is the caller runtime of one process, whose Limit bounds the outgoing invocations that each unit has in flight and the reads that each invocation has in the queue of its unit or in flight, and whose Outcome names the error a caller receives for a response of a method that can or cannot mutate, or the empty name for a value.
+// Runtime is the caller runtime of one process, whose Attempts is the count of times that it sends an invocation that cannot mutate and ends without a verdict, which ReadAttempts gives when it is not positive, whose Limit bounds the outgoing invocations that each unit has in flight and the reads that each invocation has in the queue of its unit or in flight, and whose Outcome names the error a caller receives for a response of a method that can or cannot mutate, or the empty name for a value.
 type Runtime struct {
 	Limit       int
+	Attempts    int
 	Outcome     func(r Response, mutates bool) string
 	realization Realization
 	defects     io.Writer
@@ -160,6 +185,40 @@ func New(units []UnitSpec, host func([]Hosted) Realization, defects io.Writer) *
 // Realization is the realization the runtime dispatches through.
 func (rt *Runtime) Realization() Realization { return rt.realization }
 
+const (
+	ReadAttempts = 3
+	readPause    = 5 * time.Millisecond
+)
+
+// again reports whether the response of an invocation that cannot mutate carries no verdict and no expiry, so that the runtime may send the invocation again inside its budget.
+func again(r Response) bool { return !r.Done && !r.Expired }
+
+// retried sends an invocation that cannot mutate again while its response carries no verdict, up to the count of attempts of the runtime, which is ReadAttempts unless the runtime states another, with a pause of readPause before the second attempt that doubles before each later one, where each further attempt follows a pause, has a new attempt number and the allowance that remains, and is not sent when the allowance would end during the pause or the caller has settled the invocation.
+func (c *Call) retried(r Response) Response {
+	attempts := c.inv.rt.Attempts
+	if attempts <= 0 {
+		attempts = ReadAttempts
+	}
+	pause := readPause
+	for attempt := 1; !c.mutates && again(r) && attempt < attempts; attempt++ {
+		if c.remaining() <= pause || c.state.Load() != callDispatched {
+			break
+		}
+		time.Sleep(pause)
+		pause *= 2
+		if c.state.Load() != callDispatched {
+			break
+		}
+		c.mu.Lock()
+		c.req.Envelope.Attempt = c.inv.rt.ids.Add(1)
+		c.req.Envelope.Budget = c.remaining()
+		req := c.req
+		c.mu.Unlock()
+		r = c.unit.Invoke(req)
+	}
+	return r
+}
+
 // limit returns the bound of the runtime on the outgoing invocations of a unit in flight, which is the window on the reads of an invocation.
 func (rt *Runtime) limit() int {
 	if rt.Limit <= 0 {
@@ -168,14 +227,18 @@ func (rt *Runtime) limit() int {
 	return rt.Limit
 }
 
-// Invocation is the record of one invocation in progress, with the window on its reads under the mutex: the count of its reads that hold a place, which are those in the queue of its unit or in flight, and the reads that it holds until a place is free, in order of dispatch.
+// Invocation is the record of one invocation in progress, with the window on its reads under the mutex: the count of its reads that hold a place, which are those in the queue of its unit or in flight, and the reads that it holds until a place is free, in order of dispatch, where a positive each marks an invocation without a budget of its own, whose every outgoing invocation has each as its allowance from its own start.
 type Invocation struct {
-	Envelope Envelope
-	rt       *Runtime
-	unclean  atomic.Bool
-	altered  atomic.Bool
-	deadline time.Time
-	stop     <-chan struct{}
+	Envelope  Envelope
+	Identity  string
+	Cause     string
+	mutations atomic.Uint64
+	rt        *Runtime
+	unclean   atomic.Bool
+	altered   atomic.Bool
+	deadline  time.Time
+	each      time.Duration
+	stop      <-chan struct{}
 
 	mu     sync.Mutex
 	placed int
@@ -238,7 +301,7 @@ func (inv *Invocation) Altered() bool { return inv.altered.Load() || inv.unclean
 // Client is the record of a caller outside every unit under the budget of an external trigger.
 func (rt *Runtime) Client(budget time.Duration) *Invocation {
 	origin := rt.ids.Add(1)
-	return &Invocation{Envelope: Envelope{Origin: origin, RID: origin, Budget: budget}, rt: rt, deadline: time.Now().Add(budget)}
+	return &Invocation{Envelope: Envelope{Origin: origin, RID: origin, Budget: budget}, Identity: fresh(), rt: rt, deadline: time.Now().Add(budget)}
 }
 
 const allowanceShare = 70
@@ -250,15 +313,29 @@ func (rt *Runtime) Trigger(entry time.Duration) *Invocation {
 	return inv
 }
 
-// Entry is the trigger of the program's entry run under the entry budget and records that the entry has started.
+// Entry is the trigger of the program's entry run, which has no budget of its own and gives each invocation that it issues the allowance and the margin of a trigger under budget, and records that the entry has started.
 func (rt *Runtime) Entry(budget time.Duration) *Invocation {
 	inv := rt.Trigger(budget)
+	inv.each = inv.Envelope.Budget
 	rt.realization.Telemetry().Record(Record{Kind: EntryStarted, Envelope: inv.Envelope})
 	return inv
 }
 
-// Remaining is the time left of the invocation's budget.
-func (inv *Invocation) Remaining() time.Duration { return time.Until(inv.deadline) }
+// Remaining is the time left of the invocation's budget, or the allowance of each outgoing invocation for an invocation without a budget of its own.
+func (inv *Invocation) Remaining() time.Duration {
+	if inv.each > 0 {
+		return inv.each
+	}
+	return time.Until(inv.deadline)
+}
+
+// remaining is the allowance left for the call: that of its invocation, or for an invocation without a budget of its own the time left of the allowance that began with the call.
+func (c *Call) remaining() time.Duration {
+	if c.inv.each > 0 {
+		return time.Until(c.began.Add(c.inv.each))
+	}
+	return c.inv.Remaining()
+}
 
 const (
 	callWaiting uint32 = iota
@@ -270,6 +347,7 @@ const (
 // Call is one outgoing invocation of a caller from its dispatch to its local settlement, which is the arrival of its response, the caller deadline, or the caller's abandonment, whichever is first, and which passes from waiting for a place under the limit, to holding one as sent, to being dispatched to its destination when allowance remains, to ended when it settles, where placed, under the mutex of its invocation, records that a read holds a place under the window.
 type Call struct {
 	inv     *Invocation
+	began   time.Time
 	unit    Unit
 	mutates bool
 	placed  bool
@@ -300,7 +378,7 @@ func (inv *Invocation) StartAhead(dst Locator, method string, args []any, watch 
 
 // start dispatches one invocation as Start does, with a caller deadline when bounded, and it gives up the place it took when the expiry settles the invocation before the send, which is why the mutex of a call guards the request budget that the send writes and the expiry timer that the expiry goroutine reads while the start arms it, where a read enters the queue of its unit when it has a place under the window of the invocation, and the invocation holds it otherwise, unless it runs ahead, when a window without a free place refuses it.
 func (inv *Invocation) start(dst Locator, method string, mutates bool, args []any, bounded, ahead bool, watch func(Response)) *Call {
-	c := &Call{inv: inv, mutates: mutates, reply: make(chan Response, 1), watch: watch}
+	c := &Call{inv: inv, began: time.Now(), mutates: mutates, reply: make(chan Response, 1), watch: watch}
 	unit, found := inv.rt.realization.Locate(dst)
 	if !found {
 		c.state.Store(callEnded)
@@ -321,14 +399,17 @@ func (inv *Invocation) start(dst Locator, method string, mutates bool, args []an
 		Source: inv.Envelope.Destination, Destination: dst,
 		Origin: inv.Envelope.Origin, RID: inv.rt.ids.Add(1), Attempt: inv.rt.ids.Add(1),
 		Margin: inv.Envelope.Margin,
-	}}
+	}, Cause: inv.Identity}
+	if mutates {
+		c.req.Identity = Derive(inv.Identity, strconv.FormatUint(inv.mutations.Add(1), 10))
+	}
 	if o, ok := unit.(Observer); ok {
 		o.Enqueued(c.req)
 	}
 	c.record(Record{Kind: Enqueued})
 	if bounded {
 		c.mu.Lock()
-		c.expiry = time.AfterFunc(inv.Remaining()+inv.Envelope.Margin, c.expire)
+		c.expiry = time.AfterFunc(c.remaining()+inv.Envelope.Margin, c.expire)
 		c.mu.Unlock()
 	}
 	l, found := inv.rt.lanes.Load(inv.Envelope.Destination)
@@ -417,7 +498,7 @@ func (c *Call) expire() {
 
 // send sends an invocation that holds a place under the limit with the allowance that remains, or settles it unsent when no allowance remains.
 func (c *Call) send() {
-	budget := c.inv.Remaining()
+	budget := c.remaining()
 	c.mu.Lock()
 	c.req.Envelope.Budget = budget
 	c.mu.Unlock()
@@ -433,7 +514,7 @@ func (c *Call) send() {
 	}
 	c.record(Record{Kind: Dispatched})
 	go func() {
-		r := c.unit.Invoke(c.req)
+		r := c.retried(c.unit.Invoke(c.req))
 		if c.state.CompareAndSwap(callDispatched, callEnded) {
 			c.release()
 			c.end(r)
@@ -543,7 +624,7 @@ func (inv *Invocation) Contains() bool { return inv.rt.contains }
 // contained wraps a handler so that a recoverable host fault ends only its own invocation.
 func (rt *Runtime) contained(h Handler) func(Request) Response {
 	return func(req Request) (resp Response) {
-		inv := &Invocation{Envelope: req.Envelope, rt: rt, deadline: time.Now().Add(req.Envelope.Budget), stop: req.Stop}
+		inv := &Invocation{Envelope: req.Envelope, Identity: req.Identity, Cause: req.Cause, rt: rt, deadline: time.Now().Add(req.Envelope.Budget), stop: req.Stop}
 		defer func() {
 			if !rt.contains {
 				return

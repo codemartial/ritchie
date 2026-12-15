@@ -76,7 +76,7 @@ func TestTemporalComparisonKernels(t *testing.T) {
 	}
 }
 
-func TestExtremesUnderKeepTheFirstOfEquivalentValues(t *testing.T) {
+func TestExtremesKeepFirstEquivalent(t *testing.T) {
 	east, utc, later := mustDateTime(t, "2026-01-01T10:00:00+10:00"), mustDateTime(t, "2026-01-01T00:00:00Z"), mustDateTime(t, "2026-01-01T00:00:01Z")
 	if got := MinUnder(LessDateTime, later, east, utc); got != east {
 		t.Errorf("MinUnder = %s, want the first least instant %s", got, east)

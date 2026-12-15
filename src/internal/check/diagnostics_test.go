@@ -40,7 +40,7 @@ func sourceCodes(files []testsrc.File) []string {
 	return codes
 }
 
-func TestEachSourceFaultOfNameTypeOrArityIsRejectedWithItsStatedCodes(t *testing.T) {
+func TestSourceFaultsHaveCodes(t *testing.T) {
 	rows := []row{
 		{"a call of an undeclared function is an unknown function", one("caller() { missing() }\n"), []string{"call.unknown-function"}},
 		{"a type-level method called through a value is a receiver kind fault", one("Tool {}\nTool.typeOnly() {}\nTool.valueCall() { self.typeOnly() }\n"), []string{"call.receiver-kind"}},
@@ -132,6 +132,13 @@ func TestEachSourceFaultOfNameTypeOrArityIsRejectedWithItsStatedCodes(t *testing
 		{"a local constant folds through the evaluator", one("main() {\n    Int8 LIMIT = 100\n    Int8 x = LIMIT + 50\n    log(x)\n}\n"), []string{"constant.out-of-range"}},
 		{"a constant temporal addition beyond the domain is rejected", one("Date BAD = (d+999999-12-31).addDays(1)\nmain() { log(BAD) }\n"), []string{"constant.out-of-range"}},
 		{"a local variable that no statement reads is rejected", one("main() {\n    Int x = 1\n    x = 2\n}\n"), []string{"variable.unread"}},
+		{"the name _ stands for any number of variables that stay unread", one("main() {\n    Int _ = 1\n    String _ = \"a\"\n    for _, _ in [\"k\": 1] { log(1) }\n    (Int, Int) -> Int f = (_, _) => 5\n    log(f(1, 2))\n}\n"), nil},
+		{"a loop declares each of its variables once", one("main() {\n    for a, a in [\"k\": 1] { log(a) }\n}\n"), []string{"name.duplicate-name"}},
+		{"a labeled loop inside a loop declares each of its variables once", one("main() {\n    for i in range(2) {\n        rows: for a, a in [\"k\": i] { log(a) }\n    }\n}\n"), []string{"name.duplicate-name"}},
+		{"an arm declares each of its bindings once", one("pair() -> (Int, Int) { return 1, 2 }\nmain() {\n    match pair() { case Int a, Int a => log(a) }\n}\n"), []string{"name.duplicate-name"}},
+		{"a loop variable has the name of a variable outside the loop", one("main() {\n    Int a = 1\n    for a, b in [\"k\": 1] { log(a) }\n    log(a)\n}\n"), nil},
+		{"a variable _ is not read", one("main() {\n    Int _ = 1\n    log(_)\n}\n"), []string{"name.unknown-name"}},
+		{"a variable _ takes a value of its type", one("main() {\n    Int _ = \"a\"\n}\n"), []string{"type.mismatch"}},
 		{"a handler arm binding that no statement reads is rejected", one("Bad!\nread() -> Int { return Bad! }\nmain() {\n    Int v = read() handle { Bad! e => 0 }\n    log(v)\n}\n"), []string{"variable.unread"}},
 		{"a value arm on the validation of a plain element store is incompatible", one("main() {\n    Int[] a = [1, 2]\n    a[5] = 9 handle { OutOfRange! => 4 }\n    log(a)\n}\n"), []string{"handle.incompatible-replacement"}},
 		{"a struct key with an array field is an invalid key", one("Bad { Int[] values }\nmain() { [Bad: Int] data = [Bad { [1] }: 2]; log(count(data)) }\n"), []string{"type.invalid-key"}},
@@ -162,7 +169,7 @@ func kernelCodes(files []testsrc.File) []string {
 	return codes
 }
 
-func TestEachKernelProgramThatBreaksAKernelCheckIsRejectedWithItsStatedCode(t *testing.T) {
+func TestKernelFaultsHaveCodes(t *testing.T) {
 	rows := []row{
 		{"a variable read before every path assigns it is rejected", one("main() {\n    Int value\n    match {\n        case count([1]) > 0 => { value = 1 }\n    }\n    log(value)\n}\n"), []string{"variable.use-before-assign"}},
 		{"a variable assigned on every arm of a covering match is assigned", one("main() {\n    Int value\n    match {\n        case count([1]) > 0 => { value = 1 }\n        any => { value = 2 }\n    }\n    log(value)\n}\n"), nil},
@@ -206,7 +213,7 @@ func TestEachKernelProgramThatBreaksAKernelCheckIsRejectedWithItsStatedCode(t *t
 	runTable(t, rows, kernelCodes)
 }
 
-func TestANarrowedUseWithoutAPresenceFactReportsThePathAndTheOriginThatEndedIt(t *testing.T) {
+func TestNarrowedUseReportsPathOrigin(t *testing.T) {
 	rows := []struct {
 		fact    string
 		text    string
@@ -227,7 +234,7 @@ func TestANarrowedUseWithoutAPresenceFactReportsThePathAndTheOriginThatEndedIt(t
 	}
 }
 
-func TestEachDeclaredErrorSetIsCheckedAgainstTheInferredRaiseSet(t *testing.T) {
+func TestErrorSetsMatchInferredRaises(t *testing.T) {
 	const service = "@Svc {}\n"
 	rows := []row{
 		{"a free function whose declared set lists its escaping domain error is accepted", one("Oops!\nf(Int x) -> Int | Oops! {\n    if x > 1 { return Oops! }\n    return x\n}\nmain() { log(f(1)) }\n"), nil},
@@ -246,7 +253,7 @@ func TestEachDeclaredErrorSetIsCheckedAgainstTheInferredRaiseSet(t *testing.T) {
 	runTable(t, rows, sourceCodes)
 }
 
-func TestADiagnosticBeginningWithASourceNameQuotesItUnchanged(t *testing.T) {
+func TestSourceNamePrefixQuotedUnchanged(t *testing.T) {
 	tests := []struct {
 		fact, text, want string
 	}{

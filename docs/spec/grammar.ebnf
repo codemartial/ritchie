@@ -20,7 +20,7 @@ TYPE              = ? [A-Z][A-Za-z0-9_]+ containing at least one [a-z] ? ;
 
 ENTITY_TYPE       = "$" TYPE ;
 SERVICE_TYPE      = "@" TYPE ;
-PROJECTION_TYPE   = "%" TYPE ;
+VIEW_TYPE         = "%" TYPE ;
 QUERY             = "%" VARIABLE ;
 ERROR_TYPE        = TYPE "!" ;
 
@@ -131,7 +131,7 @@ declaration        = function-declaration
                    | entity-declaration
                    | service-declaration
                    | error-declaration
-                   | projection-declaration
+                   | view-declaration
                    | query-declaration
                    | type-alias-declaration
                    | sum-declaration
@@ -195,9 +195,9 @@ enum-backing-literal
 type-alias-declaration
                    = alias-name "=" alias-target ;
 alias-name         = TYPE [ "#" ] | ENTITY_TYPE [ "#" ] | SERVICE_TYPE
-                   | PROJECTION_TYPE | ERROR_TYPE ;
+                   | VIEW_TYPE | ERROR_TYPE ;
 alias-target       = type | qualified-service-type
-                   | qualified-projection-type ;
+                   | qualified-view-type ;
 
 sum-declaration    = TYPE "=" type "|" type { "|" type } ;
 
@@ -231,8 +231,8 @@ qualified-service-type
                    = [ module-name "::" ] SERVICE_TYPE ;
 qualified-error-type
                    = [ module-name "::" ] ERROR_TYPE ;
-qualified-projection-type
-                   = [ module-name "::" ] PROJECTION_TYPE ;
+qualified-view-type
+                   = [ module-name "::" ] VIEW_TYPE ;
 
 type               = named-value-type [ "?" ] { array-suffix }
                    | function-type
@@ -428,7 +428,7 @@ direct-call-expression
                    = service-call | query-call ;
 service-call       = qualified-service-type "." VARIABLE call-suffix ;
 query-call         = QUERY call-suffix
-                   | qualified-projection-type "." VARIABLE call-suffix ;
+                   | qualified-view-type "." VARIABLE call-suffix ;
 
 dot-member         = "." CONSTANT | "." VARIABLE [ call-suffix ] ;
 initializer        = dot-member | expression ;
@@ -498,21 +498,18 @@ any-handle-pattern = "any" [ VARIABLE ] ;
 
 
 (* ------------------------------------------------------------------ *)
-(* 9. PROJECTIONS AND QUERIES                                         *)
+(* 9. VIEWS AND QUERIES                                               *)
 (* ------------------------------------------------------------------ *)
 
-projection-declaration
-                   = PROJECTION_TYPE "{" projection-body "}" ;
-projection-body    = sourced-projection-body | projection-column-list ;
-sourced-projection-body
-                   = from-clause select-clause ;
-projection-column-list
-                   = projection-column { "," projection-column } [ "," ] ;
-projection-column  = type VARIABLE ;
+view-declaration   = VIEW_TYPE "{" view-body "}" ;
+view-body          = sourced-view-body | view-column-list ;
+sourced-view-body  = from-clause select-clause ;
+view-column-list   = view-column { "," view-column } [ "," ] ;
+view-column        = type VARIABLE ;
 
 query-declaration  = QUERY "(" [ parameter-list ] ")" "->"
-                     qualified-projection-type query-clause-block
-                   | PROJECTION_TYPE "." VARIABLE
+                     qualified-view-type query-clause-block
+                   | VIEW_TYPE "." VARIABLE
                      "(" [ parameter-list ] ")" query-clause-block ;
 
 query-clause-block = "{" from-clause [ query-where-clause ]
@@ -521,7 +518,7 @@ query-clause-block = "{" from-clause [ query-where-clause ]
 
 from-clause        = "from" source-variable { "," source-variable } ;
 source-variable =  query-source VARIABLE ;
-query-source       = ENTITY_TYPE | qualified-projection-type ;
+query-source       = ENTITY_TYPE | qualified-view-type ;
 
 query-where-clause = "where" query-predicate ;
 group-clause       = "group" "by" group-key { "," group-key } ;

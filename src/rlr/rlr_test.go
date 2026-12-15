@@ -29,7 +29,7 @@ func stubSink(t *testing.T, w io.Writer) *[]int {
 	return &exits
 }
 
-func TestLogRendersAdmittedValuesWithOneLineBreak(t *testing.T) {
+func TestLogRendersWithOneLineBreak(t *testing.T) {
 	out, _ := stubProcess(t)
 	Log("", int64(42))
 	Log("", int64(-7))
@@ -122,7 +122,7 @@ func TestRunInvokesMainThenCompletesWithZero(t *testing.T) {
 	}
 }
 
-func TestIntegerDivisionTruncatesAndWrapsAtEveryWidth(t *testing.T) {
+func TestIntDivisionTruncatesAndWraps(t *testing.T) {
 	tests := []struct {
 		a, b, div, rem int64
 	}{
@@ -154,7 +154,7 @@ func TestIntegerDivisionTruncatesAndWrapsAtEveryWidth(t *testing.T) {
 	}
 }
 
-func TestZeroDivisorEscapingMainIsReportedOnceWithStatusOne(t *testing.T) {
+func TestZeroDivisorInMainExitsOne(t *testing.T) {
 	installMetadata(t)
 	out, exits := stubProcess(t)
 	later := false

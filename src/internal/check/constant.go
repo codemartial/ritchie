@@ -368,7 +368,7 @@ func excluded(x syntax.Expr) syntax.Node {
 	var operands []syntax.Expr
 	switch x := x.(type) {
 	case *syntax.Ternary, *syntax.Closure, *syntax.Self, *syntax.FieldRead, *syntax.Create,
-		*syntax.Lookup, *syntax.ServiceCall, *syntax.QueryCall, *syntax.GetOrCreate:
+		*syntax.Lookup, *syntax.ServiceCall, *syntax.Endpoint, *syntax.QueryCall, *syntax.GetOrCreate, *syntax.Publish:
 		return x
 	case *syntax.Prim:
 		operands = x.Args
@@ -493,7 +493,7 @@ func (e *evaluation) eval(x syntax.Expr) (value, bool) {
 	}
 	switch x := x.(type) {
 	case *syntax.Lit:
-		return e.literal(x, c.p.types[x])
+		return e.literal(x, c.plain(c.p.types[x]))
 	case *syntax.Name:
 		return e.name(x)
 	case *syntax.DotMember:
@@ -683,7 +683,7 @@ func (e *evaluation) prim(x *syntax.Prim) (value, bool) {
 	if lit, ok := x.Args[0].(*syntax.Lit); ok && x.Op == "-" && len(x.Args) == 1 {
 		switch lit.Kind {
 		case syntax.IntLit:
-			return e.literal(x, c.p.types[x])
+			return e.literal(x, c.plain(c.p.types[x]))
 		case syntax.FloatLit:
 			v, ok := e.eval(lit)
 			if !ok {
@@ -748,7 +748,7 @@ func (e *evaluation) negated(x *syntax.Prim, v value) (value, bool) {
 		return value{form: -f + 0}, true
 	}
 	n, _ := whole(v.form)
-	t := e.c.p.types[x]
+	t := e.c.plain(e.c.p.types[x])
 	if form, ok := sized(-n, t); ok && n != math.MinInt64 {
 		return value{form: form}, true
 	}
@@ -784,7 +784,7 @@ func (e *evaluation) integers(x *syntax.Prim, a, b int64) (value, bool) {
 			n = a % b
 		}
 	}
-	t := e.c.p.types[x]
+	t := e.c.plain(e.c.p.types[x])
 	if form, ok := sized(n, t); ok && exact {
 		return value{form: form}, true
 	}

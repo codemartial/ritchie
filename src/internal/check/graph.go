@@ -26,20 +26,29 @@ type CallGraph struct {
 	Edges map[Node][]Edge
 }
 
-// callee is what a call expression reaches: a declared routine, a function value, a built-in row, or a remote operation.
+// callee is what a call expression reaches: a declared routine, a function value, a built-in row, or a remote operation, where message marks a message to the routine and mutates marks an operation that changes stored state by its form: a publication, a message, and the rewind of a consumer.
 type callee struct {
-	kind   syntax.CalleeKind
-	fn     *syntax.Func
-	entry  *resolve.Entry
-	op     *Operation
-	typ    *syntax.FuncType
-	remote bool
-	lookup bool
-	create bool
+	kind    syntax.CalleeKind
+	fn      *syntax.Func
+	entry   *resolve.Entry
+	op      *Operation
+	typ     *syntax.FuncType
+	remote  bool
+	lookup  bool
+	create  bool
+	query   bool
+	message bool
+	mutates bool
 }
+
+// Message reports whether the call sends a message, whose sender does not receive the results or the errors of the method.
+func (k *callee) Message() bool { return k.message }
 
 // Kind is the callee kind that the call records.
 func (k *callee) Kind() syntax.CalleeKind { return k.kind }
+
+// Remote reports whether the call crosses a unit boundary.
+func (k *callee) Remote() bool { return k.remote }
 
 // Func is the declared routine the call reaches, or nil.
 func (k *callee) Func() *syntax.Func { return k.fn }
@@ -99,7 +108,9 @@ func (g *CallGraph) marks(mutating func(*syntax.Func) bool, entity func(*resolve
 	}
 	declared := func(e Edge) bool { return e.Callee.Func() != nil }
 	local := func(e Edge) bool { return declared(e) && !e.Callee.remote }
-	mutation := func(e Edge) bool { return declared(e) && mutating(e.Callee.Func()) }
+	mutation := func(e Edge) bool {
+		return declared(e) && mutating(e.Callee.Func()) || e.Callee.create || e.Callee.mutates
+	}
 	m := Marks{mutates: g.reach(inside, mutation, declared), effects: map[syntax.Expr]bool{}}
 	for _, n := range g.Nodes {
 		if n.Func != nil && mutating(n.Func) {
@@ -109,8 +120,10 @@ func (g *CallGraph) marks(mutating func(*syntax.Func) bool, entity func(*resolve
 	acts := func(e Edge) bool {
 		k := e.Callee
 		switch {
+		case k.mutates:
+			return true
 		case k.remote:
-			return k.fn == nil && !k.lookup || k.fn != nil && m.mutates[Node{Func: k.fn}]
+			return k.fn == nil && !k.lookup && !k.query || k.fn != nil && m.mutates[Node{Func: k.fn}]
 		case k.op != nil:
 			return k.op.Row.Effect
 		}

@@ -102,7 +102,7 @@ func chainBody(n int) Raw {
 	return Raw(strings.Repeat(`{"v":1,"next":`, n-1) + `{"v":1,"next":null}` + strings.Repeat("}", n-1))
 }
 
-func TestDecodingAllocatesInProportionToTheNestingDepth(t *testing.T) {
+func TestDecodeAllocatesPerNestingDepth(t *testing.T) {
 	count := func(nodes int) float64 {
 		body := chainBody(nodes)
 		return testing.AllocsPerRun(5, func() {
@@ -116,7 +116,7 @@ func TestDecodingAllocatesInProportionToTheNestingDepth(t *testing.T) {
 	}
 }
 
-func TestDateTimeReductionsAreReportedInTheOrderOfTheBody(t *testing.T) {
+func TestDateTimeReductionsInBodyOrder(t *testing.T) {
 	registerPair(t, "lib", 0)
 	saved := Diag
 	defer func() { Diag = saved }()
@@ -162,7 +162,7 @@ func TestDateTimeReductionsAreReportedInTheOrderOfTheBody(t *testing.T) {
 	}
 }
 
-func TestWireErrorSurvivesADifferentLocalNumbering(t *testing.T) {
+func TestWireErrorSurvivesRenumbering(t *testing.T) {
 	registerPair(t, "lib", 0)
 	sent := NewError(FirstDeclared, pair{code: 7, note: "x"})
 	wire := EncodeError(sent)
@@ -222,7 +222,7 @@ func TestJSONFormsFollowTheMapping(t *testing.T) {
 	}
 }
 
-func TestDecodersRejectNullAndOutOfRangeAndUnknown(t *testing.T) {
+func TestDecodersRejectBadValues(t *testing.T) {
 	registerPair(t, "lib", 0)
 	if _, err := Decode(Raw("200"), DecodeInt[int8]); err == nil {
 		t.Error("200 decoded as an Int8")

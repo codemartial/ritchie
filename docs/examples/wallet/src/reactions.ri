@@ -1,0 +1,95 @@
+$Statement {
+    unique $Wallet# wallet
+    String[] lines
+}
+
+$Statement.credit(Ledger~>Credited c) {
+    self.lines = append(self.lines,
+        f"+{c.amount} leaves {c.balance}")
+}
+
+$Statement.debit(Ledger~>Debited d) {
+    self.lines = append(self.lines,
+        f"-{d.amount} leaves {d.balance}")
+}
+
+$Statement.lines() -> String[] {
+    return self.lines
+}
+
+@Statements {}
+
+// Events of one wallet arrive in commit order.
+@Statements.post(e) <~ Ledger {
+    match e {
+        case Opened o => {
+            create $Statement {
+                wallet: o.wallet
+                lines: ["opened"]
+            }
+        }
+        case Credited c => {
+            $Statement[wallet: c.wallet].credit(c)
+        }
+        case Debited d => {
+            $Statement[wallet: d.wallet].debit(d)
+        }
+    }
+}
+
+$Note { Owner to, String text }
+
+@Mail {}
+
+@Mail.tell(Owner to, String text) {
+    create $Note { to: to, text: text }
+}
+
+$Receipt {
+    Owner payer
+    Owner payee
+    Decimal amount
+}
+
+@Receipts {}
+
+// The send completes once the message is queued.
+@Receipts.record(Paid p) <~ Payments {
+    create $Receipt {
+        payer: p.payer
+        payee: p.payee
+        amount: p.amount
+    }
+    String note = f"{p.payer} paid you {p.amount}"
+    @Mail->tell(p.payee, note)
+}
+
+$Audit { unique $Wallet# wallet, Int version = 0 }
+
+$Audit.record(Int version) {
+    self.version = version
+}
+
+$Audit.version() -> Int {
+    return self.version
+}
+
+@Audits {}
+
+// One event per committed change of a wallet.
+@Audits.watch(e) <~ $Wallet~> {
+    $Audit a = ($Audit[wallet: e.id]
+        else create $Audit {})
+    a.record(e.version)
+}
+
+@Audits.version(Owner owner) -> Int {
+    $Wallet w = $Wallet[owner: owner]
+    return $Audit[wallet: w.id].version()
+}
+
+@Fees {}
+
+@Fees.accrue(Due d) <~ Fees {
+    $Wallet[d.wallet].accrue()
+}

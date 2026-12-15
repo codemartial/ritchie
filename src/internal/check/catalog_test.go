@@ -17,7 +17,7 @@ func reasons(ds []diagnostics.Record) []string {
 	return out
 }
 
-func TestApplicationCodeConstructsACatalogErrorOnlyInADebugBuild(t *testing.T) {
+func TestCatalogErrorNeedsDebugBuild(t *testing.T) {
 	forms := map[string]func(name string) string{
 		"a return":      func(name string) string { return "f() -> Int { return " + name + " }\nmain() { log(f()) }\n" },
 		"a declaration": func(name string) string { return "main() {\n    Error! e = " + name + "\n    log(e)\n}\n" },
@@ -41,7 +41,7 @@ func TestApplicationCodeConstructsACatalogErrorOnlyInADebugBuild(t *testing.T) {
 	}
 }
 
-func TestACaughtRuntimeErrorIsForwardedWithoutTheDebugOption(t *testing.T) {
+func TestCaughtRuntimeErrorForwarded(t *testing.T) {
 	files := one("@Svc {}\n@Svc.get(Int n) -> Int { return n }\nrelay() -> Int {\n    return @Svc.get(1) handle {\n        Cancelled! e => return e\n    }\n}\nmain() { log(relay()) }\n")
 	if got := reasons(checkWith(files, Options{})); len(got) > 0 {
 		t.Errorf("got %v, want none", got)

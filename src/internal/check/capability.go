@@ -8,22 +8,30 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// structOf returns the declaration of a struct type, or nil.
+// structOf returns the declaration of a struct type, of an event, whose values are structs, or of a view, whose rows are values with one field for each column, or nil.
 func (p *Program) structOf(t syntax.Type) *resolve.Entry {
 	n, ok := t.(*syntax.Named)
 	if !ok {
 		return nil
 	}
-	if e := p.Table.Lookup(n.Module, n.Name); e != nil && e.Decl != nil && e.Kind == resolve.StructKind {
+	if e := p.Table.Lookup(n.Module, n.Name); e != nil && e.Decl != nil && (e.Kind == resolve.StructKind || e.Kind == resolve.ViewKind || e.Kind == resolve.EventKind) {
 		return e
 	}
 	return nil
 }
 
+// Fields returns the fields of a declared type: the columns of a view, or the fields of a struct, an error, or an entity.
+func (p *Program) Fields(e *resolve.Entry) []*syntax.Field {
+	if e.Kind == resolve.ViewKind {
+		return p.columns[e]
+	}
+	return resolve.FieldsOf(e.Decl)
+}
+
 // Recursive reports whether a type is a struct that contains itself through its fields and nullables, whose nullable shares the contained value and so is of the flat copy class.
 func (p *Program) Recursive(t syntax.Type) bool {
 	e := p.structOf(t)
-	if e == nil {
+	if e == nil || e.Kind == resolve.ViewKind {
 		return false
 	}
 	r, ok := p.cyclic[e]
@@ -45,7 +53,7 @@ func (p *Program) contains(target *resolve.Entry, decl syntax.Node, seen map[syn
 		if n, ok := t.(*syntax.Nullable); ok {
 			t = n.Elem
 		}
-		if e := p.structOf(t); e != nil && (e == target || p.contains(target, e.Decl, seen)) {
+		if e := p.structOf(t); e != nil && e.Kind == resolve.StructKind && (e == target || p.contains(target, e.Decl, seen)) {
 			return true
 		}
 	}
@@ -73,7 +81,7 @@ func (p *Program) copy(t syntax.Type, seen map[*resolve.Entry]bool) builtin.Copy
 	case *syntax.Named:
 		if e := p.structOf(t); e != nil && !seen[e] {
 			seen[e] = true
-			for _, f := range resolve.FieldsOf(e.Decl) {
+			for _, f := range p.Fields(e) {
 				if p.copy(p.Table.Type(f.Type), seen) == builtin.Deep {
 					return builtin.Deep
 				}

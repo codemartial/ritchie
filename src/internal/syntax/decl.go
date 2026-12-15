@@ -25,7 +25,7 @@ func (p *parser) declaration() Decl {
 		if p.peek(1).Kind == LParen {
 			return p.freeQuery(start)
 		}
-	case TypeName, TypeParam, EntityType, ServiceType, ProjectionType, ErrorType:
+	case TypeName, TypeParam, EntityType, ServiceType, ViewType, ErrorType:
 		if p.methodAhead() {
 			return p.method(start)
 		}
@@ -86,6 +86,8 @@ func (p *parser) typeDeclaration(start int) Decl {
 		switch after {
 		case LBrace:
 			return p.structOrEnum(start)
+		case Emits:
+			return p.streamDecl(start)
 		case Assign, Hash:
 			return p.aliasOrSum(start)
 		case Define:
@@ -122,10 +124,10 @@ func (p *parser) typeDeclaration(start int) Decl {
 		case KwIs:
 			return p.conformance(start)
 		}
-	case ProjectionType:
+	case ViewType:
 		switch after {
 		case LBrace:
-			return p.projection(start)
+			return p.view(start)
 		case Assign:
 			return p.aliasOrSum(start)
 		}
@@ -152,7 +154,7 @@ func (p *parser) methodAhead() bool {
 		i += 2
 	}
 	switch p.peek(i).Kind {
-	case TypeName, TypeParam, EntityType, ServiceType, ProjectionType:
+	case TypeName, TypeParam, EntityType, ServiceType, ViewType:
 		i++
 	default:
 		return false
@@ -180,6 +182,7 @@ func (p *parser) function(start int) Decl {
 	name := p.next().Text
 	f := &Func{Name: name}
 	p.signature(f)
+	p.untyped(f)
 	f.Body = p.block()
 	f.Origin = p.org(start, FuncDecl)
 	return f
@@ -189,7 +192,7 @@ func (p *parser) method(start int) Decl {
 	receiver := p.named()
 	p.expect(Dot)
 	name := p.expect(Variable).Text
-	if p.toks[start].Kind == ProjectionType || p.toks[start].Kind == Variable && p.toks[start+2].Kind == ProjectionType {
+	if p.toks[start].Kind == ViewType || p.toks[start].Kind == Variable && p.toks[start+2].Kind == ViewType {
 		q := &Query{Receiver: receiver, Name: name}
 		p.expect(LParen)
 		q.Params = p.params()
@@ -200,6 +203,10 @@ func (p *parser) method(start int) Decl {
 	}
 	f := &Func{Receiver: receiver, Name: name}
 	p.signature(f)
+	if p.at(Reacts) {
+		p.reactorHeader(start, f)
+	}
+	p.untyped(f)
 	f.Body = p.block()
 	f.Origin = p.org(start, FuncDecl)
 	return f
@@ -222,6 +229,14 @@ func (p *parser) params() []*Param {
 	var params []*Param
 	for !p.at(RParen) {
 		start := p.pos
+		if p.at(Variable) && p.peek(1).Kind == RParen && p.peek(2).Kind == Reacts {
+			name := p.next().Text
+			params = append(params, &Param{Origin: p.org(start, ParamNode), Name: name})
+			if !p.got(Comma) {
+				break
+			}
+			continue
+		}
 		t := p.parseType()
 		name := p.expect(Variable).Text
 		var def Expr
@@ -335,7 +350,11 @@ func (p *parser) fields(entity bool) []*Field {
 			f.Embed = p.got(KwEmbed)
 		}
 		f.Type = p.parseType()
+		f.Key = p.marking && p.got(Hash)
 		f.Name = p.expect(Variable).Text
+		if f.Key {
+			p.marked = append(p.marked, f.Name)
+		}
 		if p.got(Assign) {
 			f.Default = p.initializer()
 		}
@@ -347,6 +366,29 @@ func (p *parser) fields(entity bool) []*Field {
 	}
 	p.expect(RBrace)
 	return fields
+}
+
+// streamDecl parses a stream declaration: the name of the stream, the stream suffix, and the braced list of its events, each with the fields of a struct, where a mark before the name of a field makes the field the ordering key of its event.
+func (p *parser) streamDecl(start int) Decl {
+	name := p.next().Text
+	p.expect(Emits)
+	p.expect(LBrace)
+	p.skipNewlines()
+	d := &Stream{Name: name + Emits.String()}
+	for !p.at(RBrace) && !p.at(EOF) {
+		es := p.pos
+		event := p.expect(TypeName).Text
+		p.marking = true
+		fields := p.fields(false)
+		p.marking = false
+		d.Events = append(d.Events, &Event{Origin: p.org(es, EventNode), Name: event, Fields: fields})
+		if !p.listSep() {
+			break
+		}
+	}
+	p.expect(RBrace)
+	d.Origin = p.org(start, StreamDecl)
+	return d
 }
 
 func (p *parser) entity(start int) Decl {
@@ -402,16 +444,16 @@ func (p *parser) freeQuery(start int) Decl {
 	return q
 }
 
-func (p *parser) projection(start int) Decl {
+func (p *parser) view(start int) Decl {
 	name := p.next().Text
-	pr := &Projection{Name: name}
+	v := &View{Name: name}
 	p.expect(LBrace)
 	p.skipNewlines()
 	if p.word("from") {
 		p.clause = true
-		pr.From = p.fromClause()
+		v.From = p.fromClause()
 		p.skipNewlines()
-		pr.Select = p.selectClause()
+		v.Select = p.selectClause()
 		p.clause = false
 		p.skipNewlines()
 	} else {
@@ -420,13 +462,22 @@ func (p *parser) projection(start int) Decl {
 			f := &Field{Type: p.parseType()}
 			f.Name = p.expect(Variable).Text
 			f.Origin = p.org(fs, FieldNode)
-			pr.Columns = append(pr.Columns, f)
+			v.Columns = append(v.Columns, f)
 			if !p.listSep() {
 				break
 			}
 		}
 	}
 	p.expect(RBrace)
-	pr.Origin = p.org(start, ProjectionDecl)
-	return pr
+	v.Origin = p.org(start, ViewDecl)
+	return v
+}
+
+// untyped reports the first parameter of a routine that has no type, which only a reactor declares.
+func (p *parser) untyped(f *Func) {
+	for _, param := range f.Params {
+		if param.Type == nil {
+			p.failAt(param.Start, param.End, diagnostics.UnsupportedSyntax, "the parameter "+diagnostics.Code(param.Name)+" has no type; only a reactor on every event of a stream, whose header continues with "+diagnostics.Code("<~")+" and the stream, declares a parameter without one")
+		}
+	}
 }

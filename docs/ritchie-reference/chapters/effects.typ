@@ -48,7 +48,7 @@ around it.
 #idx("overlap")
 Ritchie programs execute as single-threaded logic with asynchronous
 execution of external operations (eg. invocation of methods on
-services, entities or projections). The runtime can optimise latency
+services, entities or views). The runtime can optimise latency
 by dispatching multiple executions in parallel. This section describes
 the conditions of such overlapping operations.
 
@@ -181,8 +181,8 @@ sends it, and every result is waited for before a method sends its
 response. A pending representation does not cross a logical unit boundary.
 
 === Unused results
-A remote operation may stand alone as a statement, and its result may go
-unused. A declared variable that no expression reads is a compile
+A remote operation other than an entity lookup may stand alone as a
+statement, and its result may go unused. A declared variable that no expression reads is a compile
 error for every initializer (#secref(<statements-variable-declarations>)).
 A call statement whose result is unused is a move, so the program does not
 wait for it at its statement. Its failure takes effect at the next wait of

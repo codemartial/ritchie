@@ -79,7 +79,10 @@ func PackTree(dir string) error {
 		return write(path, data)
 	})
 	if err == nil {
-		err = write("go.mod", []byte(goMod))
+		err = write("go.mod", ritchie.ModuleFile)
+	}
+	if err == nil {
+		err = write("go.sum", ritchie.ModuleSums)
 	}
 	if err == nil {
 		err = write("target.go", []byte(monolithTarget))

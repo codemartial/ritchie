@@ -6,7 +6,7 @@ A contract is a named set of method signatures, introduced by the
 `contract` keyword and carrying no sigil. It serves three roles, each opt-in and
 independently useful:
 
-- #strong[Conformance.] Where a contract is in view, definitions of its
+- #strong[Conformance.] Where a contract is in scope, definitions of its
   method names must match its signatures. Conformance is structural.
 - #strong[Bounds.] A generic body may require a type parameter to
   satisfy a contract, so the body is checked once at its definition.
@@ -67,7 +67,7 @@ conform:
 
 ```ritchie
 Money.from(Float f) -> Money     // conforms to Conversion
-Money.from(Float f) -> String    // rejected where Conversion is in view
+Money.from(Float f) -> String    // rejected where Conversion is in scope
 ```
 
 A module that does not mention the contract may define the same name with
@@ -89,7 +89,7 @@ String s = li.from(f)       // intended: l.from(f)
 
 If some unrelated `Sku.from(Float) -> String` existed, the slip would
 type-check. Under the contract no such definition can exist where the
-contract is in view, so the misdispatch has no target and surfaces as an
+contract is in scope, so the misdispatch has no target and surfaces as an
 error. The contract couples dispatch to the type check.
 <<< NEEDS REVIEW
 

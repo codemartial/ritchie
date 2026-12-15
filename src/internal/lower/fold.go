@@ -26,6 +26,8 @@ type lowerer struct {
 	whole     map[syntax.Expr]bool
 	diags     []diagnostics.Record
 	stopped   bool
+	receiver  string
+	owners    map[*resolve.Entry]bool
 }
 
 // scope is one lexical scope of a body: the names declared in it with their types.
@@ -48,7 +50,49 @@ func (l *lowerer) declare(n string, t syntax.Type) { l.scope.types[n] = t }
 func (l *lowerer) fresh(hint string) string { return fresh(l.names, hint) }
 
 // written returns the written form of a canonical type at an origin.
-func (l *lowerer) written(t syntax.Type, o syntax.Origin) syntax.Type { return written(t, l.module, o) }
+func (l *lowerer) written(t syntax.Type, o syntax.Origin) syntax.Type {
+	return written(l.under(t), l.module, o)
+}
+
+// under returns a canonical type with each distinct type replaced by its representation, because the source check alone tells a distinct type from its representation.
+func (l *lowerer) under(t syntax.Type) syntax.Type {
+	switch t := t.(type) {
+	case *syntax.Named:
+		if e := l.p.Table.Lookup(t.Module, t.Name); e != nil && e.Kind == resolve.DistinctKind {
+			if d, ok := e.Decl.(*syntax.Distinct); ok {
+				if repr := l.p.Table.Type(d.Repr); repr != nil {
+					return l.under(repr)
+				}
+			}
+		}
+		if len(t.Args) == 0 {
+			return t
+		}
+		out := &syntax.Named{Origin: t.Origin, Module: t.Module, Name: t.Name}
+		for _, a := range t.Args {
+			out.Args = append(out.Args, l.under(a))
+		}
+		return out
+	case *syntax.Array:
+		return &syntax.Array{Origin: t.Origin, Elem: l.under(t.Elem), Length: t.Length}
+	case *syntax.Dict:
+		return &syntax.Dict{Origin: t.Origin, Key: l.under(t.Key), Value: l.under(t.Value)}
+	case *syntax.Nullable:
+		return &syntax.Nullable{Origin: t.Origin, Elem: l.under(t.Elem)}
+	case *syntax.Future:
+		return &syntax.Future{Origin: t.Origin, Elem: l.under(t.Elem)}
+	case *syntax.FuncType:
+		out := &syntax.FuncType{Origin: t.Origin}
+		for _, p := range t.Params {
+			out.Params = append(out.Params, l.under(p))
+		}
+		for _, r := range t.Results {
+			out.Results = append(out.Results, l.under(r))
+		}
+		return out
+	}
+	return t
+}
 
 // unsupported reports a form without a rule and stops the lowering of the routine.
 func (l *lowerer) unsupported(n syntax.Node) {
@@ -81,7 +125,7 @@ func (l *lowerer) file(f *syntax.File) *syntax.File {
 	return out
 }
 
-// decl lowers one declaration, where aliases and the constants with a scalar value vanish and the declarations of units not yet replayed are unsupported.
+// decl lowers one declaration, where aliases and the constants with a scalar value vanish, the declarations of entities, views, queries, and streams pass through as kernel forms, and the declarations of sums, contracts, and conformances are unsupported.
 func (l *lowerer) decl(d syntax.Decl) syntax.Decl {
 	switch d := d.(type) {
 	case *syntax.Func:
@@ -92,6 +136,11 @@ func (l *lowerer) decl(d syntax.Decl) syntax.Decl {
 		return &syntax.Error{Origin: d.Origin, Name: d.Name, Fields: l.fields(d.Fields)}
 	case *syntax.Enum, *syntax.Service:
 		return d
+	case *syntax.Distinct:
+		if l.owner(l.p.Table.Of(d)) {
+			return &syntax.Distinct{Origin: d.Origin, Name: d.Name, Repr: l.erase(d.Repr)}
+		}
+		return nil
 	case *syntax.Const:
 		if k := l.moduleConstant(d); k != nil {
 			return k
@@ -99,12 +148,45 @@ func (l *lowerer) decl(d syntax.Decl) syntax.Decl {
 		return nil
 	case *syntax.Alias:
 		return nil
-	case *syntax.Entity, *syntax.Projection, *syntax.Query,
-		*syntax.Sum, *syntax.Distinct, *syntax.Contract, *syntax.Conformance:
+	case *syntax.Entity:
+		return l.entity(d)
+	case *syntax.View:
+		return &syntax.View{Origin: d.Origin, Name: d.Name, Columns: l.fields(d.Columns), From: d.From, Select: l.selection(d.Select)}
+	case *syntax.Query:
+		return l.query(d)
+	case *syntax.Stream:
+		return l.stream(d)
+	case *syntax.Sum, *syntax.Contract, *syntax.Conformance:
 		l.unsupported(d)
 		return nil
 	}
 	panic(fmt.Sprintf("lower: unexpected declaration %T", d))
+}
+
+// stream passes a stream declaration through as a kernel form, where each field of an event has its written type without aliases and keeps the mark of the ordering key, and has no default, which a construction supplies.
+func (l *lowerer) stream(d *syntax.Stream) *syntax.Stream {
+	out := &syntax.Stream{Origin: d.Origin, Name: d.Name}
+	for _, ev := range d.Events {
+		event := &syntax.Event{Origin: ev.Origin, Name: ev.Name}
+		for _, f := range ev.Fields {
+			event.Fields = append(event.Fields, &syntax.Field{Origin: f.Origin, Key: f.Key, Type: l.erase(f.Type), Name: f.Name})
+		}
+		out.Events = append(out.Events, event)
+	}
+	return out
+}
+
+// entity passes an entity declaration through as a kernel form, where each field has its written type without aliases and the evaluated literal of its default.
+func (l *lowerer) entity(d *syntax.Entity) *syntax.Entity {
+	out := &syntax.Entity{Origin: d.Origin, Name: d.Name}
+	for _, f := range d.Fields {
+		field := &syntax.Field{Origin: f.Origin, Embed: f.Embed, Unique: f.Unique, Type: l.erase(f.Type), Name: f.Name}
+		if f.Default != nil {
+			field.Default = l.p.Default(f)
+		}
+		out.Fields = append(out.Fields, field)
+	}
+	return out
 }
 
 // fields returns fields without their defaults, which constructions supply.
@@ -116,9 +198,67 @@ func (l *lowerer) fields(fs []*syntax.Field) []*syntax.Field {
 	return out
 }
 
-// routine lowers the body of a function or method: its declared error set is erased, because the source check alone reads it, and its parameters lose their defaults, which callers supply, except on a service method, whose defaults belong to its published interface.
+// owner reports whether a distinct type has a method, in which case its declaration stays in the kernel program as the owner of its methods, where every other use of the type is replaced by its representation.
+func (l *lowerer) owner(e *resolve.Entry) bool {
+	if l.owners == nil {
+		l.owners = map[*resolve.Entry]bool{}
+		for _, f := range l.p.Files {
+			for _, d := range f.Decls {
+				if fn, ok := d.(*syntax.Func); ok {
+					if m := l.p.Table.Of(fn); m != nil && m.Owner != nil && m.Owner.Kind == resolve.DistinctKind {
+						l.owners[m.Owner] = true
+					}
+				}
+			}
+		}
+	}
+	return e != nil && l.owners[e]
+}
+
+// storesSelf reports whether the body of a method stores to self, which a method of a distinct type cannot do, because its receiver is a value of the representation that the caller passes as an argument.
+func storesSelf(fn *syntax.Func) bool {
+	found := false
+	if fn.Body == nil {
+		return false
+	}
+	syntax.Inspect(fn.Body, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.Store:
+			for _, t := range n.Targets {
+				_, self := t.(*syntax.Self)
+				found = found || self
+			}
+		case *syntax.CompoundStore:
+			_, self := n.Target.(*syntax.Self)
+			found = found || self
+		}
+		return !found
+	})
+	return found
+}
+
+// routine lowers the body of a function or method: its declared error set is erased, because the source check alone reads it, and its parameters lose their defaults, which callers supply, except on a service method, whose defaults belong to its published interface, where a method of a distinct type keeps the distinct type as its owner and becomes a method of the type level, because the values of the type are values of the representation in the kernel program, and one that reads self takes the receiver as its first parameter.
 func (l *lowerer) routine(fn *syntax.Func) *syntax.Func {
-	out := &syntax.Func{Origin: fn.Origin, Receiver: l.erase(fn.Receiver), Name: fn.Name, ResultNone: fn.ResultNone, Bounds: fn.Bounds}
+	out := &syntax.Func{Origin: fn.Origin, Receiver: l.erase(fn.Receiver), Name: fn.Name, ResultNone: fn.ResultNone, Bounds: fn.Bounds, Consumes: fn.Consumes}
+	l.names = names(fn)
+	l.receiver = ""
+	if e := l.p.Table.Of(fn); e != nil && e.Owner != nil && e.Owner.Kind == resolve.DistinctKind {
+		out.Receiver = fn.Receiver
+		switch e.Level {
+		case resolve.TypeLevel:
+		case resolve.InstanceLevel:
+			if storesSelf(fn) {
+				l.unsupported(fn)
+				return nil
+			}
+			l.receiver = l.fresh("receiver")
+			l.names[l.receiver] = true
+			out.Params = append(out.Params, &syntax.Param{Origin: fn.Receiver.Where(), Type: l.erase(fn.Receiver), Name: l.receiver})
+		default:
+			l.unsupported(fn)
+			return nil
+		}
+	}
 	for _, r := range fn.Results {
 		out.Results = append(out.Results, l.erase(r))
 	}
@@ -136,10 +276,12 @@ func (l *lowerer) routine(fn *syntax.Func) *syntax.Func {
 	if fn.Body == nil {
 		return out
 	}
-	l.names = names(fn)
 	l.stopped = false
 	l.scope = newScope(nil)
 	l.results = nil
+	if l.receiver != "" {
+		l.declare(l.receiver, l.under(l.p.Table.Type(fn.Receiver)))
+	}
 	for _, p := range fn.Params {
 		l.declare(p.Name, l.p.LocalType(p))
 	}
@@ -288,7 +430,7 @@ func (l *lowerer) varDecl(s *syntax.VarDecl) []syntax.Stmt {
 	targets := make([]*syntax.VarTarget, len(s.Targets))
 	types := make([]syntax.Type, len(s.Targets))
 	for i, t := range s.Targets {
-		targets[i] = &syntax.VarTarget{Origin: t.Origin, Type: l.erase(t.Type), Name: t.Name}
+		targets[i] = &syntax.VarTarget{Origin: t.Origin, Type: l.erase(t.Type), Name: t.Name, Implied: t.Implied}
 		types[i] = l.p.LocalType(t)
 	}
 	if len(s.Values) == 1 && len(s.Targets) == 1 {
@@ -347,10 +489,18 @@ func (l *lowerer) expr(x syntax.Expr, want syntax.Type) syntax.Expr {
 		return v
 	}
 	switch x := x.(type) {
-	case *syntax.Lit, *syntax.Self:
+	case *syntax.Lit, *syntax.Endpoint:
+		return x
+	case *syntax.Self:
+		if l.receiver != "" {
+			return &syntax.Name{Origin: x.Origin, Name: l.receiver}
+		}
 		return x
 	case *syntax.Name:
 		if x.Owner != nil {
+			if n, ok := l.ownerType(x).(*syntax.Named); ok && l.owner(l.p.Table.Lookup(n.Module, n.Name)) {
+				return &syntax.Name{Origin: x.Origin, Module: x.Module, Owner: written(n, l.module, x.Origin), Name: x.Name}
+			}
 			return &syntax.Name{Origin: x.Origin, Module: x.Module, Owner: l.written(l.ownerType(x), x.Origin), Name: x.Name}
 		}
 		return x
@@ -447,11 +597,49 @@ func (l *lowerer) expr(x syntax.Expr, want syntax.Type) syntax.Expr {
 		return &syntax.Send{Origin: x.Origin, X: l.expr(x.X, nil), Arms: x.Arms}
 	case *syntax.Wait:
 		return &syntax.Wait{Origin: x.Origin, X: l.expr(x.X, nil)}
-	case *syntax.DotMember, *syntax.Create, *syntax.Lookup, *syntax.QueryCall, *syntax.GetOrCreate:
+	case *syntax.Create:
+		return l.create(x)
+	case *syntax.Lookup:
+		return l.lookup(x)
+	case *syntax.Publish:
+		out := &syntax.Publish{Origin: x.Origin, Stream: l.erase(x.Stream).(*syntax.Named), Value: l.expr(x.Value, l.p.TypeOf(x.Value)), Recurs: x.Recurs}
+		if x.Delay != nil {
+			out.Delay = l.expr(x.Delay, l.p.TypeOf(x.Delay))
+		}
+		return out
+	case *syntax.GetOrCreate:
+		out := &syntax.GetOrCreate{Origin: x.Origin, Lookup: l.lookup(x.Lookup), Create: l.create(x.Create), Created: x.Created, Flag: x.Flag}
+		if x.Then != nil {
+			out.Then = l.block(x.Then)
+		}
+		return out
+	case *syntax.QueryCall:
+		return l.queryCall(x)
+	case *syntax.DotMember:
 		l.unsupported(x)
 		return x
 	}
 	panic(fmt.Sprintf("lower: unexpected expression %T", x))
+}
+
+// create passes an entity creation through as a kernel form with each initializer lowered under the type of its field.
+func (l *lowerer) create(x *syntax.Create) *syntax.Create {
+	fields := l.fieldsOf(l.p.TypeOf(x))
+	at := index(x.Args, fieldSlots(fields))
+	out := &syntax.Create{Origin: x.Origin, Type: l.erase(x.Type)}
+	for i, a := range x.Args {
+		var want syntax.Type
+		if at[i] >= 0 {
+			want = l.p.Table.Type(fields[at[i]].Type)
+		}
+		out.Args = append(out.Args, &syntax.Arg{Origin: a.Origin, Name: a.Name, Value: l.expr(a.Value, want)})
+	}
+	return out
+}
+
+// lookup passes an entity lookup through as a kernel form with its key value lowered.
+func (l *lowerer) lookup(x *syntax.Lookup) *syntax.Lookup {
+	return &syntax.Lookup{Origin: x.Origin, Form: x.Form, Type: l.erase(x.Type), Key: x.Key, Value: l.expr(x.Value, nil)}
 }
 
 // ownerType returns the canonical owner of a type-level member reference.
@@ -497,5 +685,74 @@ func (l *lowerer) closure(x *syntax.Closure) syntax.Expr {
 		return out
 	}
 	out.Body = block(x.Origin, append(pre, &syntax.Return{Origin: x.Expr.Where(), Values: []syntax.Expr{e}}))
+	return out
+}
+
+// queryCall lowers a query call, which is a kernel form: a call and the step that opens a cursor list their arguments positionally in parameter order with the evaluated default of every parameter not supplied, and the steps that fetch and close take the handle of the cursor.
+func (l *lowerer) queryCall(x *syntax.QueryCall) syntax.Expr {
+	out := &syntax.QueryCall{Origin: x.Origin, View: l.erase(x.View), Name: x.Name, Step: x.Step}
+	d := l.p.QueryOf(x)
+	if d == nil || x.Step == syntax.CursorNext || x.Step == syntax.CursorClose {
+		for _, a := range x.Args {
+			out.Args = append(out.Args, &syntax.Arg{Origin: a.Origin, Name: a.Name, Value: l.expr(a.Value, nil)})
+		}
+		return out
+	}
+	types := make([]syntax.Type, len(d.Params))
+	for i, p := range d.Params {
+		types[i] = l.p.Table.Type(p.Type)
+	}
+	out.Args = l.args(x.Origin, x.Args, nil, d.Params, types)
+	return out
+}
+
+// query lowers a query declaration, which is a kernel form: its clauses pass through, and each constant with a scalar value that a clause reads is replaced by the literal of its value, because the kernel holds no declaration of such a constant.
+func (l *lowerer) query(d *syntax.Query) syntax.Decl {
+	b := d.Clauses
+	clauses := &syntax.QueryBlock{Origin: b.Origin, From: b.From, Filter: l.clause(b.Filter), Select: l.selection(b.Select), Having: l.clause(b.Having), Sort: b.Sort, Limit: l.clause(b.Limit)}
+	for _, g := range b.Group {
+		clauses.Group = append(clauses.Group, l.clause(g))
+	}
+	var params []*syntax.Param
+	for _, p := range d.Params {
+		params = append(params, &syntax.Param{Origin: p.Origin, Type: l.erase(p.Type), Name: p.Name})
+	}
+	return &syntax.Query{Origin: d.Origin, Receiver: d.Receiver, Name: d.Name, Params: params, Result: d.Result, Clauses: clauses}
+}
+
+// clause returns an expression of a clause of a query with each name of a constant with a scalar value replaced by the literal of that value.
+func (l *lowerer) clause(x syntax.Expr) syntax.Expr {
+	switch x := x.(type) {
+	case *syntax.Name:
+		if lit := l.p.Constant(x); lit != nil && x.Owner == nil {
+			return lit
+		}
+	case *syntax.Logical:
+		return &syntax.Logical{Origin: x.Origin, Op: x.Op, Left: l.clause(x.Left), Right: l.clause(x.Right)}
+	case *syntax.Chain:
+		out := &syntax.Chain{Origin: x.Origin, Ops: x.Ops}
+		for _, o := range x.Operands {
+			out.Operands = append(out.Operands, l.clause(o))
+		}
+		return out
+	case *syntax.Prim:
+		out := &syntax.Prim{Origin: x.Origin, Op: x.Op}
+		for _, a := range x.Args {
+			out.Args = append(out.Args, l.clause(a))
+		}
+		return out
+	}
+	return x
+}
+
+// selection returns a select clause with the constants of its entries replaced as clause states, or nil for no clause.
+func (l *lowerer) selection(s *syntax.Select) *syntax.Select {
+	if s == nil {
+		return nil
+	}
+	out := &syntax.Select{Origin: s.Origin, Distinct: s.Distinct}
+	for _, entry := range s.Entries {
+		out.Entries = append(out.Entries, &syntax.SelectEntry{Origin: entry.Origin, Name: entry.Name, Value: l.clause(entry.Value)})
+	}
 	return out
 }

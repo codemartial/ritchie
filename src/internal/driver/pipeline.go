@@ -21,7 +21,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// sourceSet is a selected source set: its files, the name of its artifact, and after compilation its Go program, main routine, whether it has resident units, and its provider and target composition.
+// sourceSet is a selected source set, where name is the name of its artifact and compilation fills in its Go program, its main routine, whether it has resident units, and its provider and target composition.
 type sourceSet struct {
 	files     []*source.File
 	name      string
@@ -65,11 +65,16 @@ func (inv *invocation) options(set *sourceSet) gen.Options {
 	return gen.Options{Main: set.main, Publication: inv.h.Publication, Publications: inv.h.Publications, Route: set.name, EveryCopy: inv.h.EveryCopy}
 }
 
+// errNotCompile is the error of arguments that are no compile command.
+func errNotCompile(args []string) error {
+	return fmt.Errorf("the arguments %v are not a compile command", args)
+}
+
 // Inspect selects and checks the source set of a compile command's arguments and returns the inventory that its build would carry, or the diagnostics that reject it.
 func Inspect(args []string, h Host) (gen.Inventory, []diagnostics.Record, error) {
 	inv, _ := parse(args, h, false)
 	if inv == nil {
-		return gen.Inventory{}, nil, fmt.Errorf("the arguments %v are not a compile command", args)
+		return gen.Inventory{}, nil, errNotCompile(args)
 	}
 	set, diags, err := inv.load()
 	if err != nil || len(diags) > 0 {
@@ -80,7 +85,8 @@ func Inspect(args []string, h Host) (gen.Inventory, []diagnostics.Record, error)
 		return gen.Inventory{}, diags, err
 	}
 	set.main = mainOf(kernel)
-	return gen.Units(kernel, inv.options(set)), nil, nil
+	inventory := gen.Units(kernel, inv.options(set))
+	return inventory, nil, nil
 }
 
 // lowered selects the source set of an invocation and runs it through every stage before generation, returning nil with the exit status when it is rejected or fails.
@@ -109,8 +115,15 @@ func (inv *invocation) checks() check.Options {
 
 // pipeline runs a source set through every stage before generation under the schedule of the build and returns the checked kernel program, stopping at the first stage that reports.
 func pipeline(files []*source.File, opts check.Options, sequential bool) (*check.Program, []diagnostics.Record, error) {
-	trees, diags := parseAll(files)
+	var trees []*syntax.File
+	var diags []diagnostics.Record
+	for _, f := range files {
+		tree, ds := syntax.Parse(f)
+		trees = append(trees, tree)
+		diags = append(diags, ds...)
+	}
 	if len(diags) > 0 {
+		diagnostics.Sort(diags)
 		return nil, diags, nil
 	}
 	checked, diags, err := check.Check(trees, opts)
@@ -121,18 +134,6 @@ func pipeline(files []*source.File, opts check.Options, sequential bool) (*check
 		return nil, diags, nil
 	}
 	return lower.Lower(checked, sequential)
-}
-
-func parseAll(files []*source.File) ([]*syntax.File, []diagnostics.Record) {
-	var trees []*syntax.File
-	var diags []diagnostics.Record
-	for _, f := range files {
-		tree, ds := syntax.Parse(f)
-		trees = append(trees, tree)
-		diags = append(diags, ds...)
-	}
-	diagnostics.Sort(diags)
-	return trees, diags
 }
 
 // mainOf returns the main routine of a program, or nil.
@@ -147,7 +148,7 @@ func mainOf(p *check.Program) *syntax.Func {
 	return nil
 }
 
-// load selects the source set of an invocation: the project found from the working directory, a named project file, or ad-hoc source files.
+// load selects the source set of an invocation from the project found from the working directory, from a named project file, or from ad-hoc source files.
 func (inv *invocation) load() (*sourceSet, []diagnostics.Record, error) {
 	switch {
 	case len(inv.inputs) == 0:

@@ -19,6 +19,12 @@ func esc(part string) string {
 			b.WriteString("_e")
 		case '%':
 			b.WriteString("_q")
+		case '~':
+			b.WriteString("_t")
+		case '>':
+			b.WriteString("_g")
+		case '#':
+			b.WriteString("_h")
 		default:
 			b.WriteRune(c)
 		}
@@ -52,6 +58,20 @@ func constName(module, name string) string { return "C_d" + esc(module) + "_d" +
 
 // decoderName is the Go name of the JSON decoder of a struct type.
 func decoderName(module, name string) string { return "D_d" + esc(module) + "_d" + esc(name) }
+
+// entityName is the Go name of the variable that holds the entity type of an entity over the store.
+func entityName(module, name string) string { return "E_d" + esc(module) + "_d" + esc(name) }
+
+// streamName is the Go name of the variable that holds a stream over the event log.
+func streamName(module, name string) string { return "L_d" + esc(module) + "_d" + esc(name) }
+
+// identifiersName is the Go name of the function that returns the identifiers of the instances of an entity.
+func identifiersName(module, name string) string { return "I_d" + esc(module) + "_d" + esc(name) }
+
+// queryName is the Go name of the variable that holds the unit of a query, whose owner is the view of a query method and empty for a free query.
+func queryName(module, owner, name string) string {
+	return "Q_d" + esc(module) + "_d" + esc(owner) + "_d" + esc(name)
+}
 
 // localName is the Go name of a local variable, parameter, or arm binding.
 func localName(name string) string { return "v_" + esc(name) }

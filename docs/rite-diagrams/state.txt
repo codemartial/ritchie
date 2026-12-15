@@ -18,7 +18,7 @@
 |          |                                      ACTIVATION: user_stats() |             |
 | Service  |                                                               v             |
 |          |                                +----------------------------------+         |
-|          |                                | Stats Collection                 |         |
+|          |                                | Stats View                       |         |
 |          | INVOCATION: query_stats()      |   +-------------+---+            |         |
 |          +------------------------------->|   | World       | 3 |            |         |
 |          |                                |   | Ada         | 3 |            |         |
@@ -26,9 +26,9 @@
 |          |                                |   +-------------+---+            |         |
 |          |                                +----------------------------------+         |
 |          |                                                                             |
-|          |                                               ACTIVATION: user_collection() |
+|          |                                                     ACTIVATION: user_view() |
 |          |                                +---------------------------------------+    |
-|          |                                | User Collection                       |    |
+|          |                                | User View                             |    |
 |          |                                |   +----+---------+----+---------+     |    |
 |          |                                |   | u1 | World   | u6 | World   |     |    |
 |          | INVOCATION: users_by_name(Ada) |   | u2 | Ada     | u7 | Ada     |     |    |

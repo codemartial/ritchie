@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -65,6 +66,29 @@ func (c *checker) results(x syntax.Expr, sc *scope, r *routine, want []syntax.Ty
 		return results, ok
 	case *syntax.DotMember:
 		return c.dotMember(x, sc, r, one)
+	case *syntax.Publish:
+		return nil, c.publish(x, sc, r)
+	case *syntax.QueryCall:
+		results, ok := c.queryCall(x, sc, r)
+		if ok && len(results) == 1 {
+			c.attach(x, results[0])
+		}
+		return results, ok
+	case *syntax.GetOrCreate:
+		t := c.getOrCreate(x, sc, r)
+		if t == nil {
+			return nil, false
+		}
+		switch {
+		case x.Flag:
+			c.attach(x, boolType)
+			return []syntax.Type{boolType}, true
+		case !x.Created:
+			c.attach(x, t)
+			return []syntax.Type{t}, true
+		}
+		c.p.results[x] = []syntax.Type{t, boolType}
+		return c.p.results[x], true
 	case *syntax.Send:
 		return c.send(x, sc, r)
 	case *syntax.Wait:
@@ -129,12 +153,27 @@ func (c *checker) single(x syntax.Expr, sc *scope, r *routine, want syntax.Type)
 		return c.create(x, sc, r)
 	case *syntax.Lookup:
 		return c.lookup(x, sc, r)
+	case *syntax.Endpoint:
+		return c.endpoint(x, r)
 	case *syntax.QueryCall:
-		c.faultAt(x, diagnostics.UnsupportedSyntax, "a query call is not supported")
-		return nil
+		results, ok := c.queryCall(x, sc, r)
+		if !ok {
+			return nil
+		}
+		if len(results) != 1 {
+			c.faultAt(x, diagnostics.ExpressionArity, "the cursor step yields no value where one is required")
+			return nil
+		}
+		return results[0]
 	case *syntax.GetOrCreate:
-		c.faultAt(x, diagnostics.UnsupportedSyntax, "get-or-create is not supported")
-		return nil
+		if x.Created {
+			c.faultAt(x, diagnostics.ExpressionArity, "the get-or-create yields two values where one is required")
+			return nil
+		}
+		if t := c.getOrCreate(x, sc, r); t == nil || !x.Flag {
+			return t
+		}
+		return boolType
 	case *syntax.Ternary:
 		return c.ternary(x, sc, r, want)
 	case *syntax.Coalesce:
@@ -168,6 +207,20 @@ func contextual(x syntax.Expr) bool {
 	return false
 }
 
+// deferred reports whether an operand is typed after the operands that have a type of their own, under the type of the operand beside it: an expression that takes its type from its context, an arithmetic operator over such operands, and a conditional whose two values are such operands, so that the context distributes through them to each literal.
+func deferred(x syntax.Expr) bool {
+	switch x := x.(type) {
+	case *syntax.Prim:
+		switch x.Op {
+		case "+", "-", "*", "/", "%":
+			return !slices.ContainsFunc(x.Args, func(a syntax.Expr) bool { return !deferred(a) })
+		}
+	case *syntax.Ternary:
+		return deferred(x.Then) && deferred(x.Else)
+	}
+	return contextual(x)
+}
+
 var integerBounds = map[string][2]*big.Int{
 	"Int8":   {big.NewInt(-128), big.NewInt(127)},
 	"Int16":  {big.NewInt(-32768), big.NewInt(32767)},
@@ -182,8 +235,16 @@ func (c *checker) literal(x *syntax.Lit, want syntax.Type) syntax.Type {
 	return c.literalValue(x, x, false, want)
 }
 
-// literalValue types a literal, possibly negated, checking an integer against the range of its context type.
+// literalValue types a literal, possibly negated, checking an integer against the range of its context type, where a context that is a distinct type of any module types the literal under the type that is not distinct under it, and a literal that has that type takes the distinct type.
 func (c *checker) literalValue(at syntax.Expr, x *syntax.Lit, negative bool, want syntax.Type) syntax.Type {
+	if whole := unwrap(want); c.distinct(whole) != nil && x.Kind != syntax.KwNone {
+		under := c.plain(whole)
+		t := c.literalValue(at, x, negative, under)
+		if Same(t, under) {
+			return whole
+		}
+		return t
+	}
 	name := builtinName(unwrap(want))
 	switch x.Kind {
 	case syntax.IntLit:
@@ -404,17 +465,19 @@ func (c *checker) prim(x *syntax.Prim, sc *scope, r *routine, want syntax.Type) 
 			types[i] = c.whole(a, types[i])
 		}
 	}
+	shown := types
+	types, whole := c.erased(types, r)
 	row, bind, at := c.selectRow(builtin.Operator, x.Op, types)
 	if row == nil {
 		if at >= 0 {
-			c.operatorFault(x, x.Op, types, r)
+			c.operatorFault(x, x.Op, shown, r)
 		}
 		return nil
 	}
 	if x.Op == "==" || x.Op == "!=" {
 		for i, t := range types {
 			if !comparable(t) {
-				c.operatorFault(x, x.Op, types, r)
+				c.operatorFault(x, x.Op, shown, r)
 				return nil
 			}
 			if i == 0 && !test && c.laterEquality(x, t) {
@@ -426,7 +489,7 @@ func (c *checker) prim(x *syntax.Prim, sc *scope, r *routine, want syntax.Type) 
 		}
 	}
 	c.p.callees[x] = &callee{kind: syntax.BuiltinFunction, op: c.resolved(row, bind, types)}
-	return instantiate(row.Results[0], bind, want)
+	return c.restored(x.Op, instantiate(row.Results[0], bind, want), types, whole)
 }
 
 // laterEquality reports at a node, and returns true, when the equality of a type is the structural equality of structs or of nested collections, which is not available yet.
@@ -529,7 +592,7 @@ func (c *checker) operandsUnder(args []syntax.Expr, sc *scope, r *routine, ctx s
 		required = params(types)
 	}
 	for i, a := range args {
-		if contextual(a) {
+		if deferred(a) {
 			continue
 		}
 		want := ctx
@@ -547,7 +610,7 @@ func (c *checker) operandsUnder(args []syntax.Expr, sc *scope, r *routine, ctx s
 		required = params(types)
 	}
 	for i, a := range args {
-		if !contextual(a) {
+		if !deferred(a) {
 			continue
 		}
 		want := ctx
@@ -680,6 +743,11 @@ func (c *checker) mismatch(x syntax.Expr, got, want syntax.Type) {
 
 // assign types an expression under the type its position requires and checks that its value is assignable, returning the type of the value or nil.
 func (c *checker) assign(x syntax.Expr, sc *scope, r *routine, want syntax.Type) syntax.Type {
+	return c.assignAt(x, sc, r, want, false)
+}
+
+// assignAt is assign for a position that is or is not a parameter of a service method, where an entity stands for its identity.
+func (c *checker) assignAt(x syntax.Expr, sc *scope, r *routine, want syntax.Type, boundary bool) syntax.Type {
 	t := c.TypeOf(x, sc, r, want)
 	if t == nil {
 		return nil
@@ -688,11 +756,137 @@ func (c *checker) assign(x syntax.Expr, sc *scope, r *routine, want syntax.Type)
 		c.faultAt(x, diagnostics.TypeMismatch, fmt.Sprintf("none cannot stand where %s is required", show(want)))
 		return nil
 	}
-	if !Assignable(t, want) && !c.fixedConstant(x, t, want) {
+	if boundary && c.identifies(t, want) {
+		return t
+	}
+	if !Assignable(t, want) && !c.fixedConstant(x, t, want) && !c.represents(t, want, r) {
 		c.mismatch(x, t, want)
 		return nil
 	}
 	return t
+}
+
+// identifies reports whether a type is an entity type whose identity type is the required one, where a required nullable identity admits the entity type and its nullable form, and where a parameter and a result of a service method admit such a value, because the identity of an instance is what crosses the boundary of a service.
+func (c *checker) identifies(t, want syntax.Type) bool {
+	if n, ok := want.(*syntax.Nullable); ok {
+		t, want = unwrap(t), n.Elem
+	}
+	a, ok := t.(*syntax.Named)
+	b, also := want.(*syntax.Named)
+	if !ok || !also || a.Module != b.Module || b.Name != a.Name+"#" {
+		return false
+	}
+	e := c.p.Table.Lookup(a.Module, a.Name)
+	return e != nil && e.Kind == resolve.EntityKind && !e.Identity
+}
+
+// represents reports whether a value stands where another type is required because one of the two types is a distinct type that the module of the routine declares and the other is its representation, which is how a module makes the values of its distinct types and reads them back, where a required nullable type admits what its element admits.
+func (c *checker) represents(t, want syntax.Type, r *routine) bool {
+	if n, ok := want.(*syntax.Nullable); ok {
+		t, want = unwrap(t), n.Elem
+	}
+	over := func(a, b syntax.Type) bool {
+		repr := c.representation(a, r)
+		return repr != nil && Same(b, repr)
+	}
+	return over(t, want) || over(want, t)
+}
+
+// representation returns the representation of a distinct type that the module of the routine declares, which for the identity of an entity of that module is UUId, or nil for any other type.
+func (c *checker) representation(t syntax.Type, r *routine) syntax.Type {
+	n, ok := t.(*syntax.Named)
+	if !ok || r == nil || n.Module != r.module {
+		return nil
+	}
+	e := c.p.Table.Lookup(n.Module, n.Name)
+	if e != nil && e.Kind == resolve.EntityKind && e.Identity {
+		return uuidType
+	}
+	if e == nil || e.Kind != resolve.DistinctKind {
+		return nil
+	}
+	d, ok := e.Decl.(*syntax.Distinct)
+	if !ok {
+		return nil
+	}
+	return c.p.Table.Type(d.Repr)
+}
+
+// distinct returns the representation of a distinct type of any module, or nil for any other type.
+func (c *checker) distinct(t syntax.Type) syntax.Type {
+	n, ok := t.(*syntax.Named)
+	if !ok {
+		return nil
+	}
+	e := c.p.Table.Lookup(n.Module, n.Name)
+	if e == nil || e.Kind != resolve.DistinctKind {
+		return nil
+	}
+	d, ok := e.Decl.(*syntax.Distinct)
+	if !ok {
+		return nil
+	}
+	return c.p.Table.Type(d.Repr)
+}
+
+// plain returns a type with the distinct types at its top replaced by the type under them that is not distinct, keeping its nullability, which is the type whose constants the evaluator holds.
+func (c *checker) plain(t syntax.Type) syntax.Type {
+	under := unwrap(t)
+	for repr := c.distinct(under); repr != nil; repr = c.distinct(under) {
+		under = repr
+	}
+	if _, ok := t.(*syntax.Nullable); ok {
+		return nullable(under)
+	}
+	return under
+}
+
+// erased returns the operand types under which an operator is selected and the distinct type of its operands, or the given types and nil: where an operand has a distinct type, an operand of its representation beside it takes the distinct type inside the declaring module, and when every operand then has that distinct type, each takes the type under it that is not distinct and keeps its nullability, so that the operators of the representation apply to the distinct type.
+func (c *checker) erased(types []syntax.Type, r *routine) ([]syntax.Type, syntax.Type) {
+	var whole syntax.Type
+	for _, t := range types {
+		if t != nil && c.distinct(unwrap(t)) != nil {
+			whole = unwrap(t)
+			break
+		}
+	}
+	if whole == nil {
+		return types, nil
+	}
+	under := c.plain(whole)
+	out := make([]syntax.Type, len(types))
+	for i, t := range types {
+		switch {
+		case t == nil:
+			return types, nil
+		case Same(unwrap(t), whole), c.represents(unwrap(t), whole, r):
+			out[i] = under
+		default:
+			return types, nil
+		}
+		if _, ok := t.(*syntax.Nullable); ok {
+			out[i] = nullable(under)
+		}
+	}
+	return out, whole
+}
+
+// restored returns the result type of an operator whose operands had the distinct type whole and were selected under the erased types: the result as it is for a comparison, the distinct type where another operator gives the type of its operands, and the result as it is otherwise.
+func (c *checker) restored(op string, result syntax.Type, erased []syntax.Type, whole syntax.Type) syntax.Type {
+	switch op {
+	case "==", "!=", "<", ">", "<=", ">=":
+		return result
+	}
+	if whole == nil || result == nil {
+		return result
+	}
+	if Same(unwrap(result), unwrap(erased[0])) {
+		if _, ok := result.(*syntax.Nullable); ok {
+			return nullable(whole)
+		}
+		return whole
+	}
+	return result
 }
 
 // fixedConstant reports whether a constant expression's value has the cardinality that every fixed length of a required array type states, so that its dynamic array type stands where the fixed one is required.
@@ -883,7 +1077,23 @@ func (c *checker) field(x *syntax.FieldRead, recv syntax.Type, r *routine) synta
 		c.faultName(x, from, x.Name, diagnostics.MemberUnknown, fmt.Sprintf("%s has no member %s", diagnostics.Code(show(recv)), diagnostics.Code(x.Name)))
 		return nil
 	}
-	for _, f := range resolve.FieldsOf(e.Decl) {
+	if e.Kind == resolve.ViewKind {
+		for _, f := range c.viewColumns(e) {
+			if f.Name == x.Name {
+				return c.p.Table.Type(f.Type)
+			}
+		}
+		c.faultName(x, from, x.Name, diagnostics.MemberUnknown, fmt.Sprintf("%s has no member %s", diagnostics.Code(show(recv)), diagnostics.Code(x.Name)))
+		return nil
+	}
+	fields := resolve.FieldsOf(e.Decl)
+	if e.Identity {
+		fields = nil
+	}
+	if e.Kind == resolve.EntityKind && !e.Identity && x.Name == "id" && !slices.ContainsFunc(fields, func(f *syntax.Field) bool { return f.Name == "id" }) {
+		return &syntax.Named{Module: e.Module, Name: e.Name + "#"}
+	}
+	for _, f := range fields {
 		if f.Name != x.Name {
 			continue
 		}
@@ -891,7 +1101,7 @@ func (c *checker) field(x *syntax.FieldRead, recv syntax.Type, r *routine) synta
 		case e.Kind == resolve.EntityKind && (r.entry == nil || r.entry.Owner != e):
 			c.faultName(x, from, x.Name, diagnostics.ModuleUnpublished, "entity fields are reachable only in the entity's own methods")
 			return nil
-		case e.Kind != resolve.ErrorKind && e.Module != r.module:
+		case e.Kind != resolve.ErrorKind && e.Kind != resolve.EventKind && e.Module != r.module:
 			c.faultName(x, from, x.Name, diagnostics.ModuleUnpublished, "fields are reachable only in the declaring module")
 			return nil
 		}
@@ -1036,11 +1246,81 @@ func (c *checker) create(x *syntax.Create, sc *scope, r *routine) syntax.Type {
 	if e == nil {
 		return nil
 	}
+	own := r.closure == nil && r.entry != nil && r.entry.Routine == resolve.EntityMethod && r.entry.Level == resolve.TypeLevel && r.entry.Owner == e
+	c.edge(r, x, &callee{kind: syntax.EntityMethod, entry: e, remote: !own, create: true})
 	if !c.initList(x, x.Args, resolve.FieldsOf(e.Decl), e, sc, r) {
 		return nil
 	}
-	c.edge(r, x, &callee{kind: syntax.EntityMethod, entry: e, remote: true})
 	return t
+}
+
+// getOrCreate types a get-or-create, which looks an instance up by a unique field and creates it from a named initializer list that does not supply that field, and returns the type of the entity.
+func (c *checker) getOrCreate(x *syntax.GetOrCreate, sc *scope, r *routine) syntax.Type {
+	if x.Then != nil {
+		c.faultAt(x, diagnostics.UnsupportedSyntax, "a get-or-create with a then block is supported as a statement of a block and as the value of a declaration of one variable in a block")
+		return nil
+	}
+	t := c.resolveType(x.Lookup.Type, r.module)
+	made := c.resolveType(x.Create.Type, r.module)
+	if t == nil || made == nil {
+		return nil
+	}
+	e := c.entityOf(x.Lookup.Type, t, r)
+	if e == nil {
+		return nil
+	}
+	if !Same(t, made) {
+		c.faultAt(x.Create.Type, diagnostics.TypeMismatch, fmt.Sprintf("a get-or-create of %s creates an instance of %[1]s, and the creation states %s", diagnostics.Code(show(t)), diagnostics.Code(show(made))))
+		return nil
+	}
+	c.edge(r, x, &callee{kind: syntax.EntityMethod, entry: e, remote: true, create: true})
+	if x.Lookup.Key == "" {
+		c.faultAt(x.Lookup, diagnostics.UnsupportedSyntax, "a get-or-create looks its instance up by a unique field")
+		return nil
+	}
+	key := c.uniqueField(x.Lookup, e)
+	if key == nil {
+		return nil
+	}
+	ok := c.assign(x.Lookup.Value, sc, r, c.p.Table.Type(key.Type)) != nil
+	var rest []*syntax.Field
+	for _, f := range resolve.FieldsOf(e.Decl) {
+		if f != key {
+			rest = append(rest, f)
+		}
+	}
+	for _, a := range x.Create.Args {
+		switch {
+		case a.Name == "":
+			c.faultAt(a, diagnostics.UnsupportedSyntax, "a get-or-create takes a named initializer")
+			return nil
+		case a.Name == key.Name:
+			c.faultName(a, a.Start, a.Name, diagnostics.CallDuplicateArgument, fmt.Sprintf("the field %s is supplied more than once", a.Name))
+			return nil
+		}
+	}
+	if !c.initList(x.Create, x.Create.Args, rest, e, sc, r) || !ok {
+		return nil
+	}
+	c.attach(x.Lookup, t)
+	c.attach(x.Create, t)
+	return t
+}
+
+// uniqueField returns the unique field that a lookup by key states, or reports that the entity has no such field.
+func (c *checker) uniqueField(x *syntax.Lookup, e *resolve.Entry) *syntax.Field {
+	for _, f := range resolve.FieldsOf(e.Decl) {
+		if f.Name != x.Key {
+			continue
+		}
+		if !f.Unique {
+			c.faultName(x, x.Type.Where().End, x.Key, diagnostics.MemberUnknown, fmt.Sprintf("the field %s of %s is not unique, and a lookup states the identifier or a unique field", diagnostics.Code(x.Key), diagnostics.Code(e.Name)))
+			return nil
+		}
+		return f
+	}
+	c.faultName(x, x.Type.Where().End, x.Key, diagnostics.MemberUnknown, fmt.Sprintf("%s has no field %s", diagnostics.Code(e.Name), diagnostics.Code(x.Key)))
+	return nil
 }
 
 // lookup types an entity lookup by identity or by a unique key.
@@ -1055,21 +1335,22 @@ func (c *checker) lookup(x *syntax.Lookup, sc *scope, r *routine) syntax.Type {
 	}
 	var want syntax.Type = &syntax.Named{Module: e.Module, Name: e.Name + "#"}
 	if x.Key != "" {
-		want = nil
-		for _, f := range resolve.FieldsOf(e.Decl) {
-			if f.Name == x.Key {
-				want = c.p.Table.Type(f.Type)
-			}
-		}
-		if want == nil {
-			c.faultName(x, x.Type.Where().End, x.Key, diagnostics.MemberUnknown, fmt.Sprintf("%s has no field %s", diagnostics.Code(e.Name), diagnostics.Code(x.Key)))
+		key := c.uniqueField(x, e)
+		if key == nil {
 			return nil
 		}
+		want = c.p.Table.Type(key.Type)
 	}
+	c.edge(r, x, &callee{kind: syntax.EntityMethod, entry: e, remote: true, lookup: true})
 	if c.assign(x.Value, sc, r, want) == nil {
 		return nil
 	}
-	c.edge(r, x, &callee{kind: syntax.EntityMethod, entry: e, remote: true, lookup: true})
+	switch x.Form {
+	case syntax.Getting:
+		return &syntax.Nullable{Origin: x.Type.Where(), Elem: t}
+	case syntax.Testing:
+		return boolType
+	}
 	return t
 }
 
@@ -1232,10 +1513,11 @@ func (c *checker) chain(x *syntax.Chain, sc *scope, r *routine) syntax.Type {
 	}
 	ops := make([]*Operation, len(x.Ops))
 	for i, op := range x.Ops {
-		pair := []syntax.Type{types[i], types[i+1]}
+		shown := []syntax.Type{types[i], types[i+1]}
+		pair, _ := c.erased(shown, r)
 		row, bind, _ := c.selectRow(builtin.Operator, op, pair)
 		if row == nil || !comparable(pair[0]) {
-			c.operatorFault(x, op, pair, r)
+			c.operatorFault(x, op, shown, r)
 			return nil
 		}
 		ops[i] = c.resolved(row, bind, pair)

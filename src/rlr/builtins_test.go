@@ -135,7 +135,7 @@ func TestTransformationsAreFreshAndOrdered(t *testing.T) {
 	}
 }
 
-func TestResultCountsAreCheckedBeforeAllocation(t *testing.T) {
+func TestResultCountsCheckedBeforeAlloc(t *testing.T) {
 	if err := second(addLength(math.MaxInt64, 1)); err != OutOfRange {
 		t.Errorf("a count past Int raised %v", err)
 	}

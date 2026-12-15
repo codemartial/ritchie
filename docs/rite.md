@@ -37,10 +37,10 @@ outside its scope.
 
 ## 1.1 Domain
 
-Modern enterprise applications are built as collections of services,
+Modern enterprise applications are built as sets of services,
 each owning a piece of the system's state and exposing logic to
 manipulate it or behaviour over it. Integration between these services,
-however, is invariably ad hoc, without a view of the *whole application*
+however, is invariably ad hoc, without a picture of the *whole application*
 and how its pieces fit.
 
 Over the past few decades, since the rise and fall of models like CORBA,
@@ -143,9 +143,9 @@ A **Stream** owns a durable, ordered sequence of immutable Events of one
 type, which may be a sum type. Publishers append Events by Invocation,
 and consumers receive them by Activation (§6).
 
-A **Collection** owns a read-only view derived from the committed state
-of one or more Entity Endpoints. It maintains its view from their CDC
-Streams (§3.5). The purpose of a Collection is to serve queries that
+A **View** owns read-only data derived from the committed state
+of one or more Entity Endpoints. It maintains that data from their CDC
+Streams (§3.5). The purpose of a View is to serve queries that
 span many instances, including joins or aggregates.
 
 Section 3.1 defines Entity instances and Events.
@@ -183,7 +183,7 @@ deduplication.
 ## 2.5 Abstract Machine
 
 A RITE system at runtime is a population of Endpoints. Entities,
-Collections, and Streams own durable state. Services do not. Every
+Views, and Streams own durable state. Services do not. Every
 observable cross-Endpoint effect results from processing an Envelope.
 
 Each Endpoint owns its state, reads its own clock, and schedules its own
@@ -207,7 +207,7 @@ The abstract machine has two interaction modes.
   separately. Publication into a Stream is an Invocation on the owning
   Stream (§6.2).
 
-Figure 1 shows how Services, Entities, Streams, and Collections
+Figure 1 shows how Services, Entities, Streams, and Views
 interact.
 
 ![Endpoint kinds and the interactions between them](rite-diagrams/abstract-machine.svg)
@@ -287,11 +287,11 @@ Consistency is determined by Endpoint kind and ownership.
 
 **Entity.** State modifications through Entity methods must be atomic.
 
-**Collection.** Reads are eventually consistent. A Collection builds its
-view from CDC Events, with optional projection, indexing, joins, or
-aggregation, and the Collection may lag behind the latest writes to the
+**View.** Reads are eventually consistent. A View builds its
+data from CDC Events, with optional column selection, indexing, joins, or
+aggregation, and the View may lag behind the latest writes to the
 underlying Entity instances. An application can write through methods
-over Entity instances whose identities are found in the Collection's
+over Entity instances whose identities are found in the View's
 result set.
 
 **Stream.** Events are immutable. Ordering and retention follow §6.1.
@@ -303,15 +303,15 @@ Stream provisioned by the runtime. The runtime publishes each committed
 mutation of the Entity's instances as an Event on it, in commit order
 for each instance. The runtime is the only publisher to a CDC Stream.
 
-Figure 2 shows one Entity and two Collections derived from it. Each dot
+Figure 2 shows one Entity and two Views derived from it. Each dot
 is a writer, and every instance hangs from exactly one writer (§3.3).
 Each CDC entry names an instance and the version its commit produced.
 Each Activation leaves the CDC Stream at its consumer's position (§6.1),
-so the two Collections progress independently.
+so the two Views progress independently.
 
-![Entity ownership, change capture, and derived Collections](rite-diagrams/state.svg)
+![Entity ownership, change capture, and derived Views](rite-diagrams/state.svg)
 
-*Figure 2: Entity ownership, change capture, and derived Collections*
+*Figure 2: Entity ownership, change capture, and derived Views*
 
 ## 3.6 Schema Evolution
 
@@ -363,11 +363,11 @@ Envelopes with others within the deadline budget.
   CAP terms, Entity calls are CP: consistency is preserved at the cost
   of availability under partition.
 
-- **Collection reads.** Collections (§2.3) are derived from Entity state
-  via projection, indexing, joins, or aggregation. They may be served
-  from any node holding a copy of the projection and may lag behind the
+- **View reads.** Views (§2.3) are derived from Entity state
+  via column selection, indexing, joins, or aggregation. They may be served
+  from any node holding a copy of the View's data and may lag behind the
   latest Entity writes. Reads remain available on the partitioned side
-  in exchange for the lag. In CAP terms, Collection reads are AP:
+  in exchange for the lag. In CAP terms, View reads are AP:
   availability is preserved at the cost of staleness.
 
 - **Activations and Streams.** A partition between a consumer and the
@@ -772,7 +772,7 @@ Each cross-unit access may require a network round trip. A unit may
 cache responses or replicate datasets to reduce read latency or load.
 The owner is not responsible for the validity of those copies. A
 consumer may build a replica from the owner's CDC Stream (§3.5) or from
-a Collection (§2.3). The consumer owns the replica's validity
+a View (§2.3). The consumer owns the replica's validity
 requirements.
 
 A design without C2 lets Endpoints write to a shared database. The
@@ -907,7 +907,7 @@ the boundary of each transaction (§5.3). Entity methods resemble the
 commands of *Redis* (Sanfilippo 2009), which mutate a typed value
 atomically on the server, except that the application defines them.
 
-Collections follow materialised views and the read models of *CQRS*
+Views follow the materialised views of databases and the read models of *CQRS*
 (§2.3). CDC Streams follow the change data capture pattern (Das et
 al. 2012) and carry the committed writes from which such derived views
 can be maintained (§3.5).
@@ -933,7 +933,7 @@ Service.
 | Endpoint | An independent, replicated, network addressable unit of ownership, failure isolation, and interface. |
 | Entity | An Endpoint that owns Entity instances and their per instance invariants. |
 | Service | A stateless Endpoint that performs computation and orchestration. |
-| Collection | An Endpoint that owns a read-only view derived from the committed state of one or more Entity Endpoints. |
+| View | An Endpoint that owns read-only data derived from the committed state of one or more Entity Endpoints. |
 | Stream | An Endpoint that owns a durable, ordered sequence of immutable Events. |
 | Method | A member of an Endpoint's contract, with its request and result types, its typed `ERROR`s, and its interaction mode. |
 | Locator | The stable logical name of an Endpoint, independent of network location, sharding, placement, and interface version. |

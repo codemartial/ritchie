@@ -21,7 +21,7 @@ type root struct {
 	self bool
 }
 
-// step is one selection of a place: a field, an index or key that is a literal or a local, an index or key that is a computation over literals, locals, and counts of places, which has the text of the computation, or any other index or key, which has no field, literal, local, or text.
+// step is one selection of a place by a field, by an index or key that is a literal or a local, or by an index or key that is a computation over literals, locals, and counts of places, for which text holds the computation, where any other index or key leaves all four fields empty.
 type step struct {
 	field   string
 	literal string
@@ -81,7 +81,7 @@ func (p *Program) placeOf(x syntax.Expr) (place, bool) {
 	}
 }
 
-// selection returns the step of an index of an array or of a key of a dictionary and the roots that its computation reads: a literal of an integer or of a string, a local, which as a key has a type without a part that a statement stores to, or a computation, which a local of any other type is.
+// selection returns the step of an index of an array or of a key of a dictionary and the roots that its computation reads, where the step is a literal of an integer or of a string, a local, which as a key has a type without a part that a statement stores to, or a computation, which a local of any other type is.
 func (p *Program) selection(x syntax.Expr, array bool) (step, []root) {
 	switch x := x.(type) {
 	case *syntax.Lit:
@@ -257,6 +257,11 @@ func operands(x syntax.Expr) []syntax.Expr {
 		return values(nil, x.Args)
 	case *syntax.Lookup:
 		return []syntax.Expr{x.Value}
+	case *syntax.Publish:
+		if x.Delay != nil {
+			return []syntax.Expr{x.Value, x.Delay}
+		}
+		return []syntax.Expr{x.Value}
 	case *syntax.Construct:
 		return values(nil, x.Args)
 	case *syntax.ArrayLit:
@@ -285,7 +290,7 @@ func operands(x syntax.Expr) []syntax.Expr {
 	return nil
 }
 
-// effect is what the evaluation of one statement does to the sites of its unit: the sites whose place it reads, the sites whose place it stores as a whole, the sites whose storage one of its stores writes into after its values are evaluated, the sites whose place holds an index local that it stores, the sites that the candidates of a match read after its subject, and whether an operation of the statement can fail.
+// effect is what the evaluation of one statement does to the sites of its unit, where reads holds the sites whose place it reads, stores holds the sites whose place it stores as a whole, into holds the sites whose storage a store of the statement writes into after its values are evaluated, stale holds the sites whose place holds an index local that it stores, later holds the sites that the candidates of a match read after its subject, and fails reports whether an operation of the statement can fail.
 type effect struct {
 	reads  *big.Int
 	stores *big.Int
@@ -481,7 +486,7 @@ func (lv *liveness) effect(n syntax.Node) *effect {
 	return e
 }
 
-// store records a store to a place: the store replaces each site that the place covers, it writes into the storage of each site that holds the array or dictionary of the last index of the place, which is a read of that site after the values of the statement, it can fail when the place has an index, and it makes each site stale whose place selects by the local that it stores as a whole or by a computation that reads its root.
+// store records a store to a place, which replaces each site that the place covers, writes into the storage of each site that holds the array or dictionary of the last index of the place, which is a read of that site after the values of the statement, can fail when the place has an index, and makes each site stale whose place selects by the local that it stores as a whole or by a computation that reads its root.
 func (lv *liveness) store(at place, e *effect) {
 	last := -1
 	for i, s := range at.steps {
@@ -540,7 +545,7 @@ func (lv *liveness) expr(x syntax.Expr, e *effect) {
 			lv.read(place{root: r}, e)
 		}
 		return
-	case *syntax.Lit, *syntax.Name, *syntax.Logical, *syntax.Construct, *syntax.ArrayLit, *syntax.DictLit, *syntax.FieldRead:
+	case *syntax.Lit, *syntax.Name, *syntax.Logical, *syntax.Construct, *syntax.ArrayLit, *syntax.DictLit, *syntax.FieldRead, *syntax.Endpoint:
 	case *syntax.MethodCall:
 		if r, ok := lv.u.o.start(x.Receiver); ok && lv.u.o.mutates(x) {
 			lv.change(r, e)

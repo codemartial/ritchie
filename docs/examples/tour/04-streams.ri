@@ -1,0 +1,82 @@
+// A stream declares a closed set of events.
+Orders~> {
+    Placed    { Int order, Decimal total }
+    Cancelled { Int order }
+}
+
+$Order { Int number, Decimal total }
+
+// The order and its event commit together.
+$Order.place(
+    Int number, Decimal total
+) -> $Order {
+    $Order o = create $Order {
+        number: number, total: total
+    }
+    Orders~>Placed { order: number, total: total }
+    return o
+}
+
+$Order.cancel() {
+    Orders~>Cancelled { order: self.number }
+}
+
+$Log { unique Int order, String[] lines }
+
+$Log.add(String line) {
+    self.lines = append(self.lines, line)
+}
+
+$Log.lines() -> String[] {
+    return self.lines
+}
+
+$Sum { unique String name, Decimal total = 0.00 }
+
+$Sum.add(Decimal amount) {
+    self.total += amount
+}
+
+$Sum.total() -> Decimal {
+    return self.total
+}
+
+@Shop {}
+
+// Each reactor keeps its own stream position.
+@Shop.sum(Placed e) <~ Orders {
+    $Sum s = $Sum[name: "all"] else create $Sum {}
+    s.add(e.total)
+}
+
+// Cancelled follows Placed of its order.
+@Shop.journal(e) <~ Orders {
+    match e {
+        case Placed p => {
+            create $Log {
+                order: p.order
+                lines: [f"placed for {p.total}"]
+            }
+        }
+        case Cancelled c => {
+            $Log[order: c.order].add("cancelled")
+        }
+    }
+}
+
+main() {
+    $Order.place(1, 30.00)
+    $Order b = $Order.place(2, 12.50)
+    b.cancel()
+    for (Orders~>.lag(@Shop.sum) > 0
+            or Orders~>.lag(@Shop.journal) > 0) {
+        r::Clock.sleep(10ms)
+    }
+    for n in [1, 2] {
+        for line in $Log[order: n].lines() {
+            print(f"order {n}: {line}")
+        }
+    }
+    Decimal total = $Sum[name: "all"].total()
+    print(f"placed in total: {total}")
+}

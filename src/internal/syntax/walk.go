@@ -41,6 +41,9 @@ func (n *Func) walk(f func(Node) bool) {
 		return
 	}
 	walkType(f, n.Receiver)
+	if n.Consumes != nil {
+		n.Consumes.walk(f)
+	}
 	walkAll(f, n.Params)
 	walkAll(f, n.Results)
 	walkAll(f, n.Raises)
@@ -103,7 +106,19 @@ func (n *Entity) walk(f func(Node) bool) {
 
 func (n *Service) walk(f func(Node) bool) { f(n) }
 
-func (n *Projection) walk(f func(Node) bool) {
+func (n *Stream) walk(f func(Node) bool) {
+	if f(n) {
+		walkAll(f, n.Events)
+	}
+}
+
+func (n *Event) walk(f func(Node) bool) {
+	if f(n) {
+		walkAll(f, n.Fields)
+	}
+}
+
+func (n *View) walk(f func(Node) bool) {
 	if !f(n) {
 		return
 	}
@@ -459,6 +474,13 @@ func (n *Lookup) walk(f func(Node) bool) {
 	n.Value.walk(f)
 }
 
+func (n *Endpoint) walk(f func(Node) bool) {
+	if !f(n) {
+		return
+	}
+	walkType(f, n.Service)
+}
+
 func (n *ServiceCall) walk(f func(Node) bool) {
 	if !f(n) {
 		return
@@ -467,11 +489,22 @@ func (n *ServiceCall) walk(f func(Node) bool) {
 	walkAll(f, n.Args)
 }
 
+func (n *Publish) walk(f func(Node) bool) {
+	if !f(n) {
+		return
+	}
+	n.Stream.walk(f)
+	n.Value.walk(f)
+	if n.Delay != nil {
+		n.Delay.walk(f)
+	}
+}
+
 func (n *QueryCall) walk(f func(Node) bool) {
 	if !f(n) {
 		return
 	}
-	walkType(f, n.Projection)
+	walkType(f, n.View)
 	walkAll(f, n.Args)
 }
 

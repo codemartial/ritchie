@@ -117,7 +117,20 @@ Every declared variable is read by some expression in its scope. A variable
 that no expression reads is a compile error (`variable.unread`), as is the
 error variable `E! e` or `any e` of a handler arm that no expression of its
 arm reads. A loop variable, a parameter, and the binding of a typed arm
-`case T v` may stay unread. The check applies to a program that has no other
+`case T v` may stay unread. A target with the name `_` states that
+the program discards the value. It checks the type of the value and
+introduces no variable, so one scope may hold any number of such targets
+and an expression that reads `_` is a compile error
+(`name.unknown-name`). The same holds for a loop variable, a binding of a
+results arm, and a closure parameter with this name:
+
+```ritchie
+$Order _ = $Order[number: n] handle { NotFound! => return false }
+Int _, String name = parseRow(r)
+for _, count in totals { print(count) }
+```
+
+The check applies to a program that has no other
 compile error.
 
 #horizontalrule
@@ -147,7 +160,11 @@ the same scope and same-scope uniqueness rules as any variable declaration (#sec
 == Expression statements and assignment
 <statements-expression-statements-and-assignment>
 An expression alone is a statement. It is evaluated and its result is
-discarded. The forms used this way are calls and assignments.
+discarded. The forms used this way are calls, entity creations,
+get-or-creates, publications, and assignments. An entity lookup is not
+one of them, and a program that does not need the reference tests for the
+instance with `has` or assigns the lookup to `_`
+(#secref(<entities-lookup>)).
 
 ```ritchie
 cart.addItem(line)

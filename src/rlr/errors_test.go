@@ -1,6 +1,7 @@
 package rlr
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func installMetadata(t *testing.T) {
 	})
 }
 
-func TestInertConstructionHasEmptyHistoryAndNoLocation(t *testing.T) {
+func TestInertHasNoHistoryOrLocation(t *testing.T) {
 	installMetadata(t)
 	e := NewError(FirstDeclared, payload{code: 7, note: "x"})
 	if e.raised {
@@ -50,7 +51,7 @@ func TestInertConstructionHasEmptyHistoryAndNoLocation(t *testing.T) {
 	}
 }
 
-func TestRaiseOfInertValueStartsANewChainWithoutASte(t *testing.T) {
+func TestRaiseOfInertStartsNewChain(t *testing.T) {
 	installMetadata(t)
 	e := Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, "")
 	if !e.raised || len(History(e)) != 0 {
@@ -58,7 +59,7 @@ func TestRaiseOfInertValueStartsANewChainWithoutASte(t *testing.T) {
 	}
 }
 
-func TestBubbleRecordsStepsDeepestFirstWithinAModule(t *testing.T) {
+func TestBubbleRecordsDeepestFirst(t *testing.T) {
 	installMetadata(t)
 	e := Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, "")
 	e = Bubble(e, 1)
@@ -77,7 +78,7 @@ func TestBubbleRecordsStepsDeepestFirstWithinAModule(t *testing.T) {
 	}
 }
 
-func TestRaiseOfARaisedValuePropagatesItsChain(t *testing.T) {
+func TestReRaisePropagatesChain(t *testing.T) {
 	installMetadata(t)
 	e := Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, "")
 	e = Raise(e, 1, "")
@@ -95,7 +96,7 @@ func functions(steps []ErrorStep) []string {
 	return out
 }
 
-func TestModuleBoundaryCompactionRemovesTheExitedModulesSegment(t *testing.T) {
+func TestBoundaryCompactionDropsExitedModule(t *testing.T) {
 	installMetadata(t)
 	e := Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, "deep(x: 1)")
 	e = Bubble(e, 1)
@@ -117,7 +118,7 @@ func TestModuleBoundaryCompactionRemovesTheExitedModulesSegment(t *testing.T) {
 	}
 }
 
-func TestCrossWithinTheReceivingModuleChangesNothing(t *testing.T) {
+func TestCrossInReceivingModuleNoChange(t *testing.T) {
 	installMetadata(t)
 	e := Bubble(Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, ""), 1)
 	same := Cross(e, "lib")
@@ -126,7 +127,7 @@ func TestCrossWithinTheReceivingModuleChangesNothing(t *testing.T) {
 	}
 }
 
-func TestDeeperBoundaryStepsSurviveALaterCrossing(t *testing.T) {
+func TestDeeperStepsSurviveLaterCrossing(t *testing.T) {
 	installMetadata(t)
 
 	e := Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, "")
@@ -138,7 +139,7 @@ func TestDeeperBoundaryStepsSurviveALaterCrossing(t *testing.T) {
 	}
 }
 
-func TestRepeatedCrossingsRetainTheEarlierBoundaryStep(t *testing.T) {
+func TestRepeatedCrossingsKeepEarlierStep(t *testing.T) {
 	installMetadata(t)
 
 	e := Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, "")
@@ -152,7 +153,7 @@ func TestRepeatedCrossingsRetainTheEarlierBoundaryStep(t *testing.T) {
 	}
 }
 
-func TestCompactionSharesNoStorageWithAStoredCopy(t *testing.T) {
+func TestCompactionDoesNotShareStorage(t *testing.T) {
 	installMetadata(t)
 	e := Bubble(Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, ""), 1)
 	stored := e
@@ -163,7 +164,7 @@ func TestCompactionSharesNoStorageWithAStoredCopy(t *testing.T) {
 	}
 }
 
-func TestStoredChainStateIsIndependentOfLaterPropagation(t *testing.T) {
+func TestStoredChainIgnoresLaterPropagation(t *testing.T) {
 	installMetadata(t)
 	e := Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, "")
 	e = Bubble(e, 1)
@@ -188,7 +189,7 @@ func mapFuncs(steps []ErrorStep) []string {
 	return out
 }
 
-func TestReplaceAddsTheCaughtCurrentAfterItsHistory(t *testing.T) {
+func TestReplaceAppendsCaughtCurrent(t *testing.T) {
 	installMetadata(t)
 	caught := Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, "")
 	caught = Bubble(caught, 1)
@@ -209,7 +210,7 @@ func TestReplaceAddsTheCaughtCurrentAfterItsHistory(t *testing.T) {
 	}
 }
 
-func TestHistoryAndDescriptorAccessorsReturnIndependentValues(t *testing.T) {
+func TestAccessorsReturnIndependentValues(t *testing.T) {
 	installMetadata(t)
 	e := Bubble(Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, ""), 1)
 	steps := History(e)
@@ -244,7 +245,7 @@ func TestDisplayQualifiesByFormattingModule(t *testing.T) {
 	}
 }
 
-func TestTerminalRenderingListsCurrentLocationAndRetainedSteps(t *testing.T) {
+func TestTerminalRenderingListsLocationSteps(t *testing.T) {
 	installMetadata(t)
 	e := Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, "")
 	e = Bubble(e, 1)
@@ -260,7 +261,7 @@ func TestTerminalRenderingListsCurrentLocationAndRetainedSteps(t *testing.T) {
 	}
 }
 
-func TestTerminalRenderingCanOmitOnlyRetainedSteps(t *testing.T) {
+func TestTerminalRenderingOmitsSteps(t *testing.T) {
 	installMetadata(t)
 	e := Raise(NewError(FirstDeclared, payload{code: 1, note: "n"}), 0, "")
 	e = Bubble(e, 1)
@@ -291,7 +292,7 @@ func TestEnclosingTypeAppearsInLocationText(t *testing.T) {
 	}
 }
 
-func TestRunReportsAReturnedErrorOnceWithStatusOne(t *testing.T) {
+func TestRunReportsReturnedErrorOnce(t *testing.T) {
 	installMetadata(t)
 	out, exits := stubProcess(t)
 	Run("app", func() error {
@@ -307,7 +308,7 @@ func TestRunReportsAReturnedErrorOnceWithStatusOne(t *testing.T) {
 	}
 }
 
-func TestRecoveryRaiseSelectsTheChainByRaisedState(t *testing.T) {
+func TestRecoveryRaiseSelectsChain(t *testing.T) {
 	RegisterErrorTypes([]ErrorTypeMeta{{Name: "Caught!"}, {Name: "Fresh!"}})
 	RegisterLocations([]LocationMeta{{Function: "deep"}, {Function: "arm"}})
 	defer RegisterErrorTypes(nil)
@@ -349,7 +350,7 @@ func TestReportUnrecoveredWritesOneReport(t *testing.T) {
 	}
 }
 
-func TestSnapshotRendersTheRaisingRoutineAndArguments(t *testing.T) {
+func TestSnapshotRendersRoutineAndArgs(t *testing.T) {
 	installMetadata(t)
 	text := Snapshot(4, Argument{Name: "s", Value: "a\n"}, Argument{Name: "n", Value: int64(7)}, Argument{Name: "fn", Value: Opaque("(Int) -> Int")})
 	if want := `Vault.open(s: "a\n", n: 7, fn: <(Int) -> Int>)`; text != want {
@@ -390,7 +391,7 @@ func TestSnapshotRendersTheRaisingRoutineAndArguments(t *testing.T) {
 	}
 }
 
-func TestLocationRevisionRendersAsASuffixAndReadsAsADescriptor(t *testing.T) {
+func TestLocationRevisionRendersAsSuffix(t *testing.T) {
 	installMetadata(t)
 	RegisterLocations([]LocationMeta{{Module: "lib", Function: "deep", Revision: "r7"}})
 	if got := locationText(0); got != "lib::deep @ r7" {
@@ -426,5 +427,18 @@ func TestPropagationThroughManyFramesIsLinear(t *testing.T) {
 	}
 	if got := Cross(e, "app"); len(History(got)) != 0 {
 		t.Errorf("history after leaving lib = %d steps, want none", len(History(got)))
+	}
+}
+
+func TestExecutedRaisesWrappedCatalogError(t *testing.T) {
+	installMetadata(t)
+	wrapped := fmt.Errorf("commit: %w", NewError(FirstDeclared, payload{code: 1, note: "n"}))
+	e, ok := Executed(wrapped, 0, "").(RitchieError)
+	if !ok || !e.raised {
+		t.Fatalf("Executed(%v) = %#v, want the raised catalog error without the wrapper", wrapped, e)
+	}
+	plain := fmt.Errorf("disk full")
+	if got := Executed(plain, 0, ""); got != plain {
+		t.Errorf("Executed(%v) = %v, want the error unchanged", plain, got)
 	}
 }

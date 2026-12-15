@@ -55,7 +55,7 @@ func TestWithOffsetRetainsTheInstant(t *testing.T) {
 	}
 }
 
-func TestOffsetMinutesAdmitsWholeMinutesWithinFourteenHours(t *testing.T) {
+func TestOffsetMinutesWithinFourteenHours(t *testing.T) {
 	tests := []struct {
 		d    string
 		want int64
@@ -130,7 +130,7 @@ func TestOffsetReadsTheRetainedOffset(t *testing.T) {
 	}
 }
 
-func TestUnixDecomposesByFloorAndIgnoresTheOffset(t *testing.T) {
+func TestUnixDecomposesByFloor(t *testing.T) {
 	tests := []struct {
 		dt        string
 		sec, nsec int64
@@ -178,7 +178,7 @@ func TestClockValuesRetainOneOffset(t *testing.T) {
 	}
 }
 
-func TestClockTimeReadsTheBoundClockUnderItsOffset(t *testing.T) {
+func TestClockTimeAppliesOffset(t *testing.T) {
 	installFixed(t, time.Date(2026, 9, 23, 19, 5, 2, 500, time.FixedZone("east", 10*60*60)), 0)
 	for _, tt := range []struct{ offset, want string }{
 		{"0s", "2026-09-23T09:05:02.0000005Z"},
@@ -205,7 +205,7 @@ func TestClockTimeReadsTheBoundClockUnderItsOffset(t *testing.T) {
 	}
 }
 
-func TestClockTimeOutsideTheLocalYearDomainInvalidatesTheRun(t *testing.T) {
+func TestClockTimeOutOfDomainInvalidates(t *testing.T) {
 	for _, tt := range []struct {
 		instant time.Time
 		offset  string

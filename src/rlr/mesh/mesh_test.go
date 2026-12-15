@@ -36,7 +36,7 @@ func inlineRuntime(h Handler, out *bytes.Buffer) (*Runtime, *inlineTarget, Locat
 	return rt, t, l
 }
 
-func TestDispatchMintsIdentitiesAndRecordsTheRelation(t *testing.T) {
+func TestDispatchMintsIdentities(t *testing.T) {
 	var seen []Envelope
 	rt, target, l := inlineRuntime(func(inv *Invocation, req Request) AppResponse {
 		seen = append(seen, req.Envelope)
@@ -126,7 +126,7 @@ func TestContainmentRejectsAFaultOnce(t *testing.T) {
 	}
 }
 
-func TestCleanNeedsCleanResponsesFromDirectCalls(t *testing.T) {
+func TestCleanNeedsCleanDirectCalls(t *testing.T) {
 	for _, faults := range []bool{false, true} {
 		rt, _, l := inlineRuntime(func(inv *Invocation, req Request) AppResponse {
 			inv.Obtain(Settled(Response{Done: true}))
@@ -142,7 +142,7 @@ func TestCleanNeedsCleanResponsesFromDirectCalls(t *testing.T) {
 	}
 }
 
-func TestAStartAfterTheCallerDeadlineSettlesOnceAndWithoutAWait(t *testing.T) {
+func TestLateStartSettlesOnce(t *testing.T) {
 	rt, _, l := inlineRuntime(func(*Invocation, Request) AppResponse { return AppResponse{} }, nil)
 	done := make(chan struct{})
 	go func() {
@@ -162,7 +162,7 @@ func TestAStartAfterTheCallerDeadlineSettlesOnceAndWithoutAWait(t *testing.T) {
 	}
 }
 
-func TestHostFaultsAreContainedUnlessThePanicVariableIsOne(t *testing.T) {
+func TestHostFaultsContainedUnlessPanic(t *testing.T) {
 	for value, want := range map[string]bool{"": true, "0": true, "true": true, "11": true, "1": false} {
 		t.Setenv(PanicEnv, value)
 		if got := Contains(); got != want {
@@ -171,7 +171,7 @@ func TestHostFaultsAreContainedUnlessThePanicVariableIsOne(t *testing.T) {
 	}
 }
 
-func TestAnInvocationHoldsItsReadsBeyondTheWindowSoThatAReadOfAnotherInvocationWaitsBehindAtMostTheWindow(t *testing.T) {
+func TestReadsBeyondWindowAreHeld(t *testing.T) {
 	started := make(chan string, 8)
 	release := make(chan struct{})
 	rt, _, l := inlineRuntime(func(_ *Invocation, req Request) AppResponse {
@@ -215,5 +215,112 @@ func TestAnInvocationHoldsItsReadsBeyondTheWindowSoThatAReadOfAnotherInvocationW
 		if r, settled := c.Settle(); !settled || !r.Done {
 			t.Errorf("response = %+v, settled %t, want a completed response", r, settled)
 		}
+	}
+}
+
+// decliningTarget represents a target of one unit that declines the first requests it receives and serves the later ones.
+type decliningTarget struct {
+	inlineTarget
+	declines int
+	received []Envelope
+}
+
+func (t *decliningTarget) Locate(l Locator) (Unit, bool) { return t, l == t.unit.Locator }
+
+func (t *decliningTarget) Invoke(req Request) Response {
+	t.mu.Lock()
+	t.received = append(t.received, req.Envelope)
+	decline := len(t.received) <= t.declines
+	t.mu.Unlock()
+	if decline {
+		return Declined()
+	}
+	return t.unit.Serve(req)
+}
+
+func TestNonMutatingInvocationResent(t *testing.T) {
+	l := Locator{Publication: "p", Module: "m", Unit: "@Unit"}
+	target := &decliningTarget{declines: 2}
+	rt := New([]UnitSpec{{Locator: l, Handler: func(*Invocation, Request) AppResponse { return AppResponse{} }}}, func(units []Hosted) Realization {
+		target.unit = units[0]
+		return target
+	}, nil)
+	client := rt.Client(time.Second)
+	if r, settled := client.Start(l, "read", false, nil).Settle(); !settled || !r.Done {
+		t.Fatalf("the read ended with %+v, want a completed response on the third attempt", r)
+	}
+	if len(target.received) != 3 || target.received[0].RID != target.received[2].RID || target.received[0].Attempt == target.received[2].Attempt {
+		t.Errorf("the target received %+v, want three attempts of one invocation", target.received)
+	}
+	target.declines, target.received = 1, nil
+	if r, _ := client.Start(l, "write", true, nil).Settle(); r.Done || len(target.received) != 1 {
+		t.Errorf("the mutation ended with %+v after %d attempts, want one declined attempt", r, len(target.received))
+	}
+	target.declines, target.received = ReadAttempts, nil
+	if r, _ := client.Start(l, "read", false, nil).Settle(); r.Done || len(target.received) != ReadAttempts {
+		t.Errorf("the read ended with %+v after %d attempts, want a decline after %d", r, len(target.received), ReadAttempts)
+	}
+}
+
+func TestRerunIssuesSameIdentities(t *testing.T) {
+	var mu sync.Mutex
+	var seen []Request
+	rt, _, l := inlineRuntime(func(inv *Invocation, req Request) AppResponse {
+		mu.Lock()
+		seen = append(seen, req)
+		mu.Unlock()
+		return AppResponse{}
+	}, nil)
+	execute := func(identity string) []string {
+		mu.Lock()
+		seen = nil
+		mu.Unlock()
+		client := rt.Client(time.Second)
+		client.Identity = identity
+		client.Start(l, "first", true, nil).Settle()
+		client.Start(l, "look", false, nil).Settle()
+		client.Start(l, "second", true, nil).Settle()
+		var ids []string
+		for _, req := range seen {
+			if req.Cause != identity {
+				t.Errorf("the request %s has the cause %q, want %q", req.Method, req.Cause, identity)
+			}
+			ids = append(ids, req.Identity)
+		}
+		return ids
+	}
+	a, b, c := execute("cause"), execute("cause"), execute("other")
+	if len(a) != 3 || a[0] == "" || a[1] != "" || a[2] == "" || a[0] == a[2] {
+		t.Fatalf("the identities are %q, want two distinct identities for the mutations and none for the read", a)
+	}
+	if a[0] != b[0] || a[2] != b[2] || a[0] == c[0] {
+		t.Errorf("the identities are %q, then %q, and %q for another cause, want the first two equal and the third different", a, b, c)
+	}
+}
+
+func TestOutlivedEntryGetsWholeAllowance(t *testing.T) {
+	var seen []time.Duration
+	rt, _, l := inlineRuntime(func(inv *Invocation, req Request) AppResponse {
+		seen = append(seen, req.Envelope.Budget)
+		return AppResponse{}
+	}, nil)
+	const budget = 100 * time.Millisecond
+	entry := rt.Entry(budget)
+	time.Sleep(2 * budget)
+	for range 2 {
+		if r, _ := entry.Start(l, "run", false, nil).Settle(); !r.Done {
+			t.Fatalf("response %+v of a call that an entry issued after its budget had passed, want a completed call", r)
+		}
+	}
+	allowance := budget * allowanceShare / 100
+	for _, got := range seen {
+		if got <= allowance/2 || got > allowance {
+			t.Errorf("allowance %v of a call of the entry, want more than %v and at most %v", got, allowance/2, allowance)
+		}
+	}
+	bounded := rt.Trigger(budget)
+	time.Sleep(2 * budget)
+	if r, _ := bounded.Start(l, "run", false, nil).Settle(); r.Done {
+		t.Errorf("response %+v of a call that a trigger issued after its budget had passed, want an expired call", r)
 	}
 }

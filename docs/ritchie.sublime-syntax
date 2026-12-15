@@ -3,7 +3,7 @@
 # Ritchie syntax highlighting. Tracks docs/spec/grammar.ebnf and docs/spec/lexical.md.
 #
 # Token classes: the eight archetypes -- VARIABLE, TYPE, TYPE_PARAM, CONSTANT,
-# $entity, @service, %projection / %query, and the error! suffix -- plus the
+# $entity, @service, %view / %query, and the error! suffix -- plus the
 # reserved keywords and the full literal set (integer in four radixes, float,
 # duration, date, time, datetime, string, backtick string, f-string).
 name: Ritchie
@@ -63,9 +63,9 @@ contexts:
     # Service type: @PaymentGateway
     - match: '@[A-Z][a-zA-Z0-9]*'
       scope: support.class.ri
-    # Projection type: %Order (% before a TYPE -- not the modulo operator)
+    # View type: %Order (% before a TYPE -- not the modulo operator)
     - match: '(?<![\w)\]])%[A-Z][a-zA-Z0-9]*'
-      scope: entity.name.type.projection.ri
+      scope: entity.name.type.view.ri
     # Query: %byDay (% before a VARIABLE), invoked like a function
     - match: '(?<![\w)\]])%[a-z][a-zA-Z0-9_]*'
       scope: entity.name.function.query.ri

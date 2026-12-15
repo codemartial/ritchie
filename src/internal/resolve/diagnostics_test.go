@@ -7,7 +7,7 @@ import (
 	"ritchie.dev/internal/testsrc"
 )
 
-func TestEachDeclarationFaultIsRejectedWithItsStatedCodes(t *testing.T) {
+func TestDeclarationFaultsHaveCodes(t *testing.T) {
 	tests := []struct {
 		fact  string
 		files []testsrc.File

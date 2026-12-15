@@ -42,6 +42,34 @@ const ServeOption = "--serve"
 
 const DefaultServePort = 7824
 
+const DataOption = "--data"
+
+const ListenOption = "--listen"
+
+// ListenAddress returns the address that the last listen option among args gives, and whether one gives any, where the option gives a host and a port on which the exposure listens in place of a port of the loopback interface, and asks to serve.
+func ListenAddress(args []string) (address string, given bool) {
+	for _, a := range args {
+		if text, found := strings.CutPrefix(a, ListenOption+"="); found {
+			address, given = text, true
+		}
+	}
+	return address, given
+}
+
+// DataPath returns the path of the database file of a program: the path that the last data option among the arguments of the process gives, or the file of the program's name with the suffix .db in the working directory, where an empty path, which a data option without a path and a program without a name give, selects a database in memory.
+func DataPath(program string) string {
+	path := ""
+	if program != "" && program != "-" {
+		path = program + ".db"
+	}
+	for _, a := range os.Args[1:] {
+		if p, ok := strings.CutPrefix(a, DataOption+"="); ok {
+			path = p
+		}
+	}
+	return path
+}
+
 // ServeAddress is the loopback address of the local exposure on port.
 func ServeAddress(port int) string { return "127.0.0.1:" + strconv.Itoa(port) }
 
@@ -93,6 +121,11 @@ func listenFailure(port int, err error) string {
 func Start(app Application) {
 	prepare()
 	port, serve, invalid := ServePort(os.Args[1:])
+	address, listen := ListenAddress(os.Args[1:])
+	serve = serve || listen
+	if !listen {
+		address = ServeAddress(cmp.Or(port, DefaultServePort))
+	}
 	Exit(guarded(mesh.Contains(), func() int {
 		if invalid != nil {
 			io.WriteString(Diag, "ritchie runtime: "+invalid.Error()+"\n")
@@ -106,10 +139,31 @@ func Start(app Application) {
 		if !ok {
 			return 2
 		}
+		messages := bindMessages(&app, limits.capacity, limits.workers)
 		rt := newRuntime(app, host)
 		rt.Limit = limits.limit
+		activate := func(dst Locator, method string, mutates bool, args []any, budget time.Duration, identity string) (string, Category) {
+			scope := &Scope{inv: rt.Trigger(budget)}
+			if identity != "" {
+				scope.inv.Identity = identity
+			}
+			_, err := scope.Call(dst, method, mutates, args)
+			name := outcomeName(err)
+			if name == Rejected.Name() && !Broken(err) {
+				return name, RequestFailure
+			}
+			return name, CategoryOf(name)
+		}
+		messages.start(activate)
+		if app.Started != nil {
+			app.Started(activate)
+		}
 		if serve {
-			if err := expose(rt, app, limits.budget, cmp.Or(port, DefaultServePort)); err != nil {
+			if err := expose(rt, app, limits.budget, address); err != nil {
+				if listen {
+					io.WriteString(Diag, "ritchie runtime: cannot serve on "+address+": "+err.Error()+"\n")
+					return 2
+				}
 				io.WriteString(Diag, "ritchie runtime: "+listenFailure(port, err)+"\n")
 				return 2
 			}
@@ -118,6 +172,10 @@ func Start(app Application) {
 			client := &Scope{inv: rt.Entry(limits.budget)}
 			status := enter(app.Module, func() error { return app.Main(client) })
 			if !serve {
+				messages.quiesce(app.Settle)
+				if app.Close != nil {
+					app.Close()
+				}
 				return status
 			}
 		}
@@ -139,10 +197,21 @@ func configured() (settings, bool) {
 	return s, true
 }
 
-// prepare installs the system clock and entropy sources when none are installed, before any program code runs.
+const ClockEnv = "RITCHIE_CLOCK"
+
+// prepare installs the system clock and entropy sources when none are installed, before any program code runs, where the environment variable RITCHIE_CLOCK substitutes a clock that reads the given instant at this point and advances from it.
 func prepare() {
 	if now == nil {
 		now = time.Now
+		if text := os.Getenv(ClockEnv); text != "" {
+			start, err := time.Parse(time.RFC3339Nano, text)
+			if err != nil {
+				os.Stderr.WriteString("ritchie runtime: " + ClockEnv + " is not an instant in the RFC 3339 form, and the system clock is used\n")
+			} else {
+				began := time.Now()
+				now = func() time.Time { return start.Add(time.Since(began)) }
+			}
+		}
 	}
 	if entropy == nil {
 		entropy = rand.Uint64

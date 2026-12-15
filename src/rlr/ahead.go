@@ -70,7 +70,7 @@ type iteration[E, K any] struct {
 	lead Lead
 }
 
-// Ahead returns the iterations of a loop whose reads run ahead: it walks the source once, at most the window of the invocation ahead of the body and only while a place under the window is free, calls lead for each element that the walk reaches, which computes what the reads of the iteration need and sends them, and yields each element with what lead kept for it, in the order of the source, where the reads of an iteration that its body did not reach are cancelled when the body ends, and those of the iterations that the body does not run when the loop ends.
+// Ahead returns the iterations of a loop whose reads run ahead, for which it walks the source once, at most the window of the invocation ahead of the body and only while a place under the window is free, calls lead for each element that the walk reaches, which computes what the reads of the iteration need and sends them, and yields each element with what lead kept for it, in the order of the source, where the reads of an iteration that its body did not reach are cancelled when the body ends, and those of the iterations that the body does not run when the loop ends.
 func Ahead[E, K any](g *Group, src iter.Seq[E], lead func(E, *Lead) K) iter.Seq2[E, K] {
 	return func(yield func(E, K) bool) {
 		var queue []iteration[E, K]

@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestDictionaryLookupsDistinguishAbsenceFromStoredAbsence(t *testing.T) {
+func TestDictLookupSeparatesAbsence(t *testing.T) {
 	m := map[string]int64{"a": 1}
 	if !Has(m, "a") || Has(m, "b") || DictLength(m) != 1 || DictLength(map[string]int64{}) != 0 {
 		t.Error("Has or DictLength misreport the entries")
@@ -39,7 +39,7 @@ func TestDictionaryLookupsDistinguishAbsenceFromStoredAbsence(t *testing.T) {
 	}
 }
 
-func TestDictionaryEnumerationsAreIndependentAndAligned(t *testing.T) {
+func TestDictEnumerationsIndependent(t *testing.T) {
 	m := map[string][]int64{"a": {1}, "b": {2}, "c": {3}}
 	keys := Keys(m)
 	values := Values(m, Clone[int64])
@@ -68,7 +68,7 @@ func TestDictionaryEnumerationsAreIndependentAndAligned(t *testing.T) {
 	}
 }
 
-func TestRemoveAndCloneLeaveTheInputIndependent(t *testing.T) {
+func TestRemoveCloneKeepInputIndependent(t *testing.T) {
 	m := map[string][]int64{"a": {1}, "b": {2}}
 	less := Remove(m, "a", Clone[int64])
 	if len(less) != 1 || len(m) != 2 || less["b"][0] != 2 {
@@ -138,7 +138,7 @@ func TestDictionaryDisplayEmbedsKeysAndValues(t *testing.T) {
 	}
 }
 
-func TestDictionaryFaultsNameTheirCatalogErrors(t *testing.T) {
+func TestDictFaultsUseCatalogErrors(t *testing.T) {
 	if MissingKey.Name() != "MissingKey!" || LengthMismatch.Name() != "LengthMismatch!" {
 		t.Errorf("faults name %q and %q", MissingKey.Name(), LengthMismatch.Name())
 	}
@@ -147,7 +147,7 @@ func TestDictionaryFaultsNameTheirCatalogErrors(t *testing.T) {
 	}
 }
 
-func TestUnzipAndEntriesPairEachKeyWithItsOwnValue(t *testing.T) {
+func TestUnzipEntriesPairKeysValues(t *testing.T) {
 	m := map[int64]string{}
 	for i := range int64(64) {
 		m[(i*37)%64] = string(rune('a' + i%26))

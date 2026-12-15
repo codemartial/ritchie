@@ -50,7 +50,7 @@ func probe(t *testing.T, program string, providers []byte) (string, int) {
 	return stdout.String() + stderr.String(), status
 }
 
-func TestTheProductionProvidersReadTheHostClockAndEntropy(t *testing.T) {
+func TestProductionProvidersReadHost(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs generated programs")
 	}
@@ -65,7 +65,7 @@ func TestTheProductionProvidersReadTheHostClockAndEntropy(t *testing.T) {
 	}
 }
 
-func TestDeterministicProvidersGiveTheConfiguredInstantAndSeedOnEveryRun(t *testing.T) {
+func TestDeterministicProvidersAreFixed(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs generated programs")
 	}
@@ -94,7 +94,7 @@ func TestDeterministicProvidersGiveTheConfiguredInstantAndSeedOnEveryRun(t *test
 	}
 }
 
-func TestAProviderChangeChangesTheBuiltExecutable(t *testing.T) {
+func TestProviderChangeChangesExecutable(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds generated programs")
 	}
@@ -123,5 +123,31 @@ func TestAProviderChangeChangesTheBuiltExecutable(t *testing.T) {
 	}
 	if bytes.Equal(first, other) {
 		t.Errorf("different seeds built the same executable")
+	}
+}
+
+func TestBuiltProgramResolvesStoreNoProxy(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs generated programs")
+	}
+	composition := []byte(`package rlr
+
+import (
+	"os"
+
+	"ritchie.dev/rlr/store"
+)
+
+func init() {
+	s, err := store.Open("", []string{"probe"})
+	if err != nil {
+		os.Stderr.WriteString(err.Error() + "\n")
+		os.Exit(3)
+	}
+	s.Close()
+}
+`)
+	if out, status := probe(t, sumProbe, composition); status != 0 || out != "2\n" {
+		t.Fatalf("status %d, output %q", status, out)
 	}
 }

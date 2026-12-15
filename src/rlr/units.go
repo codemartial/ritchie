@@ -21,18 +21,29 @@ const (
 	PanicEnv         = mesh.PanicEnv
 )
 
-const defaultEntryBudget = 2 * time.Second
+const defaultBudget = 2 * time.Second
 
-// settings are the operational limits and the reporting level that the application reads once at startup.
+// settings are the operational limits and the reporting level that the application reads once at startup, where budget bounds each call that main issues and each request of the exposure whose registration gives no budget, and main itself has no budget.
 type settings struct {
-	budget time.Duration
-	limit  int
-	level  int
+	budget   time.Duration
+	limit    int
+	level    int
+	capacity int
+	workers  int
 }
 
-// readSettings reads the two operational limits and the reporting level from the environment, where an unset variable gives its default and the error states the variable whose value is invalid.
+// readSettings reads the operational limits and the reporting level from the environment, where an unset variable gives its default and the error states the variable whose value is invalid.
 func readSettings() (settings, error) {
-	s := settings{budget: defaultEntryBudget, limit: mesh.DefaultLimit, level: terminalLevel}
+	s := settings{budget: defaultBudget, limit: mesh.DefaultLimit, level: terminalLevel, capacity: defaultMessageCapacity, workers: defaultMessageWorkers}
+	for name, target := range map[string]*int{MessageCapacityEnv: &s.capacity, MessageWorkersEnv: &s.workers} {
+		if text, set := os.LookupEnv(name); set {
+			n, err := strconv.Atoi(text)
+			if err != nil || n <= 0 {
+				return s, errors.New(name + " is not a positive integer")
+			}
+			*target = n
+		}
+	}
 	if text, set := os.LookupEnv(EntryBudgetEnv); set {
 		ms, err := strconv.ParseInt(text, 10, 64)
 		if err != nil || ms <= 0 || ms > math.MaxInt64/int64(time.Millisecond) {
@@ -57,10 +68,11 @@ func readSettings() (settings, error) {
 	return s, nil
 }
 
-// Method is one service method as the generated program publishes it, where Results reads the results from their JSON form and is nil for a method without results.
+// Method is one service method as the generated program publishes it, where Results reads the results from their JSON form and is nil for a method without results, and Private marks a reactor, which only the runtime invokes and the exposure does not serve.
 type Method struct {
 	Name    string
 	Mutates bool
+	Private bool
 	Invoke  func(inv Invocation, args []any) ([]any, error)
 	Decode  Decoder[[]any]
 	Encode  func(results []any) []any
@@ -77,13 +89,21 @@ type UnitSpec struct {
 	Calls   []Locator
 }
 
-// Application is a compiled program with resident units.
+// Application is a compiled program with resident units, where Gated reports that the program registers a method with the Gateway as an external route, so that the exposure serves the registered methods only, Replies, when set, keeps the replies of the requests with an idempotency key beyond the process, Started, when set, receives the function that activates a method after the units are constructed and before the entry runs, Settle, when set, returns after the work that the program started outside its entry has ended, which a program that does not serve waits for before it exits, and Close, when set, closes the database of the program, which a program that does not serve calls after that work has ended.
 type Application struct {
-	Module string
-	Main   func(inv Invocation) error
-	Stack  string
-	Units  []UnitSpec
+	Module  string
+	Main    func(inv Invocation) error
+	Stack   string
+	Gated   bool
+	Replies mesh.Replies
+	Units   []UnitSpec
+	Started func(Activate)
+	Settle  func()
+	Close   func()
 }
+
+// Activate invokes a method of a unit as an external trigger under a budget and with the identity of the trigger, which a repeated activation of one cause gives again and which is fresh when empty, and returns the name of the error of the outcome, which is empty for a completed invocation, with the category of that outcome.
+type Activate func(dst Locator, method string, mutates bool, args []any, budget time.Duration, identity string) (failure string, category Category)
 
 func newRuntime(app Application, host func([]mesh.Hosted) mesh.Realization) *mesh.Runtime {
 	specs := make([]mesh.UnitSpec, len(app.Units))
@@ -163,6 +183,18 @@ func Arrive(err error, module string, loc LocationID, raiser string) RitchieErro
 	return Cross(e, module)
 }
 
+// Executed is the error of an execution of an entity method as the unit of the entity returns it: an error that the body raised as it is, an error of the load or of the commit of the execution raised at the method at loc, and an error that holds no catalog error unchanged, where a catalog error that another error wraps is returned without the wrapper.
+func Executed(err error, loc LocationID, raiser string) error {
+	e, ok := errors.AsType[RitchieError](err)
+	switch {
+	case !ok:
+		return err
+	case e.raised:
+		return e
+	}
+	return Raise(e, loc, raiser)
+}
+
 // Leave is the error of a service call as it leaves the calling routine at loc where a system error that Arrive raised adds no step and a transported error records its propagation.
 func Leave(e RitchieError, loc LocationID) RitchieError {
 	if e.arrived {
@@ -181,7 +213,7 @@ const (
 	ResponseFailure
 )
 
-// CategoryOf is the outcome category of a call with a response whose error has the catalog or declared name, where the empty name is a value: a request failure did not take effect, a response failure may have, and every other outcome is a verdict.
+// CategoryOf is the outcome category of a call with a response whose error has the catalog or declared name, where the empty name is a value, a request failure did not take effect, a response failure may have, and every other outcome is a verdict.
 func CategoryOf(name string) Category {
 	switch name {
 	case Unavailable.Name(), Conflict.Name(), Unmodified.Name(), Cancelled.Name():

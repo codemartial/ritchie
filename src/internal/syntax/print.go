@@ -259,7 +259,23 @@ func (n *Func) print(p *printer) {
 		p.w(".")
 	}
 	p.w(n.Name)
-	p.params(n.Params)
+	if n.Consumes != nil && len(n.Params) == 1 {
+		p.w("(")
+		if event := n.Event(); event != "" {
+			p.w(event + " ")
+		}
+		p.w(n.Params[0].Name + ") <~ ")
+		if n.Consumes.Module != "" {
+			p.w(n.Consumes.Module + "::")
+		}
+		if strings.HasPrefix(n.Consumes.Name, "$") {
+			p.w(n.Consumes.Name)
+		} else {
+			p.w(strings.TrimSuffix(n.Consumes.Name, Emits.String()))
+		}
+	} else {
+		p.params(n.Params)
+	}
 	switch {
 	case n.ResultNone, len(n.Results) == 0 && len(n.Raises) > 0:
 		p.w(" -> none")
@@ -319,7 +335,11 @@ func (n *Field) print(p *printer) {
 		p.w("unique ")
 	}
 	n.Type.print(p)
-	p.w(" " + n.Name)
+	p.w(" ")
+	if n.Key {
+		p.w("#")
+	}
+	p.w(n.Name)
 	if n.Default != nil {
 		p.w(" = ")
 		p.expr(n.Default)
@@ -361,7 +381,24 @@ func (n *Entity) print(p *printer) {
 
 func (n *Service) print(p *printer) { p.w(n.Name + " {}") }
 
-func (n *Projection) print(p *printer) {
+func (n *Stream) print(p *printer) {
+	p.w(n.Name + " {")
+	p.indent++
+	for _, e := range n.Events {
+		p.nl()
+		e.print(p)
+	}
+	p.indent--
+	p.nl()
+	p.w("}")
+}
+
+func (n *Event) print(p *printer) {
+	p.w(n.Name + " ")
+	p.fields(n.Fields)
+}
+
+func (n *View) print(p *printer) {
 	p.w(n.Name + " ")
 	if n.Select == nil {
 		p.fields(n.Columns)
@@ -443,11 +480,18 @@ func (n *QueryBlock) print(p *printer) {
 
 func (n *Source) print(p *printer) {
 	n.Type.print(p)
+	if n.Optional {
+		p.w("?")
+	}
 	p.w(" " + n.Name)
 }
 
 func (n *Select) print(p *printer) {
-	p.w("select {")
+	p.w("select ")
+	if n.Distinct {
+		p.w("distinct ")
+	}
+	p.w("{")
 	p.indent++
 	for _, e := range n.Entries {
 		p.nl()
@@ -788,8 +832,16 @@ func (n *Call) print(p *printer) {
 
 func (n *MethodCall) print(p *printer) {
 	p.operand(n.Receiver, 1, false)
-	p.w("." + n.Name)
+	p.w(access(n.Message) + n.Name)
 	p.args(n.Args)
+}
+
+// access returns the token between the destination of a call and the name of its method: the message arrow for a message and a dot for a call.
+func access(message bool) string {
+	if message {
+		return Arrow.String()
+	}
+	return "."
 }
 
 func (n *Closure) print(p *printer) {
@@ -883,27 +935,55 @@ func (n *Create) print(p *printer) {
 }
 
 func (n *Lookup) print(p *printer) {
+	opening, closing := "[", "]"
+	switch n.Form {
+	case Getting:
+		opening, closing = "."+LookupMethod+"(", ")"
+	case Testing:
+		p.w(LookupFunction + "(")
+		opening, closing = ", ", ")"
+	}
 	n.Type.print(p)
-	p.w("[")
+	p.w(opening)
 	if n.Key != "" {
 		p.w(n.Key + ": ")
 	}
 	p.expr(n.Value)
-	p.w("]")
+	p.w(closing)
 }
 
 func (n *ServiceCall) print(p *printer) {
 	n.Service.print(p)
-	p.w("." + n.Name)
+	p.w(access(n.Message) + n.Name)
 	p.args(n.Args)
 }
 
+func (n *Publish) print(p *printer) {
+	if c, ok := n.Value.(*Construct); !ok || !EventType(c.Type) {
+		n.Stream.print(p)
+		p.w(" ")
+	}
+	p.expr(n.Value)
+	if n.Delay != nil {
+		p.w(" " + n.Later() + " ")
+		p.expr(n.Delay)
+	}
+}
+
+func (n *Endpoint) print(p *printer) {
+	n.Service.print(p)
+	p.w("." + n.Name)
+}
+
 func (n *QueryCall) print(p *printer) {
-	if n.Projection != nil {
-		n.Projection.print(p)
+	if n.View != nil {
+		n.View.print(p)
 		p.w(".")
 	}
 	p.w(n.Name)
+	if n.Step != "" {
+		p.w("." + n.Step)
+	}
 	p.args(n.Args)
 }
 
@@ -1075,7 +1155,9 @@ func (*IndexRead) level() int   { return 0 }
 func (*Slice) level() int       { return 0 }
 func (*Create) level() int      { return 0 }
 func (*Lookup) level() int      { return 0 }
+func (*Endpoint) level() int    { return 0 }
 func (*ServiceCall) level() int { return 0 }
+func (*Publish) level() int     { return 0 }
 func (*QueryCall) level() int   { return 0 }
 func (*Ternary) level() int     { return ternaryLevel }
 func (*Coalesce) level() int    { return 5 }

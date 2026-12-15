@@ -105,5 +105,8 @@
 // RLRSources is an [embed.FS] containing the Ritchie language runtime
 // and the monolith target packages. The bundle lets consumers
 // materialize the runtime beside generated Go without locating
-// separate runtime files on the host.
+// separate runtime files on the host. ModuleFile and ModuleSums are the
+// go.mod and go.sum that the generated tree carries. A program that uses the
+// store compiles the SQLite packages from the module cache of the host, which
+// must hold the locked versions because the build does not contact a proxy.
 package ritchie

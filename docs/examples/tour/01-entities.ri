@@ -1,0 +1,34 @@
+// Each entity method call is one transaction.
+$Item {
+    unique String sku
+    Int stock
+}
+
+// Every commit leaves stock at 0 or above.
+$Item.__invariants() -> Bool {
+    return self.stock >= 0
+}
+
+$Item.take(Int n) {
+    self.stock -= n
+}
+
+$Item.stock() -> Int {
+    return self.stock
+}
+
+main() {
+    $Item pen = ($Item[sku: "pen"]
+        else create $Item { stock: 10 } then {
+            print("created pen")
+        })
+    pen.take(3)
+    pen.take(50) handle {
+        Rejected! => print("take 50 rejected")
+    }
+    $Item# id = pen.id
+    print($Item[id].stock())
+    print($Item[sku: "ink"].stock()) handle {
+        NotFound! => print("no ink")
+    }
+}

@@ -1,0 +1,26 @@
+Short! { balance: 30.00, amount: 45.00 }
+ada: balance 75.00, fees owed 0.00 after 3 periods
+  opened
+  +100.00 leaves 100.00
+  -30.00 leaves 70.00
+  +10.00 leaves 80.00
+  -5.00 leaves 75.00
+  note: bob paid you 10.00
+  committed versions: 8
+bob: balance 20.00, fees owed 4.50 after 3 periods
+  opened
+  +30.00 leaves 30.00
+  -10.00 leaves 20.00
+  note: ada paid you 30.00
+  committed versions: 6
+cy: balance 5.00, fees owed 4.50 after 3 periods
+  opened
+  +5.00 leaves 5.00
+  note: ada paid you 5.00
+  committed versions: 5
+ada paid 35.00
+bob paid 10.00
+cy paid nothing
+ada received a payment
+bob received a payment
+cy received a payment

@@ -1,0 +1,82 @@
+Inventory~> {
+    Reserved {
+        Int order
+        String customer
+        Decimal total
+    }
+    OutOfStock { Int order }
+}
+
+$Stock { unique String item, Int quantity }
+
+// The event commits with the change of quantity.
+$Stock.reserve(orders::Orders~>Placed e) {
+    if self.quantity < e.quantity {
+        Inventory~>OutOfStock { order: e.order }
+        return
+    }
+    self.quantity -= e.quantity
+    Inventory~>Reserved {
+        order: e.order,
+        customer: e.customer,
+        total: e.total
+    }
+}
+
+$Stock.restock(Int quantity) {
+    self.quantity += quantity
+}
+
+$Stock.quantity() -> Int {
+    return self.quantity
+}
+
+$Reservation {
+    unique Int order
+    String item
+    Int quantity
+}
+
+$Reservation.item() -> String {
+    return self.item
+}
+
+$Reservation.quantity() -> Int {
+    return self.quantity
+}
+
+@Inventory {}
+
+// The first call for an item sets its quantity.
+@Inventory.stock(String item, Int quantity) {
+    $Stock[item: item] else create $Stock {
+        quantity: quantity
+    }
+}
+
+@Inventory.reserve(Placed e) <~ orders::Orders {
+    $Stock s = $Stock[item: e.item] handle {
+        NotFound! => {
+            Inventory~>OutOfStock {
+                order: e.order
+            }
+            return
+        }
+    }
+    // The reservation precedes Reserved.
+    create $Reservation {
+        order: e.order,
+        item: e.item,
+        quantity: e.quantity
+    }
+    s.reserve(e)
+}
+
+@Inventory.release(Int order) {
+    $Reservation r = $Reservation[order: order]
+    $Stock[item: r.item()].restock(r.quantity())
+}
+
+@Inventory.available(String item) -> Int {
+    return $Stock[item: item].quantity()
+}

@@ -1,0 +1,10 @@
+Shipping~> {
+    Shipped { Int order }
+}
+
+@Shipping {}
+
+// A publication repeated by replay adds no event.
+@Shipping.ship(Paid e) <~ billing::Billing {
+    Shipping~>Shipped { order: e.order }
+}

@@ -72,10 +72,10 @@ func (l *lowerer) uses(x syntax.Expr, roots map[root]bool) bool {
 	return found
 }
 
-// isRead reports whether a lowered expression reads a value without an operation: a literal, a name, self, or a field of one of them.
+// isRead reports whether a lowered expression reads a value without an operation, which is a literal, a name, self, or a field of one of them.
 func isRead(x syntax.Expr) bool {
 	switch x := x.(type) {
-	case *syntax.Lit, *syntax.Name, *syntax.Self:
+	case *syntax.Lit, *syntax.Name, *syntax.Self, *syntax.Endpoint:
 		return true
 	case *syntax.FieldRead:
 		return isRead(x.X)

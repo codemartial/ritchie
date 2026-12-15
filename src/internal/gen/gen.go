@@ -16,7 +16,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// emitter holds the state of one generation: the program, the table of operand modes, which is nil when the options ask for every copy, the declarations written so far, and the registered error types and locations.
+// emitter holds the state of one generation, which includes the declarations written so far and the registered error types and locations, where the table of operand modes is nil when the options ask for every copy.
 type emitter struct {
 	p      *check.Program
 	t      *resolve.Table
@@ -29,9 +29,11 @@ type emitter struct {
 	opts   Options
 	modes  *check.Modes
 
-	decoding map[*resolve.Entry]bool
-	served   bool
-	fault    error
+	decoding   map[*resolve.Entry]bool
+	messages   map[*syntax.Func]bool
+	invariants map[*resolve.Entry]*syntax.Func
+	served     bool
+	fault      error
 }
 
 // Program returns the Go source of a checked kernel program built under the options, or the internal error of a defect, which includes a form that the backend does not map, because the limits pass rejects such a program before lowering.
@@ -60,6 +62,13 @@ func (e *emitter) program() ([]byte, error) {
 	}
 	var out strings.Builder
 	out.WriteString("package main\n\nimport \"ritchie.dev/rlr\"\n\n")
+	if e.persistent() {
+		out.WriteString("import (\n\"os\"\n\n\"ritchie.dev/rlr/entity\"\n\"ritchie.dev/rlr/store\"\n\"ritchie.dev/rlr/stream\"\n")
+		if len(e.queries()) > 0 {
+			out.WriteString("\"ritchie.dev/rlr/view\"\n")
+		}
+		out.WriteString(")\n\n")
+	}
 	if inv := e.inventory(); len(inv.Units) > 0 {
 		e.served = true
 		e.application(&out, inv)
@@ -127,11 +136,21 @@ func (e *emitter) declaration(d syntax.Decl) {
 		}
 	case *syntax.Enum:
 		e.enum(e.t.Of(d), d)
-	case *syntax.Service:
+	case *syntax.Service, *syntax.Distinct:
 	case *syntax.Const:
 		e.constant(d)
-	case *syntax.Entity, *syntax.Projection, *syntax.Query:
-		e.unsupported(d)
+	case *syntax.Entity:
+		e.entity(e.t.Of(d))
+		if en := e.t.Of(d); en != nil {
+			e.rows(e.t.Lookup(en.Module, resolve.ViewName(en)))
+			e.changeStream(en)
+		}
+	case *syntax.Stream:
+		e.stream(e.t.Of(d))
+	case *syntax.View:
+		e.rows(e.t.Of(d))
+	case *syntax.Query:
+		e.query(d)
 	default:
 		panic(fmt.Sprintf("gen: unexpected declaration %T", d))
 	}

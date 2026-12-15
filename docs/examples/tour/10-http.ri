@@ -1,0 +1,39 @@
+// Registered service methods are HTTP routes.
+Short! { Int balance }
+
+$Account { unique String owner, Int balance = 0 }
+
+$Account.deposit(Int amount) -> Int {
+    self.balance += amount
+    return self.balance
+}
+
+$Account.withdraw(Int amount) -> Int | Short! {
+    if amount > self.balance {
+        return Short! { balance: self.balance }
+    }
+    self.balance -= amount
+    return self.balance
+}
+
+@Bank {}
+
+@Bank.deposit(String owner, Int amount) -> Int {
+    $Account a = ($Account[owner: owner]
+        else create $Account {})
+    return a.deposit(amount)
+}
+
+@Bank.withdraw(
+    String owner, Int amount
+) -> Int | Short! {
+    return $Account[owner: owner].withdraw(amount)
+}
+
+// A registration takes effect when it runs.
+main() {
+    r::@Gateway.external(
+        method: @Bank.deposit, budget: 1500ms)
+    r::@Gateway.external(method: @Bank.withdraw)
+    print("routes registered")
+}

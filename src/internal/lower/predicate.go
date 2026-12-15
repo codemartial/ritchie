@@ -124,7 +124,7 @@ func (l *lowerer) arm(arm *syntax.Arm, convert func(syntax.Expr) syntax.Expr) lo
 	var targets []*syntax.VarTarget
 	for _, t := range arm.Targets {
 		l.declare(t.Name, l.p.LocalType(t))
-		targets = append(targets, &syntax.VarTarget{Origin: t.Origin, Type: l.erase(t.Type), Name: t.Name})
+		targets = append(targets, &syntax.VarTarget{Origin: t.Origin, Type: l.erase(t.Type), Name: t.Name, Implied: t.Implied})
 	}
 	var pre []syntax.Stmt
 	var patterns []syntax.Expr
@@ -133,7 +133,7 @@ func (l *lowerer) arm(arm *syntax.Arm, convert func(syntax.Expr) syntax.Expr) lo
 		pre = append(pre, ps...)
 		patterns = append(patterns, v)
 	}
-	out := &syntax.Arm{Origin: arm.Origin, Kind: arm.Kind, Patterns: patterns, Type: l.erase(arm.Type), Binding: arm.Binding, Targets: targets}
+	out := &syntax.Arm{Origin: arm.Origin, Kind: arm.Kind, Patterns: patterns, Type: l.armType(arm), Binding: arm.Binding, Targets: targets}
 	if arm.Body != nil {
 		out.Body = l.body(arm.Body)
 	}
@@ -159,4 +159,12 @@ func hasPrelude(x syntax.Expr) bool {
 func isBool(t syntax.Type) bool {
 	n, ok := t.(*syntax.Named)
 	return ok && n.Module == "" && n.Name == "Bool"
+}
+
+// armType returns the type of an arm as the kernel program writes it, where the name of an event in a match on a value of a stream becomes the type of the event.
+func (l *lowerer) armType(arm *syntax.Arm) syntax.Type {
+	if t := l.p.Table.Type(arm.Type); syntax.EventType(t) && !syntax.EventType(arm.Type) {
+		return written(t, l.module, arm.Type.Where())
+	}
+	return l.erase(arm.Type)
 }

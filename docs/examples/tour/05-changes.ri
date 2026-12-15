@@ -1,0 +1,19 @@
+// Every entity type has a change stream.
+$Task { String stage }
+
+$Task.move(String stage) {
+    self.stage = stage
+}
+
+@Desk {}
+
+// The events of one task arrive in commit order.
+@Desk.watch(e) <~ $Task~> {
+    print(f"version {e.version}: {e.state.stage}")
+}
+
+main() {
+    $Task t = create $Task { stage: "new" }
+    t.move("doing")
+    t.move("done")
+}

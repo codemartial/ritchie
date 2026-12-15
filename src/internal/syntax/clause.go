@@ -1,4 +1,4 @@
-// This file parses the clause blocks of queries and sourced projections, in which the
+// This file parses the clause blocks of queries and sourced views, in which the
 // contextual words are keywords.
 package syntax
 
@@ -85,6 +85,7 @@ func (p *parser) fromClause() []*Source {
 	for {
 		start := p.pos
 		s := &Source{Type: p.named()}
+		s.Optional = p.got(Question)
 		s.Name = p.expect(Variable).Text
 		s.Origin = p.org(start, SourceNode)
 		sources = append(sources, s)
@@ -100,8 +101,12 @@ func (p *parser) selectClause() *Select {
 		p.fail("expected a select clause")
 	}
 	p.next()
-	p.expect(LBrace)
 	s := &Select{}
+	if p.word("distinct") {
+		p.next()
+		s.Distinct = true
+	}
+	p.expect(LBrace)
 	p.skipNewlines()
 	for !p.at(RBrace) && !p.at(EOF) {
 		es := p.pos
@@ -230,7 +235,14 @@ func (p *parser) selectAtom() Expr {
 		case contextual[t.Text] && p.peek(1).Kind == LParen:
 			p.next()
 			p.next()
+			distinct := t.Text == "count" && p.word("distinct") && p.peek(1).Kind == Variable
+			if distinct {
+				p.next()
+			}
 			path := p.queryPath()
+			if distinct {
+				path = &Prim{Origin: p.org(start, PrimExpr), Op: "distinct", Args: []Expr{path}}
+			}
 			p.expect(RParen)
 			return &Prim{Origin: p.org(start, PrimExpr), Op: t.Text, Args: []Expr{path}}
 		case p.peek(1).Kind == ColonColon:
@@ -284,9 +296,45 @@ func isComparison(k Kind) bool {
 	return false
 }
 
-// comparison parses one comparison, a two-operator chain, a membership test, or a parenthesised predicate.
+var textTests = map[string]bool{"startsWith": true, "endsWith": true, "contains": true}
+
+var caseFolds = map[string]bool{"toLower": true, "toUpper": true}
+
+// exists parses the test exists(Source variable where predicate), which holds for a row when the source has a row that satisfies the predicate.
+func (p *parser) exists() Expr {
+	start := p.pos
+	p.next()
+	p.next()
+	at := p.pos
+	owner := p.named()
+	source := &Name{Owner: owner, Name: p.expect(Variable).Text}
+	source.Origin = p.org(at, NameExpr)
+	if !p.at(KwWhere) {
+		p.fail("expected where after the source of exists")
+	}
+	p.next()
+	filter := p.predicate()
+	p.expect(RParen)
+	return &Prim{Origin: p.org(start, PrimExpr), Op: "exists", Args: []Expr{source, filter}}
+}
+
+// comparison parses one comparison, a two-operator chain, a membership test, a test of a String value against a part, a test for a row of another source, or a parenthesised predicate.
 func (p *parser) comparison() Expr {
 	start := p.pos
+	if t := p.tok(); t.Kind == Variable && p.peek(1).Kind == LParen {
+		switch {
+		case t.Text == "exists":
+			return p.exists()
+		case textTests[t.Text]:
+			p.next()
+			p.next()
+			x := p.queryValue()
+			p.expect(Comma)
+			y := p.queryValue()
+			p.expect(RParen)
+			return &Prim{Origin: p.org(start, PrimExpr), Op: t.Text, Args: []Expr{x, y}}
+		}
+	}
 	if p.at(LParen) && p.predicateAhead() {
 		p.next()
 		x := p.predicate()
@@ -340,6 +388,13 @@ func (p *parser) queryAtom() Expr {
 	defer p.ascend()
 	start := p.pos
 	switch t := p.tok(); t.Kind {
+	case Minus:
+		if n := p.peek(1); n.Kind == IntLit || n.Kind == FloatLit {
+			p.next()
+			p.next()
+			lit := &Lit{Origin: p.org(start+1, LitExpr), Kind: n.Kind, Text: n.Text}
+			return &Prim{Origin: p.org(start, PrimExpr), Op: "-", Args: []Expr{lit}}
+		}
 	case IntLit, FloatLit, StringLit, RawStringLit, DateLit, TimeLit, DateTimeLit, DurationLit, KwTrue, KwFalse, KwNone:
 		p.next()
 		return &Lit{Origin: p.org(start, LitExpr), Kind: t.Kind, Text: t.Text}
@@ -353,6 +408,13 @@ func (p *parser) queryAtom() Expr {
 	case TypeName:
 		return p.enumMember(start, "")
 	case Variable:
+		if caseFolds[t.Text] && p.peek(1).Kind == LParen {
+			p.next()
+			p.next()
+			x := p.queryValue()
+			p.expect(RParen)
+			return &Prim{Origin: p.org(start, PrimExpr), Op: t.Text, Args: []Expr{x}}
+		}
 		if p.peek(1).Kind != ColonColon {
 			return p.queryPath()
 		}

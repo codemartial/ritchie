@@ -29,7 +29,7 @@ const (
 	entitiesOption    = "--entities="
 )
 
-// Host is the environment of one command: its name for messages, its standard streams, its working directory, and its build inputs, which are the rlr file installing the clock and entropy providers, the main-package file installing the target of an application, the publication of the root modules and of each dependency module, the service methods that a fixture declares mutating, each written as its service name, a dot, and its method name, the services that a fixture declares as entity-type targets, each written as its name, whether the test facility asks for the sequential build, and whether it asks for every copy.
+// Host is the environment of one command with its build inputs, where Name is its name for messages, Providers is the rlr file installing the clock and entropy providers, Target is the main-package file installing the target of an application, Publication and Publications are the publication of the root modules and of each dependency module, Mutating holds the service methods that a fixture declares mutating, each written as its service name, a dot, and its method name, Entities holds the services that a fixture declares as entity-type targets, each written as its name, Sequential reports whether the test facility asks for the sequential build, and EveryCopy reports whether it asks for every copy.
 type Host struct {
 	Name         string
 	Stdin        io.Reader
@@ -61,6 +61,8 @@ type invocation struct {
 	inputs []string
 	jsonl  bool
 	serve  string
+	data   string
+	listen string
 	debug  bool
 }
 
@@ -82,6 +84,10 @@ func parse(args []string, h Host, run bool) (*invocation, int) {
 			inv.jsonl = true
 		case run && (a == rlr.ServeOption || strings.HasPrefix(a, rlr.ServeOption+"=")):
 			serves = append(serves, a)
+		case run && strings.HasPrefix(a, rlr.DataOption+"="):
+			inv.data = a
+		case run && strings.HasPrefix(a, rlr.ListenOption+"="):
+			inv.listen = a
 		case a == "-" && run:
 			inv.inputs = append(inv.inputs, a)
 		case strings.HasPrefix(a, "-"):
@@ -126,6 +132,8 @@ var (
 		{diagnosticsOption + "human|jsonl", "write diagnostics as human-readable text (default) or JSON Lines", false},
 		{DebugOption, "admit the construction of catalog errors in application code", false},
 		{rlr.ServeOption + "[=PORT]", "expose internal service routes over HTTP on PORT of the loopback interface, 7824 by default", true},
+		{rlr.ListenOption + "=HOST:PORT", "expose the routes on HOST:PORT in place of a port of the loopback interface", true},
+		{rlr.DataOption + "=PATH", "keep the entities of the program in the database file at PATH, <program>.db in the working directory by default", true},
 		{"-h, " + helpOption, "print this usage text and exit", false},
 	}
 )
@@ -218,6 +226,12 @@ func RunMain(args []string, h Host) int {
 	var programArgs []string
 	if inv.serve != "" {
 		programArgs = []string{inv.serve}
+	}
+	if inv.listen != "" {
+		programArgs = append(programArgs, inv.listen)
+	}
+	if inv.data != "" {
+		programArgs = append(programArgs, inv.data)
 	}
 	if slices.ContainsFunc(inv.inputs, func(in string) bool { return strings.HasSuffix(in, BundleSuffix) }) {
 		if len(inv.inputs) != 1 {

@@ -1,0 +1,51 @@
+%Name { Owner owner }
+
+%members() -> %Name {
+    from   $Wallet w
+    select { owner: w.owner }
+    sort   owner
+}
+
+%mailbox(Owner owner) -> %Note {
+    from  $Note n
+    where n.to == owner
+}
+
+%Payer { Owner owner, Decimal total }
+
+%paid() -> %Payer {
+    from   $Receipt r
+    group  by r.payer
+    select {
+        owner: r.payer
+        total: sum(r.amount)
+    }
+    sort   owner
+}
+
+%neverPaid() -> %Name {
+    from   $Wallet w
+    where  not exists($Receipt r
+        where r.payer == w.owner)
+    select { owner: w.owner }
+    sort   owner
+}
+
+%payees() -> %Name {
+    from   $Receipt r
+    select distinct { owner: r.payee }
+    sort   owner
+}
+
+%accruing() -> %Wallet {
+    from  $Wallet w
+    where w.periods < PERIODS
+}
+
+%receipts() -> %Receipt {
+    from $Receipt r
+}
+
+%notes() -> %Note {
+    from $Note n
+}

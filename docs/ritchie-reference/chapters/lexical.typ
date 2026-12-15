@@ -174,7 +174,7 @@ classify the type; one is a suffix that marks the failure archetype.
     table.hline(),
     [`ENTITY_TYPE`], [`$` + `TYPE`], [`$Account`, `$Order`],
     [`SERVICE_TYPE`], [`@` + `TYPE`], [`@PaymentGateway`, `@Mailer`],
-    [`PROJECTION_TYPE`], [`%` + `TYPE`], [`%Order`, `%InvoiceSummary`],
+    [`VIEW_TYPE`], [`%` + `TYPE`], [`%Order`, `%InvoiceSummary`],
     [`QUERY`], [`%` + `VARIABLE`], [`%byDay`, `%regionRevenue`],
     [`ERROR_TYPE`], [`TYPE` + `!`], [`NotFound!`],
   )]
@@ -188,15 +188,15 @@ follows the corresponding bare-identifier spelling and case rules. A
 prefix names what kind of thing a type is. The suffix marks an outcome
 mode (`!` for failure, paired with the `?` of a nullable type).
 
-The projection sigil `%` is the eighth archetype and the one prefix
+The view sigil `%` is the eighth archetype and the one prefix
 that takes either case. Its two forms are two readings of the read
-model: `%` + `TYPE` is a projection, a derived row shape (`%Order`);
+model: `%` + `TYPE` is a view, a derived row shape (`%Order`);
 `%` + `VARIABLE` is a query, a derived read that yields such rows. A
 query is invoked like a function -- `%byDay(args)`, or
-`%Order.byDay(args)` on a projection -- and the parentheses and
+`%Order.byDay(args)` on a view -- and the parentheses and
 arguments are the grammar's call form, the same one functions use. An
-author reads both forms as projections, and the case tells a row
-definition from a read of it. The token classes `PROJECTION_TYPE` and
+author reads both forms as part of the read model, and the case tells a row
+definition from a read of it. The token classes `VIEW_TYPE` and
 `QUERY` are used to distinguish them in the grammar.
 
 `$`, `@`, and `!` are not operators on their own; `%` is also the modulo
@@ -204,7 +204,7 @@ operator:
 
 - `$` and `@` carry meaning only as archetype prefixes immediately
   before a `TYPE` body.
-- `%` is the projection prefix when it leads an operand immediately
+- `%` is the view prefix when it leads an operand immediately
   before a `TYPE` or `VARIABLE` body (`%Order`, `%byDay`), and the modulo
   operator when it falls between two operands (`a % b`). Whitespace does
   not affect this split, thus `a%b` is `a % b`. Parse position resolves
@@ -238,7 +238,7 @@ words are control-flow, declaration, or archetype keywords defined in
 
 === Contextual query vocabulary
 A second set of words is meaningful only inside a `%` clause body, the
-body of a projection or query declaration
+body of a view or query declaration
 (#link(<chap-queries>)[Queries]). There they introduce clauses and
 aggregates. Everywhere else they are ordinary identifiers, so a variable
 named `count`, `from`, or `limit` is legal outside a clause body, and a
@@ -623,5 +623,5 @@ Exact tokenisation of the reserved multi-character and prefix forms is
 fixed when each feature lands. In particular, `<-` must be disambiguated
 from `<` followed by a unary `-`, by parse position (prefix/operand vs
 infix) -- the same split that already lets `-` serve as both negation
-and subtraction, and that now separates the `%` projection sigil from
+and subtraction, and that now separates the `%` view sigil from
 binary `%` (#secref(<lexical-identifiers-and-archetypes>, cap: true)).

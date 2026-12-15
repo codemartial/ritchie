@@ -25,7 +25,7 @@ func TestOptionDisplaysPayloadOrNone(t *testing.T) {
 	}
 }
 
-func TestOptionEqualityFollowsPresenceThenPayload(t *testing.T) {
+func TestOptionEqualityPresenceThenValue(t *testing.T) {
 	eq := Equal[int64]
 	if !EqualOptions(None[int64](), None[int64](), eq) {
 		t.Error("two absent values are unequal")

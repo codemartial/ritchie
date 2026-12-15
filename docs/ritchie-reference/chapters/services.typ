@@ -67,6 +67,18 @@ signature (#secref(<errors-the-checked-error-contract>)):
   entity references do not cross a service boundary. The check is recursive -- through
   fields, type arguments, dict values, and nullable wrappers -- and
   applies at the method declaration.
+- Where a parameter or a result has the type `$T#`, a value of type `$T`
+  converts to it implicitly and infallibly, and where it has the type
+  `$T#?`, a value of type `$T` or `$T?` does. The conversion yields the
+  `id` of the instance. It applies to the value itself and not to the
+  elements of a collection. A value of type `$T#` does not convert to
+  `$T`; the lookup `$T[id]` produces it (#secref(<entities-lookup>)).
+
+  ```ritchie
+  @Accounts.find(String email) -> $Account# {
+      return $Account[email: email]
+  }
+  ```
 - Free-standing functions in the module are private helpers. The
   service methods are the module's published callable surface
   (#link(<chap-declarations>)[Declarations]).
@@ -157,7 +169,7 @@ registry and creates an external adapter:
 )
 ```
 
-Only service methods may be registered. Entity methods, projections,
+Only service methods may be registered. Entity methods, views,
 queries, and free functions are not Gateway routes. One method may
 have both an internal and an external registration; properties on the
 two entries are independent. `budget` is optional and must be a positive

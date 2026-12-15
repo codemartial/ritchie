@@ -389,7 +389,7 @@ func (rs *raiser) constBool(x syntax.Expr) (bool, bool) {
 	return lit.Kind == syntax.KwTrue || lit.Kind == syntax.KwFalse, lit.Kind == syntax.KwTrue
 }
 
-// target returns the failures of an assignment target: those of its index and key operands, each fallible one reported, the read of every index selector inside its path, and the store through its last selector, which a compound assignment also reads, and records the failures of each selector as its site.
+// target returns the failures of an assignment target, which are those of its index and key operands, each fallible one reported, the read of every index selector inside its path, and the store through its last selector, which a compound assignment also reads, and records the failures of each selector as its site.
 func (rs *raiser) target(x syntax.Expr, compound bool) RaiseSet {
 	set := rs.path(x)
 	if ix, ok := x.(*syntax.IndexRead); ok {
@@ -411,11 +411,21 @@ func (rs *raiser) path(x syntax.Expr) RaiseSet {
 	case *syntax.IndexRead:
 		set := rs.expr(x.Index)
 		if rs.report && !set.Empty() {
-			rs.c.reportAt(x.Index, diagnostics.AssignmentFallibleOperand, "an index or key operand of an assignment target cannot fail")
+			rs.fallibleOperand(x.Index, set)
 		}
 		return rs.path(x.X).union(rs.read(x.X)).union(set)
 	}
 	return setOf()
+}
+
+// fallibleOperand reports an index or key operand of an assignment target that can fail, with its text and the errors that it can raise.
+func (rs *raiser) fallibleOperand(x syntax.Expr, set RaiseSet) {
+	o := x.Where()
+	raised := strings.Join(set.Names(), ", ")
+	if set.Opaque {
+		raised = "an error"
+	}
+	rs.c.reportAt(x, diagnostics.AssignmentFallibleOperand, fmt.Sprintf("an index or key operand of an assignment target cannot be an operation that can fail; declare a variable with the value of %s first, because it can raise %s", diagnostics.Code(o.File.Text[o.Start:o.End]), raised))
 }
 
 // read returns the failures of reading an index selector inside a target path and records them as its site.
@@ -467,7 +477,7 @@ func (rs *raiser) expr(x syntax.Expr) RaiseSet {
 		return setOf()
 	}
 	switch x := x.(type) {
-	case *syntax.Lit, *syntax.Name, *syntax.Self, *syntax.Closure, *syntax.Bad:
+	case *syntax.Lit, *syntax.Name, *syntax.Self, *syntax.Closure, *syntax.Endpoint, *syntax.Bad:
 		return setOf()
 	case *syntax.Prim:
 		return rs.exprs(x.Args).union(rs.own(x))
@@ -493,6 +503,11 @@ func (rs *raiser) expr(x syntax.Expr) RaiseSet {
 		return rs.args(x.Args).union(rs.own(x))
 	case *syntax.Lookup:
 		return rs.expr(x.Value).union(rs.own(x))
+	case *syntax.Publish:
+		if x.Delay != nil {
+			return rs.expr(x.Value).union(rs.expr(x.Delay)).union(rs.own(x))
+		}
+		return rs.expr(x.Value).union(rs.own(x))
 	case *syntax.ArrayLit:
 		return rs.exprs(x.Elems)
 	case *syntax.DictLit:
@@ -515,8 +530,10 @@ func (rs *raiser) expr(x syntax.Expr) RaiseSet {
 		return rs.expr(x.Left).union(rs.expr(x.Right))
 	case *syntax.Chain:
 		return rs.exprs(x.Operands)
-	case *syntax.QueryCall, *syntax.GetOrCreate:
-		return opaque
+	case *syntax.GetOrCreate:
+		return rs.expr(x.Lookup.Value).union(rs.args(x.Create.Args)).union(rs.own(x))
+	case *syntax.QueryCall:
+		return rs.args(x.Args).union(rs.own(x))
 	case *syntax.Send:
 		return rs.subjectArguments(x.X).union(rs.unsupplied(x))
 	case *syntax.Wait:
@@ -566,15 +583,30 @@ func (rs *raiser) own(x syntax.Expr) RaiseSet {
 	}
 	set := setOf()
 	switch {
+	case k.message:
 	case k.op != nil:
 		set = setOf(k.op.Row.Faults...)
+	case k.fn != nil && k.remote && k.kind == syntax.EntityMethod:
+		set = c.p.raises[Node{Func: k.fn}]
+		loads := k.entry.Level != resolve.TypeLevel || c.p.declaresParticipant(k.fn)
+		if loads {
+			set = set.union(setOf("NotFound!"))
+		}
+		if c.commits(k.fn, map[*syntax.Func]bool{}) {
+			set = set.union(setOf("Duplicate!", "Rejected!"))
+			if loads {
+				set = set.union(setOf("Frozen!"))
+			}
+		}
 	case k.fn != nil:
 		set = c.p.raises[Node{Func: k.fn}]
 	case k.typ != nil:
 		set = opaque
 	case k.lookup:
-		set = setOf("NotFound!")
-	case k.create:
+		if x.(*syntax.Lookup).Form == syntax.Selecting {
+			set = setOf("NotFound!")
+		}
+	case k.create && k.remote:
 		set = setOf("Duplicate!")
 	}
 	if k.remote {
@@ -589,7 +621,24 @@ func (rs *raiser) own(x syntax.Expr) RaiseSet {
 	return set
 }
 
-// handled returns the summary of a handled statement: its arms select from what each protected statement makes available, a failure inside an arm is reported and reaches only the enclosing handlers while the original error continues outward, and an explicit error return from an arm escapes.
+// commits reports whether an execution of an entity method ends with a commit, which holds when the method stores to a field of its instance, creates an instance, or calls, in its own transaction, a method that does, and which is the case in which a call of the method can fail as a commit fails.
+func (c *checker) commits(fn *syntax.Func, seen map[*syntax.Func]bool) bool {
+	if seen[fn] {
+		return false
+	}
+	seen[fn] = true
+	if c.mutating(fn) || c.p.Creates(fn) {
+		return true
+	}
+	for _, e := range c.edges[Node{Func: fn}] {
+		if k := e.Callee; k.fn != nil && !k.remote && k.kind == syntax.EntityMethod && c.commits(k.fn, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// handled returns the summary of a handled statement, where its arms select from what each protected statement makes available, a failure inside an arm is reported and reaches only the enclosing handlers while the original error continues outward, and an explicit error return from an arm escapes.
 func (rs *raiser) handled(s *syntax.Handled) outcome {
 	c := rs.c
 	var protected []syntax.Stmt

@@ -35,7 +35,7 @@ func loweredUnder(files []testsrc.File, opts check.Options, sequential bool) ([]
 	return k.Files, nil, nil
 }
 
-func TestAnIntegralDecimalConstantLowersToALiteralThatChecksAgainWithItsQuantum(t *testing.T) {
+func TestIntegralDecimalLowersToLiteral(t *testing.T) {
 	src := []testsrc.File{{Path: "case.ri", Text: "Decimal FIVE = Decimal.fromInt(5)\nmain() {\n    Decimal d = FIVE\n    log(d)\n}\n"}}
 	got, diags, err := lowered(src)
 	if err != nil || len(diags) > 0 {
@@ -123,7 +123,7 @@ main() {
 `},
 }
 
-func TestAnOperandThatNoLaterSiblingChangesIsReadWhereItIsUsed(t *testing.T) {
+func TestUnchangedOperandReadWhereUsed(t *testing.T) {
 	for _, c := range readCases {
 		got, diags, err := lowered([]testsrc.File{{Path: "case.ri", Text: c.program}})
 		if err != nil || len(diags) > 0 {
@@ -292,7 +292,7 @@ main() {
 `},
 }
 
-func TestAConstantWhoseValueIsACollectionStaysADeclarationAndAConstantCallWithSuchAResultStaysACall(t *testing.T) {
+func TestCollectionConstantStaysDeclaration(t *testing.T) {
 	for _, c := range constantCases {
 		got, diags, err := lowered([]testsrc.File{{Path: "case.ri", Text: c.program}})
 		if err != nil || len(diags) > 0 {
@@ -339,6 +339,29 @@ type futureCase struct {
 }
 
 var futureCases = []futureCase{
+	{"a local of a nullable type that holds a future takes a value of the underlying type", `@Index {}
+
+@Index.find(Int id) -> Int? {
+    return id
+}
+
+main() {
+    Int? p = 2
+    p = @Index.find(1)
+    print(p ?? 0)
+}
+`, nil, false, `main() {
+    future<Int?> p = 2
+    p = send @Index.find(1)
+    Int r
+    match {
+        case wait p != none => { r = wait p }
+        any => { r = 0 }
+    }
+    join
+    print(r)
+}
+`},
 	{"a read is a send whose future a local holds, and a join stands before the output that the sends reach", gaugeService + `main() {
     Int a = @Gauge.level(1)
     Int b = @Gauge.level(2)
@@ -718,7 +741,7 @@ main() {
 `},
 }
 
-func TestEachRuleOfFuturesWritesItsKernelFormsAndTheKernelTextLowersToItself(t *testing.T) {
+func TestFuturesRulesWriteKernelForms(t *testing.T) {
 	for _, c := range futureCases {
 		opts := check.Options{Mutating: c.mutating}
 		got, diags, err := loweredUnder([]testsrc.File{{Path: "case.ri", Text: c.program}}, opts, c.sequential)
@@ -739,5 +762,242 @@ func TestEachRuleOfFuturesWritesItsKernelFormsAndTheKernelTextLowersToItself(t *
 		if twice := syntax.Print(again[0]); twice != text {
 			t.Errorf("%s: the kernel text lowers to\n%s\nwant itself", c.name, twice)
 		}
+	}
+}
+
+func TestEntityFormsPassThrough(t *testing.T) {
+	src := []testsrc.File{{Path: "case.ri", Text: `Number = Int
+Int START = 5
+
+$Account {
+    unique String name
+    Number balance = START
+}
+
+$Account.deposit(Int n) {
+    self.balance += n
+}
+
+$Account.total() -> Int {
+    return self.balance
+}
+
+label() -> String {
+    return "ab"
+}
+
+main() {
+    $Account a = create $Account { name: label(), balance: 1 }
+    a.deposit(2)
+    $Account b = $Account[name: "ab"]
+    print(b.total())
+    $Account c = $Account[name: "zz"] handle {
+        NotFound! => return
+    }
+    print(c.total())
+}
+`}}
+	want := `$Account {
+    unique String name
+    Int balance = 5
+}
+
+$Account.deposit(Int n) {
+    self.balance = self.balance + n
+}
+
+$Account.total() -> Int {
+    return self.balance
+}
+
+label() -> String {
+    return "ab"
+}
+
+main() {
+    $Account a = create $Account { name: label(), balance: 1 }
+    a.deposit(2)
+    $Account b = $Account[name: "ab"]
+    print(b.total())
+    $Account c
+    match $Account[name: "zz"] {
+        case $Account v => { c = v }
+        case NotFound! e => { return }
+    }
+    print(c.total())
+}
+`
+	got, diags, err := lowered(src)
+	if err != nil || len(diags) > 0 {
+		t.Fatalf("lowering: %v %s", err, testsrc.Describe(diags))
+	}
+	text := syntax.Print(got[0])
+	if text != want {
+		t.Errorf("kernel program:\n%s\nwant:\n%s", text, want)
+	}
+	again, diags, err := lowered([]testsrc.File{{Path: "case.ri", Text: text}})
+	if err != nil || len(diags) > 0 {
+		t.Fatalf("the printed kernel program does not lower: %v %s", err, testsrc.Describe(diags))
+	}
+	if syntax.Print(again[0]) != text {
+		t.Errorf("the lowering changes the kernel program:\n%s", syntax.Print(again[0]))
+	}
+}
+
+func TestViewQueryDeclsPassThrough(t *testing.T) {
+	text := `$Account {
+    Int balance
+}
+
+%Row {
+    Int b
+}
+
+%rich(Int n) -> %Row {
+    from $Account a
+    where a.balance > n
+    select {
+        b: a.balance
+    }
+}
+
+main() {
+    print(1)
+}
+`
+	got, diags, err := lowered([]testsrc.File{{Path: "case.ri", Text: text}})
+	if err != nil || len(diags) > 0 {
+		t.Fatalf("lowering: %v %s", err, testsrc.Describe(diags))
+	}
+	if printed := syntax.Print(got[0]); printed != text {
+		t.Errorf("kernel program:\n%s\nwant:\n%s", printed, text)
+	}
+}
+
+func TestStreamFormsPassThrough(t *testing.T) {
+	src := []testsrc.File{{Path: "case.ri", Text: `Orders~> {
+    Placed { $Order# #order, Int number }
+    Paid { $Order# #order, Int amount = 0 }
+}
+
+$Order {
+    unique Int number
+    Int paid = 0
+}
+
+$Order.pay(Int amount) {
+    self.paid += amount
+    Orders~>Paid { order: self.id, amount: amount + 1 }
+    Orders~>Paid { order: self.id, amount: amount + 2 } after 1h
+    Orders~>Paid.cancel(self.id)
+}
+
+@Shop {}
+
+@Shop.place(Int number, Duration wait) {
+    $Order o = $Order[number: number] else create $Order {}
+    Orders~>Placed { order: o.id, number: number * 2 }
+    Orders~>Placed held = Orders~>Placed { order: o.id, number: number }
+    Orders~> held every wait
+    Orders~>Placed.cancel(o.id)
+    o->pay(number + 1)
+    @Shop->note(number + 2)
+    Orders~>.rewind(@Shop.placed)
+    print(Orders~>.lag(@Shop.every) + $Order~>.lag(@Shop.changed))
+}
+
+@Shop.note(Int n) {}
+
+@Shop.placed(Placed e) <~ Orders {
+    print(e.number)
+}
+
+@Shop.every(e) <~ Orders {
+    match e {
+        case Placed p => print(p.number)
+        case Orders~>Paid p => print(p.amount)
+    }
+}
+
+@Shop.changed(e) <~ $Order~> {
+    print(e.state.paid + e.version)
+}
+
+main() {
+    @Shop.place(1, 1h)
+}
+`}}
+	want := `Orders~> {
+    Placed {
+        $Order# #order
+        Int number
+    }
+    Paid {
+        $Order# #order
+        Int amount
+    }
+}
+
+$Order {
+    unique Int number
+    Int paid = 0
+}
+
+$Order.pay(Int amount) {
+    self.paid = self.paid + amount
+    Orders~>Paid { order: self.id, amount: amount + 1 }
+    Orders~>Paid { order: self.id, amount: amount + 2 } after 1h
+    Orders~>Paid.cancel(self.id)
+}
+
+@Shop {}
+
+@Shop.place(Int number, Duration wait) {
+    $Order o = $Order[number: number] else create $Order {}
+    Orders~>Placed { order: o.id, number: number * 2 }
+    Orders~>Placed held = Orders~>Placed { order: o.id, number: number }
+    Orders~> held every wait
+    Orders~>Placed.cancel(o.id)
+    o->pay(number + 1)
+    @Shop->note(number + 2)
+    Orders~>.rewind(@Shop.placed)
+    print(Orders~>.lag(@Shop.every) + $Order~>.lag(@Shop.changed))
+}
+
+@Shop.note(Int n) {}
+
+@Shop.placed(Placed e) <~ Orders {
+    print(e.number)
+}
+
+@Shop.every(e) <~ Orders {
+    match e {
+        case Orders~>Placed p => { print(p.number) }
+        case Orders~>Paid p => { print(p.amount) }
+    }
+}
+
+@Shop.changed(e) <~ $Order~> {
+    print(e.state.paid + e.version)
+}
+
+main() {
+    @Shop.place(1, 1h)
+}
+`
+	got, diags, err := lowered(src)
+	if err != nil || len(diags) > 0 {
+		t.Fatalf("lowering: %v %s", err, testsrc.Describe(diags))
+	}
+	text := syntax.Print(got[0])
+	if text != want {
+		t.Errorf("kernel program:\n%s\nwant:\n%s", text, want)
+	}
+	again, diags, err := lowered([]testsrc.File{{Path: "case.ri", Text: text}})
+	if err != nil || len(diags) > 0 {
+		t.Fatalf("the printed kernel program does not lower: %v %s", err, testsrc.Describe(diags))
+	}
+	if syntax.Print(again[0]) != text {
+		t.Errorf("the lowering changes the kernel program:\n%s", syntax.Print(again[0]))
 	}
 }

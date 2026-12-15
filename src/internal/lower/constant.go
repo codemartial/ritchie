@@ -74,7 +74,7 @@ func (l *lowerer) constants(s *syntax.VarDecl) []syntax.Stmt {
 		if len(s.Values) != len(s.Targets) {
 			panic(fmt.Sprintf("lower: the constant %s is a collection among the results of one call", t.Name))
 		}
-		targets = append(targets, &syntax.VarTarget{Origin: t.Origin, Type: l.erase(t.Type), Name: t.Name})
+		targets = append(targets, &syntax.VarTarget{Origin: t.Origin, Type: l.erase(t.Type), Name: t.Name, Implied: t.Implied})
 		values = append(values, l.initializer(s.Values[i], l.p.LocalType(t), k))
 		l.declare(t.Name, l.p.LocalType(t))
 	}
@@ -285,7 +285,7 @@ func (l *lowerer) call(x *syntax.Call) syntax.Expr {
 	return out
 }
 
-// methodCall lowers a method call: the receiver of a method that can change it is a place, whose index and key operands are the first siblings of the arguments, and any other receiver is a value and the first sibling, where a receiver that such a method reads from a constant is stored in a temporary.
+// methodCall lowers a method call, where a call of a method of a distinct type becomes a call of the method on its type with the receiver as the first argument: the receiver of a method that can change it is a place, whose index and key operands are the first siblings of the arguments, and any other receiver is a value and the first sibling, where a receiver that such a method reads from a constant is stored in a temporary.
 func (l *lowerer) methodCall(x *syntax.MethodCall) syntax.Expr {
 	var params []*syntax.Param
 	var types []syntax.Type
@@ -298,7 +298,16 @@ func (l *lowerer) methodCall(x *syntax.MethodCall) syntax.Expr {
 	} else if k != nil && k.Row() != nil {
 		params = rowParams(k.Row())
 	}
-	out := &syntax.MethodCall{Origin: x.Origin, Name: x.Name, Kind: x.Kind}
+	if k != nil && k.Func() != nil {
+		if e := l.p.Table.Of(k.Func()); e != nil && e.Owner != nil && e.Owner.Kind == resolve.DistinctKind {
+			owner := written(&syntax.Named{Module: e.Owner.Module, Name: e.Owner.Name}, l.module, x.Origin)
+			call := &syntax.Call{Origin: x.Origin, Callee: &syntax.Name{Origin: x.Origin, Owner: owner, Name: x.Name}, Kind: syntax.TypeMethod}
+			call.Args = l.args(x.Origin, x.Args, []syntax.Expr{x.Receiver}, params, types)
+			l.routines[call] = true
+			return call
+		}
+	}
+	out := &syntax.MethodCall{Origin: x.Origin, Name: x.Name, Kind: x.Kind, Message: x.Message}
 	l.routines[out] = l.p.Operation(x) == nil
 	if l.p.ChangesReceiver(x) && l.isPlace(x.Receiver) {
 		indexes := indexOperands(x.Receiver)
@@ -329,7 +338,7 @@ func (l *lowerer) serviceCall(x *syntax.ServiceCall) syntax.Expr {
 			types = append(types, l.p.Table.Type(p.Type))
 		}
 	}
-	out := &syntax.ServiceCall{Origin: x.Origin, Service: l.erase(x.Service), Name: x.Name, Args: l.args(x.Origin, x.Args, nil, params, types)}
+	out := &syntax.ServiceCall{Origin: x.Origin, Service: l.erase(x.Service), Name: x.Name, Args: l.args(x.Origin, x.Args, nil, params, types), Message: x.Message}
 	l.routines[out] = true
 	return out
 }

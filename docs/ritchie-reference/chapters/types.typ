@@ -1160,7 +1160,7 @@ takes no type parameters of its own.
 The alias name follows the lexicographic form of its resolved target:
 plain and composite value types use `Type`, entity references use
 `$Type`, entity identities use `$Type#`, services use `@Type`,
-projections use `%Type`, and errors use `Type!`. Thus `Account#` and
+views use `%Type`, and errors use `Type!`. Thus `Account#` and
 `AccountId` are invalid aliases of `ledgerkit::$Account#`. The valid
 form is `$Account# = ledgerkit::$Account#`.
 

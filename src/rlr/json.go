@@ -96,6 +96,8 @@ func writeJSON(enc *jsontext.Encoder, v any) error {
 		return enc.WriteToken(jsontext.String(DurationText(x)))
 	case BitSet:
 		return enc.WriteToken(jsontext.String(x.String()))
+	case UUId:
+		return enc.WriteToken(jsontext.String(x.String()))
 	case EnumValue:
 		return enc.WriteToken(jsontext.String(x.Name))
 	case []byte:
@@ -667,17 +669,98 @@ func problem(e RitchieError, module string) mesh.Reply {
 	return mesh.Reply{Status: status, ContentType: problemType, Body: data}
 }
 
-// expose starts the local exposure of every service method of the application on port.
-func expose(rt *mesh.Runtime, app Application, budget time.Duration, port int) error {
+// Gateway is the type of the Gateway of the standard module, which has type-level methods and no value.
+type Gateway struct{}
+
+// malformed is the failure body of a request that the decoder refused, whose detail states the fault that the decoder reported.
+func malformed(fault error, module string) mesh.Reply {
+	e := NewError(Malformed.TypeID(), nil)
+	data, _ := JSON(StructValue{Fields: []Field{
+		{Name: "type", Value: "urn:ritchie:error:Malformed"},
+		{Name: "title", Value: "Malformed!"},
+		{Name: "status", Value: int64(http.StatusBadRequest)},
+		{Name: "detail", Value: e.Display(module) + ": " + fault.Error()},
+	}})
+	return mesh.Reply{Status: http.StatusBadRequest, ContentType: problemType, Body: data}
+}
+
+// registrations holds the registrations of the Gateway of the standard module: for each registered method, under the text that stands for it, the budget of its external route and the budget of its internal registration, where a budget that is not positive stands for none.
+type registrations struct {
+	mu       sync.RWMutex
+	external map[string]time.Duration
+	internal map[string]time.Duration
+}
+
+var gateway = registrations{external: map[string]time.Duration{}, internal: map[string]time.Duration{}}
+
+// span returns a Duration as a time.Duration, where a Duration beyond its range is the longest one.
+func span(d Duration) time.Duration {
+	switch {
+	case !d.Coarse():
+		return time.Duration(d.Payload())
+	case d.Payload() > 0:
+		return math.MaxInt64
+	}
+	return 0
+}
+
+// GatewayExternal registers a service method, given as the text that stands for it, as an external route with a budget, where a budget that is not positive leaves the route the budget of the exposure, and a later registration of the method replaces the budget.
+func GatewayExternal(method string, budget Duration) {
+	gateway.mu.Lock()
+	gateway.external[method] = span(budget)
+	gateway.mu.Unlock()
+}
+
+// GatewayExternalRoute registers a service method, given as the text that stands for it, as an external route with the budget of the exposure, and a later registration of the method replaces the budget.
+func GatewayExternalRoute(method string) { GatewayExternal(method, Duration{}) }
+
+// GatewayInternalRoute records the internal registration of a service method without a budget.
+func GatewayInternalRoute(method string) { GatewayInternal(method, Duration{}) }
+
+// GatewayInternal records the budget of the internal registration of a service method, and the runtime applies no budget from it to a call.
+func GatewayInternal(method string, budget Duration) {
+	gateway.mu.Lock()
+	gateway.internal[method] = span(budget)
+	gateway.mu.Unlock()
+}
+
+// busy is the reply to a request whose idempotency key belongs to a request in progress, which states that the outcome of that request is not known.
+func busy() mesh.Reply {
+	data, _ := JSON(StructValue{Fields: []Field{
+		{Name: "type", Value: "urn:ritchie:error:Unverified"},
+		{Name: "title", Value: "Unverified!"},
+		{Name: "status", Value: int64(http.StatusConflict)},
+		{Name: "detail", Value: "a request with this idempotency key is in progress"},
+	}})
+	return mesh.Reply{Status: http.StatusConflict, ContentType: problemType, Body: data}
+}
+
+// expose starts the local exposure of the application on an address: it serves the methods that the program registered with the Gateway as external routes when the program registers any, and every service method otherwise, and in both cases no reactor and no method that a rewrite adds, where the unit of an entity has no route.
+func expose(rt *mesh.Runtime, app Application, budget time.Duration, address string) error {
 	routes := map[string]mesh.Route{}
+	keys := map[string]string{}
 	for _, u := range app.Units {
+		unit := strings.TrimPrefix(u.Locator.Unit, "@")
+		if u.Kind == "entity" {
+			continue
+		}
 		for _, m := range u.Methods {
-			path := routePrefix + u.Route + "/" + strings.TrimPrefix(u.Locator.Unit, "@") + "/" + m.Name
+			if m.Private || strings.HasSuffix(m.Name, "_") {
+				continue
+			}
+			path := routePrefix + u.Route + "/" + unit + "/" + m.Name
+			keys[path] = u.Module + "." + unit + "." + m.Name
 			routes[path] = mesh.Route{Locator: u.Locator, Method: m.Name, Mutates: m.Mutates, Decode: decodeRequest(u.Module, m), Encode: encodeResponse(u.Module, m)}
 		}
 	}
-	x := mesh.Exposure{Runtime: rt, Routes: routes, Budget: budget, BodyLimit: bodyLimit}
-	return x.Serve(ServeAddress(port))
+	x := mesh.Exposure{Runtime: rt, Routes: routes, Budget: budget, BodyLimit: bodyLimit, Replies: app.Replies, Busy: busy()}
+	x.Admit = func(path string) (time.Duration, bool) {
+		gateway.mu.RLock()
+		defer gateway.mu.RUnlock()
+		own, registered := gateway.external[keys[path]]
+		return own, registered || !app.Gated
+	}
+	return x.Serve(address)
 }
 
 // decodeRequest reads a request body into the arguments of m or renders the Malformed! failure.
@@ -686,7 +769,7 @@ func decodeRequest(module string, m Method) func([]byte) ([]any, *mesh.Reply) {
 	return func(body []byte) ([]any, *mesh.Reply) {
 		args, err := Decode(body, arguments)
 		if err != nil {
-			reply := problem(NewError(Malformed.TypeID(), nil), module)
+			reply := malformed(err, module)
 			return nil, &reply
 		}
 		return args, nil

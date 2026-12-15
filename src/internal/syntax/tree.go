@@ -19,7 +19,7 @@ const (
 	ErrorDecl
 	EntityDecl
 	ServiceDecl
-	ProjectionDecl
+	ViewDecl
 	QueryDecl
 	AliasDecl
 	SumDecl
@@ -72,6 +72,7 @@ const (
 	CreateExpr
 	LookupExpr
 	ServiceCallExpr
+	EndpointExpr
 	QueryCallExpr
 	TernaryExpr
 	CoalesceExpr
@@ -88,13 +89,16 @@ const (
 	NullableType
 	FuncTypeNode
 	FutureType
+	StreamDecl
+	EventNode
+	PublishExpr
 )
 
 var constructNames = [...]string{
 	BadNode: "invalid syntax", FileNode: "file", FuncDecl: "function declaration",
 	StructDecl: "struct declaration", EnumDecl: "enum declaration", ErrorDecl: "error declaration",
 	EntityDecl: "entity declaration", ServiceDecl: "service declaration",
-	ProjectionDecl: "projection declaration", QueryDecl: "query declaration",
+	ViewDecl: "view declaration", QueryDecl: "query declaration",
 	AliasDecl: "alias declaration", SumDecl: "sum declaration", DistinctDecl: "distinct type declaration",
 	ConstDeclNode: "constant declaration", ContractDecl: "contract declaration",
 	ConformanceDecl: "conformance declaration", ParamNode: "parameter", FieldNode: "field",
@@ -110,11 +114,12 @@ var constructNames = [...]string{
 	MethodCallExpr: "method call", ClosureExpr: "closure", ConstructExpr: "construction",
 	ArrayLitExpr: "array literal", DictLitExpr: "dictionary literal", FieldReadExpr: "field access",
 	IndexReadExpr: "index", SliceExpr: "slice", CreateExpr: "creation", LookupExpr: "entity lookup",
-	ServiceCallExpr: "service call", QueryCallExpr: "query call", TernaryExpr: "ternary",
+	ServiceCallExpr: "service call", EndpointExpr: "service method reference", QueryCallExpr: "query call", TernaryExpr: "ternary",
 	CoalesceExpr: "coalescing", LogicalExpr: "logical operator", ChainExpr: "chained comparison",
 	DotMemberExpr: "leading-dot member", GetOrCreateExpr: "get-or-create", SendExpr: "send", WaitExpr: "wait",
 	ArgNode: "argument", NamedType: "named type", ArrayType: "array type", DictType: "dictionary type",
 	NullableType: "nullable type", FuncTypeNode: "function type", FutureType: "future type",
+	StreamDecl: "stream declaration", EventNode: "event", PublishExpr: "publication",
 }
 
 func (c Form) String() string {
@@ -200,7 +205,7 @@ type File struct {
 	Decls []Decl
 }
 
-// Func is a free function or a method, with its receiver, parameters, results, declared raise set, and body.
+// Func is a free function or a method, with its receiver, parameters, results, declared raise set, and body, where Consumes is the stream of a reactor, whose one parameter has the type of a value of the stream when the header states no event and the type of a value of the stated event otherwise.
 type Func struct {
 	Origin
 	Receiver   Type
@@ -211,6 +216,7 @@ type Func struct {
 	Raises     []Type
 	Bounds     []*Bound
 	Body       *Block
+	Consumes   *Named
 }
 
 // Param is one parameter of a routine or closure.
@@ -235,11 +241,12 @@ type Struct struct {
 	Fields []*Field
 }
 
-// Field is a field of a struct, entity, or error, or a column of a projection.
+// Field is a field of a struct, entity, error, or event, or a column of a view, where Key marks the field of an event that holds its ordering key.
 type Field struct {
 	Origin
 	Embed   bool
 	Unique  bool
+	Key     bool
 	Type    Type
 	Name    string
 	Default Expr
@@ -273,14 +280,28 @@ type Entity struct {
 	Fields []*Field
 }
 
+// Stream is a stream declaration, whose name ends with the stream suffix, as the type of a value of the stream does.
+type Stream struct {
+	Origin
+	Name   string
+	Events []*Event
+}
+
+// Event is one event of a stream declaration.
+type Event struct {
+	Origin
+	Name   string
+	Fields []*Field
+}
+
 // Service is a service declaration.
 type Service struct {
 	Origin
 	Name string
 }
 
-// Projection is a projection declaration, sourced or with columns.
-type Projection struct {
+// View is a view declaration, sourced or with columns.
+type View struct {
 	Origin
 	Name    string
 	Columns []*Field
@@ -288,7 +309,7 @@ type Projection struct {
 	Select  *Select
 }
 
-// Query is a free query or a query method on a projection.
+// Query is a free query or a query method on a view.
 type Query struct {
 	Origin
 	Receiver Type
@@ -310,17 +331,19 @@ type QueryBlock struct {
 	Limit  Expr
 }
 
-// Source is one source variable of a from clause.
+// Source is one source variable of a from clause, where Optional marks a source whose type has the nullable mark, so that a row of the other sources without a match keeps its place in the result.
 type Source struct {
 	Origin
-	Type Type
-	Name string
+	Type     Type
+	Name     string
+	Optional bool
 }
 
-// Select is a select clause.
+// Select is a select clause, where Distinct marks a clause that keeps one of the rows with equal values in every column.
 type Select struct {
 	Origin
-	Entries []*SelectEntry
+	Entries  []*SelectEntry
+	Distinct bool
 }
 
 // SelectEntry is one entry of a select list with its optional name.
@@ -387,11 +410,14 @@ type VarDecl struct {
 	Values  []Expr
 }
 
-// VarTarget is one declared variable with its type.
+const Discarded = "_"
+
+// VarTarget is one declared variable with its type, where Implied marks a variable that the parser names, such as the flag of a get-or-create with a then block or a variable that the program writes as _, and that no statement has to read.
 type VarTarget struct {
 	Origin
-	Type Type
-	Name string
+	Type    Type
+	Name    string
+	Implied bool
 }
 
 // ConstDecl is a local constant declaration.
@@ -596,13 +622,14 @@ type Call struct {
 	Kind   CalleeKind
 }
 
-// MethodCall calls a method on a receiver value.
+// MethodCall calls a method on a receiver value, where Message marks the form with the message arrow, which sends a message to the method of an entity and has no value.
 type MethodCall struct {
 	Origin
 	Receiver Expr
 	Name     string
 	Args     []*Arg
 	Kind     CalleeKind
+	Message  bool
 }
 
 // Closure is a function literal with a block body or an expression body.
@@ -668,29 +695,87 @@ type Create struct {
 	Args []*Arg
 }
 
+// LookupForm is what a lookup yields: the entity or a failure, the entity or none, or whether the instance exists.
+type LookupForm uint8
+
+const (
+	Selecting LookupForm = iota
+	Getting
+	Testing
+)
+
+const (
+	LookupMethod   = "get"
+	LookupFunction = "has"
+)
+
 // Lookup finds an entity by identity or by a unique key.
 type Lookup struct {
 	Origin
+	Form  LookupForm
 	Type  Type
 	Key   string
 	Value Expr
 }
 
-// ServiceCall calls a service method.
+// ServiceCall calls a service method, where Message marks the form with the message arrow, which sends a message to the method and has no value.
 type ServiceCall struct {
 	Origin
 	Service Type
 	Name    string
 	Args    []*Arg
+	Message bool
 }
 
-// QueryCall calls a free query by name or a query method on a projection.
+// Publish publishes a value of a stream, or of one event of the stream, to the stream, where Delay is nil for a publication that the log accepts at once, and is otherwise the duration after which the log accepts the event, or the period of a recurring event when Recurs is set.
+type Publish struct {
+	Origin
+	Stream *Named
+	Value  Expr
+	Delay  Expr
+	Recurs bool
+}
+
+const (
+	AfterWord  = "after"
+	EveryWord  = "every"
+	CancelCall = "cancel"
+)
+
+// Later returns the word that precedes the delay or the period of a publication, which is empty for a publication that the log accepts at once.
+func (n *Publish) Later() string {
+	switch {
+	case n.Delay == nil:
+		return ""
+	case n.Recurs:
+		return EveryWord
+	}
+	return AfterWord
+}
+
+// Endpoint refers to a service method without calling it, as the argument of a registration with the Gateway of the standard module.
+type Endpoint struct {
+	Origin
+	Service Type
+	Name    string
+}
+
+// QueryCall calls a free query by name or a query method on a view, where Step is empty for a call that yields every row and is the name of a cursor step for a call that a loop over the rows makes.
 type QueryCall struct {
 	Origin
-	Projection Type
-	Name       string
-	Args       []*Arg
+	View Type
+	Name string
+	Step string
+	Args []*Arg
 }
+
+const (
+	CursorOpen  = "open_"
+	CursorNext  = "next_"
+	CursorClose = "close_"
+)
+
+var cursorSteps = map[string]bool{CursorOpen: true, CursorNext: true, CursorClose: true}
 
 // Ternary chooses between two values by a condition.
 type Ternary struct {
@@ -732,12 +817,14 @@ type DotMember struct {
 	Args []*Arg
 }
 
-// GetOrCreate looks an entity up by key and creates it when absent.
+// GetOrCreate looks an entity up by key and creates it when absent, where Created marks the form that yields a second result, which is true when the expression created the instance, Flag marks the form that yields that result alone, and Then is the block of a get-or-create that stands where the parser does not expand it.
 type GetOrCreate struct {
 	Origin
-	Lookup *Lookup
-	Create *Create
-	Then   *Block
+	Lookup  *Lookup
+	Create  *Create
+	Then    *Block
+	Created bool
+	Flag    bool
 }
 
 // Send hands a remote read, or a call of a reader, to the runtime and yields its futures, with the arms that resolve a failure of the read, which is an expression of the kernel alone.
@@ -809,10 +896,11 @@ func (*Enum) decl()        {}
 func (*Error) decl()       {}
 func (*Entity) decl()      {}
 func (*Service) decl()     {}
-func (*Projection) decl()  {}
+func (*View) decl()        {}
 func (*Query) decl()       {}
 func (*Alias) decl()       {}
 func (*Sum) decl()         {}
+func (*Stream) decl()      {}
 func (*Distinct) decl()    {}
 func (*Const) decl()       {}
 func (*Contract) decl()    {}
@@ -855,6 +943,8 @@ func (*Slice) expr()       {}
 func (*Create) expr()      {}
 func (*Lookup) expr()      {}
 func (*ServiceCall) expr() {}
+func (*Publish) expr()     {}
+func (*Endpoint) expr()    {}
 func (*QueryCall) expr()   {}
 func (*Ternary) expr()     {}
 func (*Coalesce) expr()    {}
@@ -885,7 +975,7 @@ func (*EnumMember) Kernel() bool  { return true }
 func (*Error) Kernel() bool       { return true }
 func (*Entity) Kernel() bool      { return true }
 func (*Service) Kernel() bool     { return true }
-func (*Projection) Kernel() bool  { return true }
+func (*View) Kernel() bool        { return true }
 func (*Query) Kernel() bool       { return true }
 func (*QueryBlock) Kernel() bool  { return true }
 func (*Source) Kernel() bool      { return true }
@@ -894,6 +984,8 @@ func (*SelectEntry) Kernel() bool { return true }
 func (*SortKey) Kernel() bool     { return true }
 func (*Alias) Kernel() bool       { return false }
 func (*Sum) Kernel() bool         { return false }
+func (*Stream) Kernel() bool      { return true }
+func (*Event) Kernel() bool       { return true }
 func (*Distinct) Kernel() bool    { return false }
 func (n *Const) Kernel() bool     { return collectionType(n.Type) }
 func (*Contract) Kernel() bool    { return false }
@@ -929,18 +1021,30 @@ func collectionType(t Type) bool {
 	return false
 }
 
-// Kernel reports whether a match is a kernel form, where a member arm and a none arm select an outcome of a fallible subject, because the kernel has no match over a nullable value and tests presence by a comparison with none.
+// Kernel reports whether a match is a kernel form, where a member arm and a none arm select an outcome of a fallible subject, because the kernel has no match over a nullable value and tests presence by a comparison with none, and where an arm that selects one event of a stream is a kernel form on any subject.
 func (n *Match) Kernel() bool {
 	switch n.Subject.(type) {
 	case nil, *Prim, *Format, *IndexRead, *Slice, *Call, *MethodCall, *ServiceCall, *QueryCall, *DotMember, *Wait:
 		return true
 	}
 	for _, a := range n.Arms {
-		if a.Kind == TypedArm || a.Kind == NoneArm {
+		if a.Kind == TypedArm && !EventType(a.Type) || a.Kind == NoneArm {
 			return false
 		}
 	}
 	return true
+}
+
+// EventType reports whether a written type is the type of a value of one event of a stream, which the name of the stream, the stream suffix, and the name of the event state.
+func EventType(t Type) bool {
+	n, ok := t.(*Named)
+	return ok && strings.Contains(n.Name, Emits.String()) && !strings.HasSuffix(n.Name, Emits.String())
+}
+
+// StreamType reports whether a written type is the type of a value of a stream, whose name ends with the stream suffix.
+func StreamType(t Type) bool {
+	n, ok := t.(*Named)
+	return ok && strings.HasSuffix(n.Name, Emits.String())
 }
 
 func (*Lit) Kernel() bool        { return true }
@@ -969,13 +1073,15 @@ func (*Slice) Kernel() bool       { return true }
 func (*Create) Kernel() bool      { return true }
 func (*Lookup) Kernel() bool      { return true }
 func (*ServiceCall) Kernel() bool { return true }
+func (*Publish) Kernel() bool     { return true }
+func (*Endpoint) Kernel() bool    { return true }
 func (*QueryCall) Kernel() bool   { return true }
 func (*Ternary) Kernel() bool     { return false }
 func (*Coalesce) Kernel() bool    { return false }
 func (*Logical) Kernel() bool     { return true }
 func (*Chain) Kernel() bool       { return false }
 func (*DotMember) Kernel() bool   { return false }
-func (*GetOrCreate) Kernel() bool { return false }
+func (*GetOrCreate) Kernel() bool { return true }
 func (*Send) Kernel() bool        { return true }
 func (*SendArm) Kernel() bool     { return true }
 func (*Wait) Kernel() bool        { return true }

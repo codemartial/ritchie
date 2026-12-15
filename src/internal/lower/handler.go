@@ -63,7 +63,7 @@ func (l *lowerer) inlineDeclaration(s *syntax.Handled, d *syntax.VarDecl) []synt
 	var out []syntax.Stmt
 	var targets []syntax.Expr
 	for i, t := range d.Targets {
-		out = append(out, &syntax.VarDecl{Origin: d.Origin, Targets: []*syntax.VarTarget{{Origin: t.Origin, Type: l.erase(t.Type), Name: t.Name}}})
+		out = append(out, &syntax.VarDecl{Origin: d.Origin, Targets: []*syntax.VarTarget{{Origin: t.Origin, Type: l.erase(t.Type), Name: t.Name, Implied: t.Implied}}})
 		targets = append(targets, name(t.Origin, t.Name))
 		l.declare(t.Name, types[i])
 	}

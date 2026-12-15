@@ -2,7 +2,7 @@ package syntax
 
 import "testing"
 
-func TestThePrinterWritesEachProgramInItsStatedCanonicalLayout(t *testing.T) {
+func TestPrinterWritesCanonicalLayout(t *testing.T) {
 	tests := []struct {
 		fact  string
 		input string

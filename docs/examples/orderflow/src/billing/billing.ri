@@ -1,0 +1,65 @@
+Billing~> {
+    Paid { Int order }
+    PaymentFailed { Int order }
+}
+
+$Account {
+    unique String customer
+    Decimal balance
+}
+
+// The event commits with the charge.
+$Account.charge(Int order, Decimal total) {
+    if self.balance < total {
+        Billing~>PaymentFailed { order: order }
+        return
+    }
+    self.balance -= total
+    Billing~>Paid { order: order }
+}
+
+$Account.deposit(Decimal amount) -> Decimal {
+    self.balance += amount
+    return self.balance
+}
+
+$Account.balance() -> Decimal {
+    return self.balance
+}
+
+@Billing {}
+
+// A customer without an account cannot pay.
+@Billing.charge(Reserved e) \
+    <~ inventory::Inventory {
+    $Account a = $Account[
+        customer: e.customer
+    ] handle {
+        NotFound! => {
+            Billing~>PaymentFailed {
+                order: e.order
+            }
+            return
+        }
+    }
+    a.charge(e.order, e.total)
+}
+
+// The first call opens the account.
+@Billing.open(String customer, Decimal balance) {
+    $Account[customer: customer] \
+        else create $Account { balance: balance }
+}
+
+@Billing.deposit(
+    String customer,
+    Decimal amount
+) -> Decimal {
+    return $Account[customer: customer] \
+        .deposit(amount)
+}
+
+@Billing.balance(String customer) -> Decimal {
+    return $Account[customer: customer].balance()
+}
+

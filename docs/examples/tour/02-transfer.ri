@@ -1,0 +1,42 @@
+// One transaction changes several accounts.
+Short!
+
+$Account { Int balance = 0 }
+
+$Account.balance() -> Int {
+    return self.balance
+}
+
+$Account.pay(
+    $Account to, Int amount
+) -> none | Short! {
+    if amount > self.balance {
+        return Short!
+    }
+    self.balance -= amount
+    to.balance += amount
+}
+
+// A shortfall in one payment aborts them all.
+$Account.share(
+    $Account[] others, Int each
+) -> none | Short! {
+    for to in others {
+        self.pay(to, each)
+    }
+}
+
+main() {
+    $Account ada = create $Account {
+        balance: 100
+    }
+    $Account bob = create $Account {}
+    $Account cy = create $Account {}
+    ada.pay(bob, 30)
+    ada.share([bob, cy], 40) handle {
+        Short! => print("share refused")
+    }
+    print(ada.balance())
+    print(bob.balance())
+    print(cy.balance())
+}

@@ -3,6 +3,7 @@
 package syntax
 
 import (
+	"fmt"
 	"strconv"
 
 	"ritchie.dev/internal/diagnostics"
@@ -21,6 +22,9 @@ type parser struct {
 	pattern     bool
 	speculating int
 	depth       int
+	marking     bool
+	marked      []string
+	implied     int
 }
 
 // bailout is the panic value that abandons the statement being parsed after its diagnostic.
@@ -245,7 +249,7 @@ func (p *parser) misnamedLocal() {
 // isTypeClass reports whether a token class names a type, a type parameter, a query, or an error.
 func isTypeClass(k Kind) bool {
 	switch k {
-	case TypeParam, TypeName, EntityType, ServiceType, ProjectionType, QueryName, ErrorType:
+	case TypeParam, TypeName, EntityType, ServiceType, ViewType, QueryName, ErrorType:
 		return true
 	}
 	return false
@@ -302,7 +306,7 @@ func (p *parser) statements() []Stmt {
 			}
 			s = &Bad{p.org(start, BadNode)}
 		}
-		stmts = append(stmts, s)
+		stmts = append(stmts, p.obtained(s)...)
 		p.skipNewlines()
 	}
 	return stmts
@@ -378,7 +382,7 @@ func (p *parser) optionalLabel() string {
 	switch t := p.tok(); t.Kind {
 	case Variable:
 		return p.next().Text
-	case TypeParam, Constant, TypeName, EntityType, ServiceType, ProjectionType, QueryName, ErrorType:
+	case TypeParam, Constant, TypeName, EntityType, ServiceType, ViewType, QueryName, ErrorType:
 		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a loop label must be a VARIABLE name; "+diagnostics.Code(t.Text)+" is a name of another class")
 	}
 	return ""
@@ -387,7 +391,7 @@ func (p *parser) optionalLabel() string {
 // startsExpr reports whether a token can begin an expression.
 func startsExpr(t Token) bool {
 	switch t.Kind {
-	case Variable, TypeParam, Constant, TypeName, EntityType, ServiceType, ProjectionType, QueryName, ErrorType,
+	case Variable, TypeParam, Constant, TypeName, EntityType, ServiceType, ViewType, QueryName, ErrorType,
 		IntLit, FloatLit, StringLit, RawStringLit, BytesLit, RawBytesLit, FStringLit, DurationLit, DateLit, TimeLit, DateTimeLit,
 		KwTrue, KwFalse, KwNone, KwSelf, KwCreate, KwNot, Minus, LParen, LBracket:
 		return true
@@ -425,6 +429,9 @@ func (p *parser) armFollows() bool {
 
 func (p *parser) simpleStatement() Stmt {
 	start := p.pos
+	if p.publishAhead() {
+		return p.publish()
+	}
 	if t, ok := p.tryType(); ok {
 		if p.at(Constant) && p.peek(1).Kind == Comma {
 			return p.varDecl(start, t)
@@ -464,7 +471,7 @@ func (p *parser) simpleStatement() Stmt {
 		_, sent = w.X.(*Send)
 	}
 	switch x.(type) {
-	case *Call, *MethodCall, *ServiceCall, *QueryCall, *GetOrCreate, *Send:
+	case *Call, *MethodCall, *ServiceCall, *QueryCall, *GetOrCreate, *Create, *Send, *Publish:
 	default:
 		if sent {
 			break
@@ -583,7 +590,23 @@ func (p *parser) initialized(name Token) {
 // varTarget parses one target whose name has the kind of the first target of its declaration.
 func (p *parser) varTarget(start int, t Type, kind Kind) *VarTarget {
 	name := p.expect(kind).Text
-	return &VarTarget{Origin: p.org(start, VarDeclStmt), Type: t, Name: name}
+	return p.discarding(&VarTarget{Origin: p.org(start, VarDeclStmt), Type: t, Name: name})
+}
+
+// discarding gives a target with the name _ a name of its own, so that a scope holds any number of such targets and no expression reads one.
+func (p *parser) discarding(t *VarTarget) *VarTarget {
+	t.Implied = t.Name == Discarded
+	t.Name = p.distinct(t.Name)
+	return t
+}
+
+// distinct returns the name of a variable, or a new name for the name _.
+func (p *parser) distinct(name string) string {
+	if name != Discarded {
+		return name
+	}
+	p.implied++
+	return fmt.Sprintf("d%d_", p.implied)
 }
 
 // initializer parses a leading-dot member or an expression.
@@ -632,14 +655,15 @@ func (p *parser) forStmt(start int, label string) Stmt {
 		return &For{Origin: p.org(start, ForStmt), Label: label, Body: body}
 	}
 	if p.iteratorAhead() {
-		vars := []string{p.next().Text}
+		vars := []string{p.distinct(p.next().Text)}
 		for p.got(Comma) {
-			vars = append(vars, p.expect(Variable).Text)
+			vars = append(vars, p.distinct(p.expect(Variable).Text))
 		}
 		p.expect(KwIn)
 		src := p.expr()
 		body := p.block()
-		return &IterFor{Origin: p.org(start, IterForStmt), Label: label, Vars: vars, Source: src, Body: body}
+		loop := &IterFor{Origin: p.org(start, IterForStmt), Label: label, Vars: vars, Source: src, Body: body}
+		return p.cursorLoop(loop)
 	}
 	p.misnamedLoop()
 	cond := p.expr()
@@ -771,7 +795,7 @@ func (p *parser) typedPattern() ([]*VarTarget, bool) {
 			break
 		}
 		name := p.next().Text
-		targets = append(targets, &VarTarget{Origin: p.org(targetStart, ArmNode), Type: t, Name: name})
+		targets = append(targets, p.discarding(&VarTarget{Origin: p.org(targetStart, ArmNode), Type: t, Name: name}))
 		if p.at(FatArrow) {
 			return targets, true
 		}

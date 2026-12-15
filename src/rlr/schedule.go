@@ -47,8 +47,32 @@ func (s *Scope) halted() bool {
 	}
 }
 
+// Ended returns the failure of an invocation that its budget or a cancel signal has ended, as a call that the invocation does not send returns it, and nil for an invocation that still executes.
+func (s *Scope) Ended(mutates bool) error {
+	if s == nil || !s.halted() {
+		return nil
+	}
+	return failureOf(mesh.Expired(), mutates)
+}
+
 // Invocation is the record a generated routine carries so that it can call services as part of its own invocation.
 type Invocation = *Scope
+
+// Identity returns the identity of the interaction that the invocation of the scope executes, which is empty for an invocation that cannot mutate and for no scope.
+func (s *Scope) Identity() string {
+	if s == nil || s.inv == nil {
+		return ""
+	}
+	return s.inv.Identity
+}
+
+// Cause returns the identity of the invocation that issued the invocation of the scope, which is empty for no scope.
+func (s *Scope) Cause() string {
+	if s == nil || s.inv == nil {
+		return ""
+	}
+	return s.inv.Cause
+}
 
 // Call sends one remote call and waits for its outcome, where a halted scope does not send the call and its outcome is that of a call that was not sent.
 func (s *Scope) Call(dst Locator, method string, mutates bool, args []any) ([]any, error) {

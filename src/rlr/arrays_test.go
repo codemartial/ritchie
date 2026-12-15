@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestGeneralSlicesAreIndependentAndChecked(t *testing.T) {
+func TestGeneralSlicesIndependentChecked(t *testing.T) {
 	xs := []int64{1, 2, 3}
 	sub := must(Slice(xs, 0, 2))
 	sub[0] = 9

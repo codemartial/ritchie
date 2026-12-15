@@ -2,7 +2,7 @@ package rlr
 
 import "testing"
 
-func TestEqualSlicesComparesLengthThenElements(t *testing.T) {
+func TestEqualSlicesLengthThenElements(t *testing.T) {
 	eqInt := func(a, b int64) bool { return a == b }
 	tests := []struct {
 		name string

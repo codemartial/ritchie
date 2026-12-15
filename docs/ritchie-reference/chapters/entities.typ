@@ -111,13 +111,29 @@ fields collide with an existing instance raises `Duplicate!` (#secref(<entities-
 channel (#secref(<errors-runtime-failures>)). An instance, once
 created, is only ever changed through its methods.
 
-A `create` expression inside an entity method body, instance-level or
-type-level, joins the invocation's transaction instead. The new
-instance is buffered like any other write and becomes durable at the
-invocation's commit; if the invocation aborts, nothing was created. Its
-id is minted once per invocation, so transparent re-execution reuses it
-(#secref(<entities-methods-and-transactions>)). A type-level creation method is one transaction over the
-instances it creates and touches.
+A `create` expression in the body of a type-level method of its own
+entity joins the invocation's transaction instead. The new instance is
+buffered like any other write and becomes durable at the invocation's
+commit together with the events that the method publishes. If the
+invocation aborts, nothing was created and nothing was published. The id
+is minted once per invocation, so transparent re-execution reuses it
+(#secref(<entities-methods-and-transactions>)). The failures of the
+commit, such as `Duplicate!`, are raised at the call of the method.
+
+```ritchie
+$Order.open(Int number) -> $Order {
+    $Order o = create $Order { number: number }
+    Orders~>Placed { number: number }
+    return o
+}
+```
+
+A creation method creates one instance and changes no existing instance.
+Its participants are read only. A type-level method that creates no
+instance publishes no event, because the created instance gives an event
+its ordering key. A `create` expression in an instance method, in a
+closure of an entity method, or for another entity type is a compile
+error (`limit.unsupported-syntax`).
 
 == Unique keys
 <entities-unique-keys>
@@ -189,8 +205,8 @@ Both forms are remote operations and can fail on either channel
   , kind: table
   )
 
-A lookup that finds nothing is a failure, not an absent value -- the
-result type is `$Type`. There is no creation on the read
+A lookup in brackets that finds nothing is a failure, not an absent
+value -- the result type is `$Type`. There is no creation on the read
 path: a missed lookup raises, it does not mint. Handle the miss where it
 has meaning:
 
@@ -199,6 +215,23 @@ $Account acct = $Account[payerId] handle {
     NotFound! => return RejectedPayment! { reason: "unknown payer" }
 }
 ```
+
+=== Lookup of an instance that may be absent
+Two further forms take the same key and do not raise `NotFound!`. `get`
+returns a nullable reference, which is `none` when no instance has the
+key, and `has` returns whether an instance has it. They correspond to
+`d.get(k)` and `has(d, k)` of a dictionary:
+
+```ritchie
+$Order? o = $Order.get(number: n)     // by a unique field
+$Order? p = $Order.get(id)            // by id (an $Order#)
+Bool known = has($Order, number: n)
+```
+
+Both forms are module-private and can raise `Unavailable!`. The instance
+can be archived or created after the lookup returns, so a method called
+on the reference can still raise `NotFound!`. The name `get` is reserved
+on every entity type, and a type-level method cannot declare it.
 
 === Get or create
 The two-step \"look up, create on `NotFound!`\" is not atomic: a
@@ -313,7 +346,8 @@ to the value-mutation rule for structs (#link(<chap-types>)[Types]).
 
 A method either uses `self` (an instance method, called on a reference)
 or does not (a type-level method, such as a creation method, called on
-the type). Like any function, an entity or service method may declare an
+the type). Only a written `self` in the body makes a method an instance
+method. Like any function, an entity or service method may declare an
 error set in its return signature (#secref(<errors-the-checked-error-contract>)).
 
 === The participant set

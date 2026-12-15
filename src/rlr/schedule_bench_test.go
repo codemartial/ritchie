@@ -5,7 +5,7 @@ package rlr
 
 import "testing"
 
-func BenchmarkABodyThatIsStartedAndWaitedForAtOnce(b *testing.B) {
+func BenchmarkStartAndWaitAtOnce(b *testing.B) {
 	g := Open(clientScope())
 	defer g.Cancel()
 	b.ReportAllocs()

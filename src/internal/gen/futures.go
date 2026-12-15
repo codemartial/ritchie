@@ -102,7 +102,7 @@ func (f *fn) joinAll() {
 
 // leave writes the exit of the routine with a failure that arose at the statement: the failure of a local operation, or of a call of a callee that ran in place, before which the routine waits as a join does, so that the first failure in the order of creation takes effect in place of the local one, while the failure of a remote call that the routine waited for at its statement leaves at once, because that wait took the earlier reads first.
 func (f *fn) leave(err string, callee *syntax.Func) {
-	if !f.e.remote(callee) {
+	if !f.remote(callee) {
 		f.joinAll()
 	}
 	f.line("%s", f.fail(err))

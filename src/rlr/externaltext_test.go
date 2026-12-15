@@ -20,7 +20,7 @@ func roundTrip[T any](t *testing.T, v T, display func(T) any, d Decoder[T]) (T, 
 	return back, string(data)
 }
 
-func TestEachDecimalSurvivesItsJSONFormWithItsQuantum(t *testing.T) {
+func TestDecimalSurvivesJSONForm(t *testing.T) {
 	for _, text := range []string{
 		"0", "0.00", "0E+3", "1.50", "-1.5", "-0.5", "12", "1E+2", "-1.20E-7",
 		"1234567890123456789012345678901234", "-9.999999999999999999999999999999999E+6144",
@@ -40,7 +40,7 @@ func TestEachDecimalSurvivesItsJSONFormWithItsQuantum(t *testing.T) {
 	}
 }
 
-func TestADecimalRequestReadsTheToNumberGrammar(t *testing.T) {
+func TestDecimalReadsToNumberGrammar(t *testing.T) {
 	for raw, want := range map[string]string{
 		`"-1.5"`: "-1.5", `-1.5`: "-1.5", `"-0"`: "0", `-0`: "0", `"1.50"`: "1.50", `1.50`: "1.50",
 		`"+5"`: "5", `".5"`: "0.5", `"5."`: "5", `"1e2"`: "1E+2",
@@ -59,7 +59,7 @@ func TestADecimalRequestReadsTheToNumberGrammar(t *testing.T) {
 	}
 }
 
-func TestEachTemporalValueSurvivesItsExternalText(t *testing.T) {
+func TestTemporalSurvivesExternalText(t *testing.T) {
 	dates := []string{"d2026-10-08", "d0000-01-01", "d9999-12-31", "d+010000-01-01", "d-000001-06-15"}
 	for _, lit := range dates {
 		d, err := ParseDate(lit)
@@ -107,7 +107,7 @@ func TestEachTemporalValueSurvivesItsExternalText(t *testing.T) {
 	}
 }
 
-func TestTheDurationTierFollowsFromTheMagnitude(t *testing.T) {
+func TestDurationTierFollowsMagnitude(t *testing.T) {
 	fine, _ := ReadDuration("4611686018.426999999s")
 	coarse, _ := ReadDuration("4611686018.427s")
 	if fine.Coarse() || !coarse.Coarse() {
@@ -165,7 +165,7 @@ func TestATemporalRequestReadsTheRFC3339Forms(t *testing.T) {
 	}
 }
 
-func TestEachRepresentationThatTheBackendEmitsHasADecoderAndAnEncoder(t *testing.T) {
+func TestEmittedRepresentationsRoundTrip(t *testing.T) {
 	type node struct{ v int64 }
 	plainNode := func(n node) any { return n.v }
 	decodeNode := func(in *Tokens) (node, error) { v, err := DecodeInt[int64](in); return node{v}, err }

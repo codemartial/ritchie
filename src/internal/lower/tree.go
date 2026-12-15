@@ -42,7 +42,7 @@ func rebuild(x syntax.Expr, f func(syntax.Expr) (syntax.Expr, bool), g func(*syn
 		return out, changed
 	}
 	switch x := x.(type) {
-	case *syntax.Lit, *syntax.Name, *syntax.Self:
+	case *syntax.Lit, *syntax.Name, *syntax.Self, *syntax.Endpoint:
 		return x
 	case *syntax.Prim:
 		if ys, changed := exprs(x.Args); changed {
@@ -74,12 +74,45 @@ func rebuild(x syntax.Expr, f func(syntax.Expr) (syntax.Expr, bool), g func(*syn
 		recv := sub(x.Receiver)
 		as, changed := args(x.Args)
 		if changed || recv != x.Receiver {
-			return &syntax.MethodCall{Origin: x.Origin, Receiver: recv, Name: x.Name, Args: as, Kind: x.Kind}
+			return &syntax.MethodCall{Origin: x.Origin, Receiver: recv, Name: x.Name, Args: as, Kind: x.Kind, Message: x.Message}
 		}
 		return x
 	case *syntax.ServiceCall:
 		if as, changed := args(x.Args); changed {
-			return &syntax.ServiceCall{Origin: x.Origin, Service: x.Service, Name: x.Name, Args: as}
+			return &syntax.ServiceCall{Origin: x.Origin, Service: x.Service, Name: x.Name, Args: as, Message: x.Message}
+		}
+		return x
+	case *syntax.Create:
+		if as, changed := args(x.Args); changed {
+			return &syntax.Create{Origin: x.Origin, Type: x.Type, Args: as}
+		}
+		return x
+	case *syntax.Lookup:
+		if v := sub(x.Value); v != x.Value {
+			return &syntax.Lookup{Origin: x.Origin, Form: x.Form, Type: x.Type, Key: x.Key, Value: v}
+		}
+		return x
+	case *syntax.Publish:
+		v, d := sub(x.Value), x.Delay
+		if d != nil {
+			d = sub(d)
+		}
+		if v != x.Value || d != x.Delay {
+			return &syntax.Publish{Origin: x.Origin, Stream: x.Stream, Value: v, Delay: d, Recurs: x.Recurs}
+		}
+		return x
+	case *syntax.GetOrCreate:
+		v := sub(x.Lookup.Value)
+		as, changed := args(x.Create.Args)
+		if changed || v != x.Lookup.Value {
+			return &syntax.GetOrCreate{Origin: x.Origin,
+				Lookup: &syntax.Lookup{Origin: x.Lookup.Origin, Type: x.Lookup.Type, Key: x.Lookup.Key, Value: v},
+				Create: &syntax.Create{Origin: x.Create.Origin, Type: x.Create.Type, Args: as}, Then: x.Then, Created: x.Created, Flag: x.Flag}
+		}
+		return x
+	case *syntax.QueryCall:
+		if as, changed := args(x.Args); changed {
+			return &syntax.QueryCall{Origin: x.Origin, View: x.View, Name: x.Name, Step: x.Step, Args: as}
 		}
 		return x
 	case *syntax.Closure:
@@ -194,7 +227,7 @@ func (l *lowerer) erase(t syntax.Type) syntax.Type {
 	if canonical == nil {
 		return t
 	}
-	return written(canonical, l.module, t.Where())
+	return written(l.under(canonical), l.module, t.Where())
 }
 
 // indirect reports whether a written type names an alias or a constant length.
@@ -212,7 +245,7 @@ func (l *lowerer) indirect(t syntax.Type) bool {
 			} else {
 				e = l.p.Table.Lookup(nt.Module, nt.Name)
 			}
-			found = found || e != nil && e.Kind == resolve.AliasKind
+			found = found || e != nil && (e.Kind == resolve.AliasKind || e.Kind == resolve.DistinctKind)
 		}
 		return !found
 	})

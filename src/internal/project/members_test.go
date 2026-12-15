@@ -76,7 +76,7 @@ func TestOrphansAndNestedProjectsAreOutside(t *testing.T) {
 	}
 }
 
-func TestOnlyRegularProjectFilesCreateNestedBoundaries(t *testing.T) {
+func TestOnlyProjectFilesNestBoundaries(t *testing.T) {
 	fsys := fstest.MapFS{
 		"app.ritchie.toml":                                 file(),
 		"src/bank/a.ri":                                    file(),
@@ -99,7 +99,7 @@ func TestOnlyRegularProjectFilesCreateNestedBoundaries(t *testing.T) {
 	}
 }
 
-func TestDeclaredRootMayCarryItsOwnProjectFile(t *testing.T) {
+func TestDeclaredRootMayHaveProjectFile(t *testing.T) {
 
 	fsys := fstest.MapFS{
 		"app.ritchie.toml":                   file(),

@@ -20,7 +20,6 @@ type binding struct {
 	value    *Constant
 	decl     syntax.Node
 	param    bool
-	errors   RaiseSet
 	read     bool
 }
 
@@ -86,17 +85,16 @@ type loop struct {
 	inArm     bool
 }
 
-// armContext is the handler arm being walked: the results of the statement it recovers, and the loops outside the handled statement.
+// armContext is the handler arm being walked: the results of the statement it recovers.
 type armContext struct {
 	results   []syntax.Type
 	hasValues bool
-	loops     []*loop
 	outer     *armContext
 	noop      bool
 	compound  bool
 }
 
-// flow is the one set of flow facts: whether the path is live, the variables definitely assigned, the variables that a store has definitely given a value since the start of the innermost brace handler arm, the nullable paths known present, for each path that a store, a call, or a join removed the origin that removed it, and the edge that the facts reach a join by.
+// flow is the one set of flow facts, where live reports whether the path is live, assigned holds the variables definitely assigned, stores holds the variables that a store has definitely given a value since the start of the innermost brace handler arm, present holds the nullable paths known present, lost gives for each path that a store, a call, or a join removed the origin that removed it, and why is the edge that the facts reach a join by.
 type flow struct {
 	live     bool
 	assigned map[*binding]bool

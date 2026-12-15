@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"ritchie.dev/internal/builtin"
 	"ritchie.dev/internal/diagnostics"
 	"ritchie.dev/internal/source"
 	"ritchie.dev/internal/syntax"
@@ -267,6 +268,11 @@ func (r *reader) entry(i, le int) {
 	if !isVariableName(key) {
 		r.report(diagnostics.ProjectInvalidModuleName, ks, ke,
 			fmt.Sprintf("module name %q is not a VARIABLE identifier", key))
+		return
+	}
+	if builtin.Module(key) {
+		r.report(diagnostics.ProjectInvalidModuleName, ks, ke,
+			fmt.Sprintf("%q is the name of a standard module, and a module of the project must have another name", key))
 		return
 	}
 	j = skipBlank(r.data, j+1, le)

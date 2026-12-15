@@ -25,8 +25,6 @@ import (
 	"ritchie.dev/rlr"
 )
 
-const goMod = "module ritchie.dev\n\ngo 1.27\n"
-
 const executableCacheLimit = 6 << 30
 
 // cacheDir returns the ritchie directory under XDG_CACHE_HOME when that is an absolute path and under the user cache directory of the host otherwise, or no directory when the host has none.
@@ -53,7 +51,7 @@ func build(set *sourceSet) (string, string, error) {
 		return "", "", err
 	}
 	key := sha256.New()
-	fmt.Fprintf(key, "%s\n%s\n", runtime.Version(), goMod)
+	fmt.Fprintf(key, "%s\n", runtime.Version())
 	write := func(name string, data []byte) error {
 		fmt.Fprintf(key, "%s %d\n", name, len(data))
 		key.Write(data)
@@ -83,7 +81,10 @@ func build(set *sourceSet) (string, string, error) {
 		err = write("target.go", set.target)
 	}
 	if err == nil {
-		err = write("go.mod", []byte(goMod))
+		err = write("go.mod", ritchie.ModuleFile)
+	}
+	if err == nil {
+		err = write("go.sum", ritchie.ModuleSums)
 	}
 	if err == nil {
 		err = write("main.go", set.gosrc)

@@ -98,6 +98,7 @@ func TestWorkersStayWithinCapacity(t *testing.T) {
 			<-gate
 			return mesh.AppResponse{}
 		}})
+		rt.Attempts = 1
 		client := rt.Client(time.Minute)
 		var admitted []mesh.Pending
 		for range 3 {
@@ -246,7 +247,7 @@ func TestCallerMutationDoesNotReachTheCallee(t *testing.T) {
 	}
 }
 
-func TestExpiredRequestIsDeclinedAndLeavesNothing(t *testing.T) {
+func TestExpiredRequestLeavesNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := make(chan struct{})
 		started := make(chan struct{}, 100)
@@ -326,7 +327,7 @@ func (s gatedSink) Record(rec mesh.Record) {
 	}
 }
 
-func TestResponseIsRecordedBeforeTheCallerReceivesIt(t *testing.T) {
+func TestResponseRecordedBeforeDelivery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sink := gatedSink{recording: make(chan struct{}), release: make(chan struct{})}
 		rt := host(Config{Sink: sink}, map[string]mesh.Handler{"echo": echo})

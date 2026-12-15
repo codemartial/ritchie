@@ -1,0 +1,16 @@
+order 4: not accepted
+order 1: SHIPPED
+order 2: REJECTED_STOCK
+order 3: REJECTED_PAYMENT
+order 5: REJECTED_PAYMENT
+order 6: SHIPPED
+stock widget: 2
+stock gadget: 1
+balance ada: 40.00
+balance bob: 5.00
+balance dee: 40.00
+REJECTED_PAYMENT: 2
+REJECTED_STOCK: 1
+SHIPPED: 2
+revenue ada: 60.00
+revenue dee: 10.00

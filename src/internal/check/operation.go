@@ -26,7 +26,7 @@ type Conversion struct {
 	From, To syntax.Type
 }
 
-// Operation is the resolved form of one built-in call: the row that the typer selected, the types that it bound to the letters of the row's signature, the variant of the row that the classes of its element type select, and the conversion of each argument.
+// Operation is the resolved form of one built-in call, which holds the row that the typer selected with the types that it bound to the letters of the row's signature, the variant of the row that the classes of its element type select, and the conversion of each argument.
 type Operation struct {
 	Row       *builtin.Row
 	Bindings  map[string]syntax.Type

@@ -1,0 +1,77 @@
+routes() {
+    r::@Gateway.external(
+        orders::@Orders.place)
+    r::@Gateway.external(
+        billing::@Billing.deposit)
+    r::@Gateway.external(
+        billing::@Billing.balance)
+    r::@Gateway.external(
+        inventory::@Inventory.available)
+    r::@Gateway.external(
+        fulfilment::@Fulfilment.state)
+    r::@Gateway.external(
+        fulfilment::@Fulfilment.inState)
+    r::@Gateway.external(
+        fulfilment::@Fulfilment.summary)
+    r::@Gateway.external(
+        fulfilment::@Fulfilment.revenue)
+}
+
+// The order may not have reached fulfilment.
+settle(Int order) -> fulfilment::State {
+    for {
+        r::Clock.sleep(10ms)
+        fulfilment::State s = \
+            fulfilment::@Fulfilment.state(order)
+        if s.final() {
+            return s
+        }
+    } handle {
+        NotFound! => continue
+    }
+}
+
+main() {
+    routes()
+    inventory::@Inventory.stock("widget", 5)
+    inventory::@Inventory.stock("gadget", 1)
+    billing::@Billing.open("ada", 100.00)
+    billing::@Billing.open("bob", 5.00)
+    billing::@Billing.open("dee", 50.00)
+    orders::@Orders.place(
+        4, "ada", "widget", 0, 0.00) handle {
+        orders::Invalid! e => print(
+            f"order {e.order}: not accepted")
+    }
+    orders::@Orders.place(
+        1, "ada", "widget", 2, 60.00)
+    orders::@Orders.place(
+        2, "ada", "gadget", 2, 30.00)
+    orders::@Orders.place(
+        3, "bob", "gadget", 1, 20.00)
+    orders::@Orders.place(
+        5, "cy", "widget", 1, 10.00)
+    orders::@Orders.place(
+        6, "dee", "widget", 1, 10.00)
+    for order in [1, 2, 3, 5, 6] {
+        print(f"order {order}: {settle(order)}")
+    }
+    for item in ["widget", "gadget"] {
+        Int quantity = \
+            inventory::@Inventory.available(item)
+        print(f"stock {item}: {quantity}")
+    }
+    for customer in ["ada", "bob", "dee"] {
+        Decimal balance = \
+            billing::@Billing.balance(customer)
+        print(f"balance {customer}: {balance}")
+    }
+    for line in \
+        fulfilment::@Fulfilment.summary() {
+        print(line)
+    }
+    for line in \
+        fulfilment::@Fulfilment.revenue() {
+        print(f"revenue {line}")
+    }
+}

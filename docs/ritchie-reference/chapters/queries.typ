@@ -1,8 +1,8 @@
 #import "../prelude.typ": horizontalrule, idx, secref
 
-= Projections and Queries
+= Views and Queries
 <chap-queries>
-A program's read model: projections -- the named row shapes the runtime
+A program's read model: views -- the named row shapes the runtime
 derives from committed entity state -- and the queries that read them. Both carry the `%` sigil. Identity reads and
 mutation are in #link(<chap-entities>)[Entities].
 
@@ -10,9 +10,9 @@ mutation are in #link(<chap-entities>)[Entities].
 <queries-the-read-model>
 #idx("read model")
 The `%` sigil marks derived reads, as `$` marks transactional entity
-access. A projection, `%Order`, is a row shape over committed state. A
+access. A view, `%Order`, is a row shape over committed state. A
 query, `%bigWest()`, reads one or more sources and returns rows of a
-projection. The sigil tells the reader the consistency model: everything
+view. The sigil tells the reader the consistency model: everything
 under `%` is read-only and eventually consistent, and a result reflects
 some recent committed state of each source, possibly lagging the latest
 writes. Everything under `$` is transactional.
@@ -28,10 +28,10 @@ the only mutation surface and entity field privacy is untouched.
 Within the module that owns an entity, the entity's full schema is
 visible. Module code queries any field of its own entities with no
 declaration: an entity type is a legal source (#secref(<queries-queries-and-clauses>)), and the
-implicit projection `%T` covers its fields (#secref(<queries-projections>)).
+implicit view `%T` covers its fields (#secref(<queries-views>)).
 
 ```ritchie
-// orders module -- no projection declaration is needed to query own entities
+// orders module -- no view declaration is needed to query own entities
 %openOrders() -> %Order {
     from  $Order o
     where o.status == OrderStatus.OPEN
@@ -39,9 +39,9 @@ implicit projection `%T` covers its fields (#secref(<queries-projections>)).
 ```
 
 Across modules, entity fields are not visible and entities are not
-queryable. A module shares a view of its state by declaring and
-exporting a projection, a named row shape over its entities. A query in
-another module names that projection as its source. Projection column
+queryable. A module shares part of its state by declaring and
+exporting a view, a named row shape over its entities. A query in
+another module names that view as its source. View column
 names are independent of the storage field names, so the owner renames
 internal fields without breaking consumers.
 
@@ -52,23 +52,23 @@ internal fields without breaking consumers.
     select { number: o.number, total: o.total }
 }
 
-// billing module: name the exported projection as a source
+// billing module: name the exported view as a source
 %bigOrders(Decimal floor) -> orders::%OrderLine {
     from  orders::%OrderLine l
     where l.total > floor
 }
 ```
 
-The two query forms divide publication. A query method on a projection
-is declared by the projection's owner and is callable from any module.
+The two query forms divide publication. A query method on a view
+is declared by the view's owner and is callable from any module.
 A free-form query is private to the module that declares it, like a free
 function. A consumer composes its own free-form queries over any
-projection it can see, while the owner curates the named read API.
+view it can see, while the owner curates the named read API.
 
-A projection may expose an identity column of type `$Type#`. The
+A view may expose an identity column of type `$Type#`. The
 identity lets a consumer correlate rows or pass an instance's identity
 back to an owner service; it does not expose the entity reference,
-lookup, or methods. An explicit projection's type and columns are public.
+lookup, or methods. An explicit view's type and columns are public.
 
 ```ritchie
 // invoiceId identifies the entity without granting entity access.
@@ -88,33 +88,33 @@ billing::@Invoices.applyLateFee(r.invoiceId, today)
 
 Visibility is a compile-time rule and does not affect consistency. Every
 query is eventually consistent, whether it reads the owner's full
-schema or an exported projection. Within the owner, identity reads --
+schema or an exported view. Within the owner, identity reads --
 `$Type[id]`, `$Type[key: value]`, and entity methods -- are transactional
 (#link(<chap-entities>)[Entities]). In production environments,
 serving queries typically adds no conflict and no latency to entity
 transactions. The `unique` constraint is the exception, committing
 atomically with the write.
 
-== Projections
-<queries-projections>
-#idx("projection")
-A projection is a record type used to query entity data in bulk. A
-projection name is capitalised, like `%Order`. A query returns a
-projection (#secref(<queries-queries-and-clauses>)), and the caller iterates the result to read its
+== Views
+<queries-views>
+#idx("view")
+A view is a record type used to query entity data in bulk. A
+view name is capitalised, like `%Order`. A query returns a
+view (#secref(<queries-queries-and-clauses>)), and the caller iterates the result to read its
 rows, one record at a time.
 
-=== The implicit projection
-Every entity implies a projection. For an entity `$Order`, the
-projection `%Order` exists in the owning module with no declaration. Its
+=== The implicit view
+Every entity implies a view. For an entity `$Order`, the
+view `%Order` exists in the owning module with no declaration. Its
 columns are the entity's declared fields plus an `id` column of type
-`$Order#`, the entity's identity (#secref(<entities-identity>)). The implicit projection is pure data, carries no reference
+`$Order#`, the entity's identity (#secref(<entities-identity>)). The implicit view is pure data, carries no reference
 column, and is private to the owning module.
 The owner reaches an instance from a row with `$Order[row.id]`, paying
 one lookup per instance it acts on. An owner that wants to act in bulk,
-or to share rows, declares an explicit projection.
+or to share rows, declares an explicit view.
 
-=== Sourced projections
-A sourced projection derives its rows from a source. Its body holds
+=== Sourced views
+A sourced view derives its rows from a source. Its body holds
 exactly two clauses, `from` and `select`. The `from` clause names the
 source and introduces a source variable that ranges over the
 source's rows. The `select` clause derives and names each column from
@@ -135,19 +135,19 @@ derives it.
 
 A select entry is a source-variable field path or arithmetic over numeric field
 paths (#secref(<queries-select-and-rows>)). An entity source variable itself and any other expression of
-entity-reference type are not projection columns. Select `i.id` to
-publish the scalar identity instead. A sourced projection has no
+entity-reference type are not view columns. Select `i.id` to
+publish the scalar identity instead. A sourced view has no
 `where`, `sort`, `limit`, or parameters. Its extent is every row of the
 source, mapped. Filtering is a query's work (#secref(<queries-queries-and-clauses>)).
 
-A sourced projection may source another projection. The source chain
+A sourced view may source another view. The source chain
 must be acyclic.
 
-=== Bare projections
-A bare projection declares typed columns and nothing else. It is a row
+=== Bare views
+A bare view declares typed columns and nothing else. It is a row
 shape with no dataset behind it. A query with a `select` clause names a
-bare projection as its return type and builds its rows (#secref(<queries-select-and-rows>)). A
-bare projection is excluded from `from` clauses.
+bare view as its return type and builds its rows (#secref(<queries-select-and-rows>)). A
+bare view is excluded from `from` clauses.
 
 ```ritchie
 %Exposure {
@@ -156,12 +156,12 @@ bare projection is excluded from `from` clauses.
 }
 ```
 
-A projection declaration is a definition, not storage. The runtime
+A view declaration is a definition, not storage. The runtime
 promises no dataset behind it, and a program cannot observe whether one
 exists. Derived data that must persist is written into entities (#secref(<queries-boundaries>)).
 
-=== Projection methods
-A projection method is a query over the projection's extent. Its body
+=== View methods
+A view method is a query over the view's extent. Its body
 is a clause block, and it returns the receiver's rows, so the return
 type is not written.
 
@@ -174,8 +174,8 @@ type is not written.
 }
 ```
 
-A query method on a bare projection carries a `select` clause that
-builds the receiver's rows, since a bare projection has no extent of
+A query method on a bare view carries a `select` clause that
+builds the receiver's rows, since a bare view has no extent of
 its own.
 
 == Queries and clauses
@@ -183,10 +183,10 @@ its own.
 #idx("select", code: true)
 #idx("query")
 #idx("clause")
-A query reads one or more sources and returns the rows of a projection.
+A query reads one or more sources and returns the rows of a view.
 It comes in two forms. A free-form query stands alone, is private to its
 module, and writes its return type. A method-form query is declared on a
-projection and returns the receiver's rows, so it leaves the return
+view and returns the receiver's rows, so it leaves the return
 type unwritten. In both forms the parameter list holds exactly what
 callers pass.
 
@@ -199,7 +199,7 @@ callers pass.
     limit 50
 }
 
-// method form: the same body declared on a projection. The receiver
+// method form: the same body declared on a view. The receiver
 // is the return type, so it is not written.
 %Order.bigWest(Decimal floor) { ... }
 ```
@@ -291,7 +291,7 @@ against a `T[]` (`i.region in regions`).
 Inside the owning module, a reference-typed operand compares against a
 reference of its own type, so `o.customer == cust` holds when `cust` is
 a `$Customer` naming the same instance. A source variable over an entity source
-is itself a reference operand (`o == target`). Public projections carry
+is itself a reference operand (`o == target`). Public views carry
 the corresponding `$Customer#` identity instead. Identity values compare
 only with the same branded identity type; identities of different entity
 types and bare `UUId` values do not interchange.
@@ -321,7 +321,7 @@ rather than read from a clock.
 <queries-select-and-rows>
 #idx("row")
 A query with a `select` clause builds its own rows. Its return type
-names a projection, and `select` builds one row per result in literal
+names a view, and `select` builds one row per result in literal
 form, positional or named, with the type name omitted. The return type
 pins the row shape, through the declared return of a free form and
 through the receiver of a method form.
@@ -337,7 +337,7 @@ through the receiver of a method form.
 
 A select entry is a source-variable field path, an aggregate (#secref(<queries-aggregates-and-grouping>)), or
 arithmetic over numeric field paths, parameters, and literals. An entry
-of entity-reference type is rejected as a projection column. Selecting
+of entity-reference type is rejected as a view column. Selecting
 the reference's `id` produces its public identity value instead
 (#secref(<queries-visibility>)).
 
@@ -367,7 +367,7 @@ result by its keys, and where those keys tie, the order breaks on the
 result's primary key when it has one -- an entity-sourced row's
 identity, or a grouped row's group keys -- so a sorted query over such
 rows is deterministic. A result with no primary key, such as a
-bare-projection `select` without an id column, leaves remaining ties in
+bare-view `select` without an id column, leaves remaining ties in
 unspecified order. Name enough `sort` keys to be unique where a total
 order matters.
 
@@ -466,7 +466,7 @@ plain code.
 #idx("join")
 A query may read several sources at once. The `from` clause then introduces
 one variable per source, comma-separated, and any source that is legal
-alone is legal here, so own entities, visible projections, and mixtures
+alone is legal here, so own entities, visible views, and mixtures
 of the two all combine. A multi-source body requires a `select` clause,
 because no single source's row shape can stand as the result.
 
@@ -504,7 +504,7 @@ may itself stand as a group key, which groups by identity.
 ```
 
 Outside the owning module, the same join is written over exported
-projections, and identity columns carry the edge
+views, and identity columns carry the edge
 (`v.customerId == u.customerId`).
 
 == Execution and failure
@@ -569,7 +569,7 @@ The read model is derived from committed entity state and delivered as
 rows. Several capabilities sit outside it.
 
 A query reads once. There is no continuous form that watches a
-projection and delivers rows as new commits arrive.
+view and delivers rows as new commits arrive.
 
 Time-series analysis is not covered. Relative-time comparison, such as
 this hour against the same hour a week earlier, windowed rate and
@@ -583,6 +583,6 @@ that needs ordered, stateful processing is done where state lives -- in
 entity methods, or as derived entities written at ingest.
 
 Durable derived data is an entity. A query is a definition over live
-state with no storage of its own (#secref(<queries-projections>)). A derived result that must
+state with no storage of its own (#secref(<queries-views>)). A derived result that must
 persist is written into entities, which persist by the ordinary rules
 and stay under their author's lifecycle control.

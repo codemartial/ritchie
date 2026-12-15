@@ -310,6 +310,22 @@ func NewError(typ ErrorTypeID, payload any) RitchieError {
 	return RitchieError{typ: typ, fields: payload}
 }
 
+// invariantBroken is the payload of the Rejected! that a commit raises when the invariant of an entity is false.
+type invariantBroken struct{}
+
+// InvariantBroken returns the Rejected! of a commit that the invariant of an entity refused, which is a verdict on the invocation, where every other Rejected! reports that the invocation did not execute.
+func InvariantBroken() RitchieError { return NewError(Rejected.TypeID(), invariantBroken{}) }
+
+// Broken reports whether an error is the Rejected! of a commit that the invariant of an entity refused.
+func Broken(err error) bool {
+	e, ok := err.(RitchieError)
+	if !ok {
+		return false
+	}
+	_, broken := e.fields.(invariantBroken)
+	return broken
+}
+
 // Payload is the current error's typed payload record.
 func Payload(e RitchieError) any { return e.fields }
 

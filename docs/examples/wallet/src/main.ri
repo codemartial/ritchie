@@ -1,0 +1,64 @@
+// Runs once, on an empty store.
+play() {
+    @Bank.open("ada", Tier.GOLD)
+    @Bank.open("bob", Tier.BASIC)
+    @Bank.open("cy", Tier.BASIC)
+    @Bank.deposit("ada", 100.00)
+    @Bank.pay("ada", "bob", 30.00)
+    @Bank.pay("bob", "cy", 45.00) handle {
+        Short! e => print(e)
+    }
+    @Bank.pay("bob", "ada", 10.00)
+    @Bank.pay("ada", "cy", 5.00)
+}
+
+// Every reaction to the scenario has committed.
+settled() -> Bool {
+    return (count(%accruing()) == 0
+        and Ledger~>.lag(@Statements.post) == 0
+        and Payments~>.lag(@Receipts.record) == 0
+        and $Wallet~>.lag(@Audits.watch) == 0
+        and count(%notes()) == count(%receipts()))
+}
+
+show(Owner owner) {
+    print(@Bank.line(owner))
+    for line in @Bank.statement(owner) {
+        print(f"  {line}")
+    }
+    for n in %mailbox(owner) {
+        print(f"  note: {n.text}")
+    }
+    Int version = @Audits.version(owner)
+    print(f"  committed versions: {version}")
+}
+
+report() {
+    for p in %paid() {
+        print(f"{p.owner} paid {p.total}")
+    }
+    for n in %neverPaid() {
+        print(f"{n.owner} paid nothing")
+    }
+    for n in %payees() {
+        print(f"{n.owner} received a payment")
+    }
+}
+
+main() {
+    // The routes that --serve exposes over HTTP.
+    r::@Gateway.external(method: @Bank.deposit)
+    r::@Gateway.external(method: @Bank.pay)
+    r::@Gateway.external(method: @Bank.statement)
+    r::@Gateway.external(method: @Bank.line)
+    if count(%members()) == 0 {
+        play()
+    }
+    for not settled() {
+        r::Clock.sleep(10ms)
+    }
+    for m in %members() {
+        show(m.owner)
+    }
+    report()
+}

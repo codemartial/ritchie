@@ -196,9 +196,9 @@ access modifiers:
     [entity], [fields], [its own methods only],
     [entity], [identity `$T#`], [any module],
     [service], [type and published methods], [any module],
-    [explicit projection], [type and query methods], [any module],
-    [explicit projection], [columns], [any module, through a row],
-    [implicit projection `%T`], [type, columns, and query methods], [the
+    [explicit view], [type and query methods], [any module],
+    [explicit view], [columns], [any module, through a row],
+    [implicit view `%T`], [type, columns, and query methods], [the
     declaring module only],
     [contract], [declaration], [any module],
   )]
@@ -208,7 +208,7 @@ access modifiers:
 Only published methods (#secref(<declarations-functions-and-methods>)) count when publishing a regular
 type or enum; private methods and language-defined built-in methods do
 not. Entity
-identity and lookup are detailed in #secref(<entities-identity>, <entities-lookup>, conj: "and")\; projection visibility is detailed in
+identity and lookup are detailed in #secref(<entities-identity>, <entities-lookup>, conj: "and")\; view visibility is detailed in
 #secref(<queries-visibility>).
 
 == Entry point

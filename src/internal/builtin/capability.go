@@ -47,6 +47,7 @@ var (
 	nominal = Capabilities{Flat, Native, NoOrder, true}
 	record  = Capabilities{Flat, Custom, NoOrder, true}
 	opaque  = Capabilities{Flat, NoEquality, NoOrder, false}
+	minted  = Capabilities{Flat, Native, NoOrder, false}
 	bytes   = Capabilities{Deep, Custom, Indistinguishable, true}
 )
 

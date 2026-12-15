@@ -1,0 +1,31 @@
+@Bank {}
+
+// A second opening of one owner changes nothing.
+@Bank.open(Owner owner, Tier tier) {
+    $Wallet.open(owner, tier) handle {
+        Duplicate! => return
+    }
+}
+
+@Bank.deposit(
+    Owner owner, Decimal amount
+) -> Decimal {
+    return $Wallet[owner: owner].credit(amount)
+}
+
+@Bank.pay(
+    Owner from, Owner to, Decimal amount
+) -> Decimal | Short! {
+    $Wallet payer = $Wallet[owner: from]
+    $Wallet payee = $Wallet[owner: to]
+    return payer.pay(payee, amount)
+}
+
+@Bank.line(Owner owner) -> String {
+    return $Wallet[owner: owner].line()
+}
+
+@Bank.statement(Owner owner) -> String[] {
+    $Wallet w = $Wallet[owner: owner]
+    return $Statement[wallet: w.id].lines()
+}

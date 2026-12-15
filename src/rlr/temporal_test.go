@@ -617,7 +617,7 @@ func FuzzDurationArithmeticStaysInDomain(f *testing.F) {
 	})
 }
 
-func TestTheRatioOfTwoSmallDurationsIsTheRoundedExactQuotient(t *testing.T) {
+func TestSmallDurationRatioIsRounded(t *testing.T) {
 	spans := []int64{1, 3, 7, 1000, 999_999_999, 1_000_000_007, 86_400_000_000_000, 1<<53 - 1, 1 << 53, -1, -3, -1_000_000_007, -(1 << 53)}
 	for _, x := range spans {
 		for _, y := range spans {

@@ -1,0 +1,36 @@
+// Fields hold enums, distinct types, and UUIds.
+Status { OPEN, PAID }
+Channel { WEB: "web", SHOP: "shop" }
+
+// Email is stored as a String.
+Email := String
+
+$Order {
+    unique UUId ref
+    Email buyer
+    Channel channel
+    Status status = Status.OPEN
+}
+
+$Order.pay() {
+    self.status = Status.PAID
+}
+
+$Order.summary() -> String {
+    String who = f"{self.buyer} ({self.channel})"
+    return f"{who}: {self.status}"
+}
+
+main() {
+    UUId ref = UUId.fromString(
+        "0193a1f0-0000-7000-8000-000000000001")
+    create $Order {
+        ref: ref
+        buyer: "bob@example.com"
+        channel: Channel.WEB
+    }
+    $Order o = $Order[ref: ref]
+    print(o.summary())
+    o.pay()
+    print(o.summary())
+}

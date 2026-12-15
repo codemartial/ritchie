@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestALoopThatLeavesCancelsTheBodiesThatItStartedAheadAndThatNoIterationReached(t *testing.T) {
+func TestLoopExitCancelsAheadBodies(t *testing.T) {
 	g := Open(clientScope())
 	defer g.Cancel()
 	ended := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}

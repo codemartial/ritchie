@@ -12,7 +12,7 @@ func spare(xs ...int64) []int64 {
 	return out
 }
 
-func TestInPlaceFormsWorkInTheStorageOfTheirFirstArgumentWhileItsCapacityHoldsTheResult(t *testing.T) {
+func TestInPlaceFormsUseFirstArgStorage(t *testing.T) {
 	xs := spare(1, 2, 3)
 	grown := must(AppendInPlace(xs, 4, nil))
 	if &grown[0] != &xs[0] || !equalInts(grown, []int64{1, 2, 3, 4}) {
@@ -43,7 +43,7 @@ func TestInPlaceFormsWorkInTheStorageOfTheirFirstArgumentWhileItsCapacityHoldsTh
 	}
 }
 
-func TestInPlaceGrowthBeyondTheCapacityKeepsEveryElement(t *testing.T) {
+func TestInPlaceGrowthKeepsElements(t *testing.T) {
 	xs := []int64{1, 2, 3}
 	grown := must(AppendInPlace(xs, 4, nil))
 	grown = must(InsertInPlace(grown, 0, 0, nil))
@@ -66,7 +66,7 @@ func TestInPlaceEnteringElementsAreCloned(t *testing.T) {
 	}
 }
 
-func TestInPlaceFailuresLeaveTheBufferUnchanged(t *testing.T) {
+func TestInPlaceFailuresKeepBuffer(t *testing.T) {
 	xs := spare(1, 2, 3)
 	for _, i := range []int64{-1, 4, math.MinInt64, math.MaxInt64} {
 		if err := second(InsertInPlace(xs, i, 9, nil)); err != OutOfRange {
@@ -95,7 +95,7 @@ func TestRemoveAtInPlaceClearsTheVacatedSlot(t *testing.T) {
 	}
 }
 
-func TestSliceInPlaceKeepsTheStorageAndReportsBoundsOutsideTheArray(t *testing.T) {
+func TestSliceInPlaceReportsBounds(t *testing.T) {
 	xs := []int64{1, 2, 3, 4}
 	part := must(SliceInPlace(xs, 1, 3))
 	if !equalInts(part, []int64{2, 3}) || &part[0] != &xs[1] {
@@ -108,7 +108,7 @@ func TestSliceInPlaceKeepsTheStorageAndReportsBoundsOutsideTheArray(t *testing.T
 	}
 }
 
-func TestSortInPlaceSortsTheStorageAndKeepsTheOrderOfEqualElements(t *testing.T) {
+func TestSortInPlaceIsStable(t *testing.T) {
 	xs := []int64{31, 12, 30, 11}
 	tens := func(a, b int64) bool { return a/10 < b/10 }
 	if got := SortInPlace(xs, tens); !equalInts(got, []int64{12, 11, 31, 30}) || &got[0] != &xs[0] {
@@ -124,7 +124,7 @@ func TestSortInPlaceSortsTheStorageAndKeepsTheOrderOfEqualElements(t *testing.T)
 	}
 }
 
-func TestRemoveInPlaceDeletesTheEntryFromTheDictionaryItself(t *testing.T) {
+func TestRemoveInPlaceDeletesEntry(t *testing.T) {
 	m := map[int64]string{1: "a", 2: "b"}
 	if got := RemoveInPlace(m, 1); len(got) != 1 || got[2] != "b" || len(m) != 1 {
 		t.Errorf("RemoveInPlace of key 1 = %v, want the same dictionary holding only key 2", got)

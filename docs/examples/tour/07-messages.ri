@@ -1,0 +1,14 @@
+// A message has no result to wait for.
+@Audit {}
+
+// The delay puts the message line last.
+@Audit.record(String note) {
+    r::Clock.sleep(100ms)
+    print(f"audit: {note}")
+}
+
+main() {
+    @Audit.record("by call") // print waits for it
+    @Audit->record("by message")
+    print("sent")
+}

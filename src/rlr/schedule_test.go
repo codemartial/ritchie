@@ -31,7 +31,7 @@ func awaitClosed(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-func TestTheBodiesOfTwoTasksRunBeforeTheRoutineWaitsForEither(t *testing.T) {
+func TestTaskBodiesRunBeforeWait(t *testing.T) {
 	g := Open(clientScope())
 	defer g.Cancel()
 	first, second := make(chan struct{}), make(chan struct{})
@@ -57,7 +57,7 @@ func TestTheBodiesOfTwoTasksRunBeforeTheRoutineWaitsForEither(t *testing.T) {
 	}
 }
 
-func TestAHandlerSuppliesTheResultsOfATaskWhoseBodyFails(t *testing.T) {
+func TestHandlerSuppliesFailedTaskResults(t *testing.T) {
 	g := Open(clientScope())
 	defer g.Cancel()
 	task := g.Run(func(Invocation) ([]any, error) {
@@ -70,7 +70,7 @@ func TestAHandlerSuppliesTheResultsOfATaskWhoseBodyFails(t *testing.T) {
 	}
 }
 
-func TestADictionaryOfFuturesHoldsAnEntryForEachValueAndWaitsForTheValuesInFlight(t *testing.T) {
+func TestFutureDictHoldsEntriesAndWaits(t *testing.T) {
 	g := Open(clientScope())
 	defer g.Cancel()
 	task := g.Run(func(Invocation) ([]any, error) { return []any{int64(2)}, nil })
@@ -98,7 +98,7 @@ func TestADictionaryOfFuturesHoldsAnEntryForEachValueAndWaitsForTheValuesInFligh
 	}
 }
 
-func TestCancellingAGroupEndsTheBodyOfATaskAndTheBodiesItStarted(t *testing.T) {
+func TestCancelGroupEndsTaskBodies(t *testing.T) {
 	g := Open(clientScope())
 	started, outer, inner := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	g.Run(func(inv Invocation) ([]any, error) {
@@ -122,7 +122,7 @@ func TestCancellingAGroupEndsTheBodyOfATaskAndTheBodiesItStarted(t *testing.T) {
 	}
 }
 
-func TestABodyThatWaitsForATaskUnderACancelledScopeReceivesCancelled(t *testing.T) {
+func TestWaitUnderCancelledScopeCancelled(t *testing.T) {
 	g := Open(clientScope())
 	got := make(chan error, 1)
 	release := make(chan struct{})
@@ -148,7 +148,7 @@ func TestABodyThatWaitsForATaskUnderACancelledScopeReceivesCancelled(t *testing.
 	}
 }
 
-func TestABodyWaitedForAtOnceRunsInPlaceOnlyInAGroupWithoutAnotherTask(t *testing.T) {
+func TestImmediateWaitRunsInPlaceAlone(t *testing.T) {
 	g := Open(clientScope())
 	defer g.Cancel()
 	ran := false
@@ -183,7 +183,7 @@ func TestABodyWaitedForAtOnceRunsInPlaceOnlyInAGroupWithoutAnotherTask(t *testin
 	}
 }
 
-func TestASleepInTheBodyOfACancelledTaskEndsBeforeItsDuration(t *testing.T) {
+func TestCancelledTaskSleepEndsEarly(t *testing.T) {
 	g := Open(clientScope())
 	started, ended := make(chan struct{}), make(chan struct{})
 	g.Run(func(inv Invocation) ([]any, error) {
@@ -197,7 +197,7 @@ func TestASleepInTheBodyOfACancelledTaskEndsBeforeItsDuration(t *testing.T) {
 	awaitClosed(t, ended, "the end of the sleeping body after the cancellation")
 }
 
-func TestAHostFaultOfABodyIsTheRejectedFailureOfItsTask(t *testing.T) {
+func TestBodyHostFaultRejectsTask(t *testing.T) {
 	var report bytes.Buffer
 	previous := Diag
 	Diag = &report

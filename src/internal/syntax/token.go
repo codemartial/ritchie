@@ -16,7 +16,7 @@ const (
 	TypeName
 	EntityType
 	ServiceType
-	ProjectionType
+	ViewType
 	QueryName
 	ErrorType
 
@@ -96,12 +96,14 @@ const (
 	Define
 	Hash
 	Bar
+	Emits
+	Reacts
 )
 
 var kindNames = [...]string{
 	Invalid: "invalid token", EOF: "end of file", Newline: "newline",
 	Variable: "VARIABLE", TypeParam: "TYPE_PARAM", Constant: "CONSTANT", TypeName: "TYPE",
-	EntityType: "ENTITY_TYPE", ServiceType: "SERVICE_TYPE", ProjectionType: "PROJECTION_TYPE",
+	EntityType: "ENTITY_TYPE", ServiceType: "SERVICE_TYPE", ViewType: "VIEW_TYPE",
 	QueryName: "QUERY", ErrorType: "ERROR_TYPE",
 	IntLit: "integer literal", FloatLit: "float literal", StringLit: "string literal",
 	RawStringLit: "raw string literal", BytesLit: "byte array literal", RawBytesLit: "raw byte array literal",
@@ -117,7 +119,7 @@ var kindNames = [...]string{
 	PlusAssign: "+=", MinusAssign: "-=", StarAssign: "*=", SlashAssign: "/=", PercentAssign: "%=",
 	CoalesceAssign: "??=", Question: "?", Colon: ":", LParen: "(", RParen: ")", LBrace: "{",
 	RBrace: "}", LBracket: "[", RBracket: "]", Comma: ",", Dot: ".", ColonColon: "::",
-	FatArrow: "=>", Arrow: "->", Define: ":=", Hash: "#", Bar: "|",
+	FatArrow: "=>", Arrow: "->", Define: ":=", Hash: "#", Bar: "|", Emits: "~>", Reacts: "<~",
 }
 
 func (k Kind) String() string {
@@ -187,7 +189,7 @@ type Part struct {
 // endsOperand reports whether a token can be the last token of an operand.
 func (k Kind) endsOperand() bool {
 	switch k {
-	case Variable, TypeParam, Constant, TypeName, EntityType, ServiceType, ProjectionType, QueryName, ErrorType,
+	case Variable, TypeParam, Constant, TypeName, EntityType, ServiceType, ViewType, QueryName, ErrorType,
 		IntLit, FloatLit, StringLit, RawStringLit, BytesLit, RawBytesLit, FStringLit, DurationLit, DateLit, TimeLit, DateTimeLit,
 		KwTrue, KwFalse, KwNone, KwSelf, RParen, RBracket, RBrace:
 		return true

@@ -603,7 +603,7 @@ var symbols = []struct {
 	{"??", CoalesceOp}, {"==", EqEq}, {"!=", NotEq}, {"<=", LessEq}, {">=", GreaterEq},
 	{"+=", PlusAssign}, {"-=", MinusAssign}, {"*=", StarAssign}, {"/=", SlashAssign},
 	{"%=", PercentAssign}, {"::", ColonColon}, {"=>", FatArrow}, {"->", Arrow}, {":=", Define},
-	{"..", Invalid}, {"~>", Invalid}, {"<~", Invalid}, {"<-", Invalid}, {"|>", Invalid},
+	{"..", Invalid}, {"~>", Emits}, {"<~", Reacts}, {"<-", Invalid}, {"|>", Invalid},
 	{"&&", Invalid}, {"||", Invalid}, {"++", Invalid}, {"--", Invalid},
 	{"+", Plus}, {"-", Minus}, {"*", Star}, {"/", Slash}, {"%", Percent}, {"<", Less},
 	{">", Greater}, {"=", Assign}, {"?", Question}, {":", Colon}, {"(", LParen}, {")", RParen},
@@ -620,7 +620,7 @@ func (l *lexer) symbol() {
 	case c == '$' || c == '@':
 		l.sigil(c)
 		return
-	case c == '%' && l.at(1) != '=' && isWordStart(l.at(1)) && !l.lastEndsOperand():
+	case c == '%' && l.at(1) != '=' && isWordStart(l.at(1)) && (!l.lastEndsOperand() || l.afterFrom()):
 		l.sigil(c)
 		return
 	case (c == '+' || c == '-') && l.dateTimeClaim(start+1, 6):
@@ -655,6 +655,12 @@ func isOperandStart(c byte) bool {
 func (l *lexer) lastEndsOperand() bool {
 	n := len(l.tokens)
 	return n > 0 && l.tokens[n-1].Kind.endsOperand()
+}
+
+// afterFrom reports whether the last token is the word from and a capital letter follows the current character, which is the form of a projection as the source of a query and not of a remainder.
+func (l *lexer) afterFrom() bool {
+	n := len(l.tokens)
+	return n > 0 && l.tokens[n-1].Kind == Variable && l.tokens[n-1].Text == "from" && l.at(1) >= 'A' && l.at(1) <= 'Z'
 }
 
 // rejected reports a rejected or reserved symbol as one invalid token.
@@ -716,7 +722,7 @@ func (l *lexer) sigil(c byte) {
 	case c == '@' && class == TypeName:
 		kind = ServiceType
 	case c == '%' && class == TypeName:
-		kind = ProjectionType
+		kind = ViewType
 	case c == '%' && class == Variable:
 		kind = QueryName
 	}

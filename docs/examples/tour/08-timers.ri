@@ -1,0 +1,43 @@
+// Events can be delayed, repeated, and cancelled.
+Timers~> {
+    Reminder { Int #task }
+    Beat     { String #name }
+}
+
+$Pulse { unique String name, Int beats = 0 }
+
+$Pulse.beat() -> Int {
+    self.beats += 1
+    return self.beats
+}
+
+$Pulse.beats() -> Int {
+    return self.beats
+}
+
+@Desk {}
+
+@Desk.remind(Reminder r) <~ Timers {
+    print(f"reminder for task {r.task}")
+}
+
+// The third beat cancels the recurring event.
+@Desk.beat(Beat b) <~ Timers {
+    if $Pulse[name: b.name].beat() == 3 {
+        Timers~>Beat.cancel(b.name)
+    }
+}
+
+main() {
+    Timers~>Reminder { task: 1 } after 50ms
+    Timers~>Reminder { task: 2 } after 50ms
+    Timers~>Reminder.cancel(2)
+    $Pulse p = create $Pulse { name: "clock" }
+    Timers~>Beat { name: "clock" } every 50ms
+    for p.beats() < 3 {
+        r::Clock.sleep(10ms)
+    }
+    // Three more periods pass without a beat.
+    r::Clock.sleep(150ms)
+    print(f"beats: {p.beats()}")
+}
