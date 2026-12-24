@@ -9,9 +9,8 @@ cluster.
 ## Goals
 
 - An abstract machine for standardising distributed system components and their interactions ([RITE](docs/rite.md))
-- A programming language that enforces the said programming model
-- 
-- An executable representation for distributed application architecture
+- A programming language that enforces the RITE programming model
+- Portability across deployment targets at different scales and providers
 - Clean separation of functional, non-functional and operational concerns
 
 ## The Project
