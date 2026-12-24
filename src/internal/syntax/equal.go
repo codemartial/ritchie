@@ -3,7 +3,7 @@ package syntax
 
 import "strings"
 
-// renamed prints a tree with locals, labels, arm bindings, and closure parameters replaced in order of first appearance.
+// renamed prints a tree with its local identifiers replaced in order of first appearance.
 func renamed(n Node) string {
 	p := &printer{rename: true}
 	p.reset()

@@ -1,0 +1,1 @@
+Step 7: read @STEP@ and change the program in place as it asks. @RUN@, and reply in the same four-line form as before. This is the last step.

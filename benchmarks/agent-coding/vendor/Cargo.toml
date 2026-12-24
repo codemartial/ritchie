@@ -1,0 +1,8 @@
+[package]
+name = "vendor"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tiny_http = "=0.12.0"

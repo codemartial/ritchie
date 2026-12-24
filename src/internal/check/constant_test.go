@@ -44,9 +44,10 @@ Int[] LIST = [3, 1, 2]
 String[] NAMES = ["a", "b", "c"]
 [String: Int] TABLE = ["12": 1]
 Byte[32] SEED = fill(OCTET, 32)
+Byte[2] PAIR = [1, 2]
 `
 
-// operation returns the first built-in operation in the body of the routine sample of a checked program, outermost first.
+// operation returns the first built-in operation in the body of the routine sample of a checked program.
 func operation(p *Program) syntax.Expr {
 	var found syntax.Expr
 	for _, d := range p.Files[0].Decls {
@@ -97,8 +98,8 @@ func TestEvaluatorMatchesConstantTable(t *testing.T) {
 		`sample() -> Bool { return contains(TEXT, TEXT) }`,
 		`sample() -> Bool { return contains(b"12", b"12") }`,
 		`sample() -> Bool { return contains(LIST, WHOLE) }`,
-		`sample() -> (Int, Bool) { return indexOf(TEXT, TEXT) }`,
-		`sample() -> (Int, Bool) { return indexOf(b"12", b"12") }`,
+		`sample() -> Int? { return indexOf(TEXT, TEXT) }`,
+		`sample() -> Int? { return indexOf(b"12", b"12") }`,
 		`sample() -> Int? { return indexOf(LIST, WHOLE) }`,
 		`sample() -> Int? { return first(LIST) }`,
 		`sample() -> Int? { return last(LIST) }`,
@@ -144,6 +145,8 @@ func TestEvaluatorMatchesConstantTable(t *testing.T) {
 		`sample() -> Decimal { return min(MONEY, MONEY) }`,
 		`sample() -> String { return min(TEXT, TEXT) }`,
 		`sample() -> Byte[] { return min(b"12", b"12") }`,
+		`sample() -> Byte[2] { return min(PAIR, PAIR) }`,
+		`sample() -> Byte[] { return min(PAIR, b"12") }`,
 		`sample() -> Date { return min(DAY, DAY) }`,
 		`sample() -> Time { return min(CLOCK, CLOCK) }`,
 		`sample() -> DateTime { return min(STAMP, STAMP) }`,
@@ -157,6 +160,8 @@ func TestEvaluatorMatchesConstantTable(t *testing.T) {
 		`sample() -> Decimal { return max(MONEY, MONEY) }`,
 		`sample() -> String { return max(TEXT, TEXT) }`,
 		`sample() -> Byte[] { return max(b"12", b"12") }`,
+		`sample() -> Byte[2] { return max(PAIR, PAIR) }`,
+		`sample() -> Byte[] { return max(PAIR, b"12") }`,
 		`sample() -> Date { return max(DAY, DAY) }`,
 		`sample() -> Time { return max(CLOCK, CLOCK) }`,
 		`sample() -> DateTime { return max(STAMP, STAMP) }`,
@@ -286,6 +291,7 @@ func TestEvaluatorMatchesConstantTable(t *testing.T) {
 		`sample() -> Bool { return REAL < REAL }`,
 		`sample() -> Bool { return TEXT < TEXT }`,
 		`sample() -> Bool { return b"12" < b"12" }`,
+		`sample() -> Bool { return PAIR < PAIR }`,
 		`sample() -> Bool { return MONEY < MONEY }`,
 		`sample() -> Bool { return DAY < DAY }`,
 		`sample() -> Bool { return CLOCK < CLOCK }`,
@@ -299,6 +305,7 @@ func TestEvaluatorMatchesConstantTable(t *testing.T) {
 		`sample() -> Bool { return REAL > REAL }`,
 		`sample() -> Bool { return TEXT > TEXT }`,
 		`sample() -> Bool { return b"12" > b"12" }`,
+		`sample() -> Bool { return PAIR > PAIR }`,
 		`sample() -> Bool { return MONEY > MONEY }`,
 		`sample() -> Bool { return DAY > DAY }`,
 		`sample() -> Bool { return CLOCK > CLOCK }`,
@@ -312,6 +319,7 @@ func TestEvaluatorMatchesConstantTable(t *testing.T) {
 		`sample() -> Bool { return REAL <= REAL }`,
 		`sample() -> Bool { return TEXT <= TEXT }`,
 		`sample() -> Bool { return b"12" <= b"12" }`,
+		`sample() -> Bool { return PAIR <= PAIR }`,
 		`sample() -> Bool { return MONEY <= MONEY }`,
 		`sample() -> Bool { return DAY <= DAY }`,
 		`sample() -> Bool { return CLOCK <= CLOCK }`,
@@ -325,6 +333,7 @@ func TestEvaluatorMatchesConstantTable(t *testing.T) {
 		`sample() -> Bool { return REAL >= REAL }`,
 		`sample() -> Bool { return TEXT >= TEXT }`,
 		`sample() -> Bool { return b"12" >= b"12" }`,
+		`sample() -> Bool { return PAIR >= PAIR }`,
 		`sample() -> Bool { return MONEY >= MONEY }`,
 		`sample() -> Bool { return DAY >= DAY }`,
 		`sample() -> Bool { return CLOCK >= CLOCK }`,
@@ -547,4 +556,37 @@ func TestConstantFaultsHaveCodes(t *testing.T) {
 		}
 	}
 	runTable(t, rows, sourceCodes)
+}
+
+func TestDefaultFaultStatesItsPosition(t *testing.T) {
+	for _, tt := range []struct{ fact, text, want string }{
+		{"a field default that calls a function", "Outer { Int size = make() }\nmake() -> Int { return 1 }\n", `The default of the field "size" must be a constant expression. Supply any other value at construction.`},
+		{"a field default that reads self", "Outer { Int size = self.size }\n", `The default of the field "size" must be a constant expression. Supply any other value at construction.`},
+		{"a parameter default that calls a function", "use(Int size = make()) { log(size) }\nmake() -> Int { return 1 }\n", `The default of the parameter "size" must be a constant expression. Supply any other value at the call.`},
+		{"a constant that calls a function", "Int SIZE = make()\nmake() -> Int { return 1 }\n", `A constant expression can hold only literals, constants, operators, enum members, and references to functions.`},
+	} {
+		diags := check(one(tt.text))
+		if len(diags) != 1 || diags[0].Message != tt.want {
+			t.Errorf("%s: got %s, want one diagnostic with %q", tt.fact, testsrc.Describe(diags), tt.want)
+		}
+	}
+}
+
+func TestConstantFaultExcludesHandler(t *testing.T) {
+	const why = " Change the expression, because no handler recovers a failure during compilation."
+	tests := []struct {
+		body string
+		want string
+	}{
+		{"Int n = Int.fromString(\" 5\") handle Malformed! => -1; log(n)", "constant.malformed at case.ri:1:18 A constant conversion cannot parse its input." + why},
+		{"Int n = 5 / 0 handle DivisionByZero! => -1; log(n)", "constant.division-by-zero at case.ri:1:22 A constant expression divides by zero." + why},
+		{"{ log(5 / 0) } handle any => {}", "constant.division-by-zero at case.ri:1:20 A constant expression divides by zero." + why},
+		{"log(5 / 0)", "constant.division-by-zero at case.ri:1:18 A constant expression divides by zero."},
+		{"Int[] xs = [1]; Int n = xs[3] handle OutOfRange! => 5 / 0; log(n)", "constant.division-by-zero at case.ri:1:66 A constant expression divides by zero."},
+	}
+	for _, tt := range tests {
+		if got := testsrc.Describe(check(one("main() { " + tt.body + " }\n"))); got != tt.want {
+			t.Errorf("%q: diagnostics %s, want %s", tt.body, got, tt.want)
+		}
+	}
 }

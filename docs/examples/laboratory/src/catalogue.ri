@@ -1,0 +1,54 @@
+// The test catalogue: about 300 tests on blood, urine, swabs, and tissue.
+
+Kind { BLOOD, URINE, SWAB, TISSUE }
+
+Kind.text() -> String { return f"{self}" }
+
+// How a test is done: on an analyser (a number), as a culture read at 24,
+// 48 and 72 hours, as a sensitivity test of a grown organism, or as
+// histology (block, slides, stains, pathologist), or as a genetic test sent
+// to the partner institute abroad.
+Method { ANALYSER, CULTURE, SENSITIVITY, HISTOLOGY, GENETIC }
+
+Method.text() -> String { return f"{self}" }
+
+$Test {
+    unique TestCode code
+    String name
+    Kind kind
+    VolumeUL volume      // of specimen that the test consumes
+    Decimal low     // reference range
+    Decimal high
+    String unit
+    Bool alarm = false      // critical (alarm) limits, telephoned when exceeded
+    Decimal alarmLow = 0.00
+    Decimal alarmHigh = 0.00
+    Method method = Method.ANALYSER
+    Duration soonest = 0s   // turnaround from receipt to final result
+    Duration latest = 0s
+    TestCode[] reflexTests = []   // added when a culture grows an organism
+}
+
+$Test.setTurnaround(Duration soonest, Duration latest) {
+    self.soonest = soonest
+    self.latest = latest
+}
+
+$Test.setReflex(TestCode[] codes) { self.reflexTests = codes }
+
+$Test.reflex() -> TestCode[] { return self.reflexTests }
+
+$Test.setAlarm(Decimal low, Decimal high) {
+    self.alarm = true
+    self.alarmLow = low
+    self.alarmHigh = high
+}
+
+// The ordered test copies the reference range in force when it is ordered.
+$Test.line() -> Line {
+    return Line { code: self.code, name: self.name, kind: self.kind, volume: self.volume,
+                  low: self.low, high: self.high, unit: self.unit,
+                  alarm: self.alarm, alarmLow: self.alarmLow, alarmHigh: self.alarmHigh,
+                  method: self.method, soonest: self.soonest, latest: self.latest,
+                  histo: histology::Work.fresh() }
+}

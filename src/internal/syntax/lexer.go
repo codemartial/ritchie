@@ -111,7 +111,7 @@ func (l *lexer) continuation() {
 	l.pos = min(i+1, l.end)
 }
 
-// LeadingComment returns the span of the text inside the first block comment of a file when only layout and line comments precede it, and false when there is no such closed comment.
+// LeadingComment returns the span of the text inside the first block comment of a file.
 func LeadingComment(f *source.File) (start, end int, ok bool) {
 	l := &lexer{file: f, src: f.Text, pos: f.ContentStart(), end: len(f.Text)}
 	for l.pos < l.end {
@@ -228,7 +228,7 @@ func (l *lexer) word() {
 	l.emit(k, start, l.pos)
 }
 
-// methodDot reports whether a dot followed by a name start is at pos, which ends a Time literal before a method call on it.
+// methodDot reports whether a dot followed by a name start is at pos.
 func (l *lexer) methodDot() bool { return l.at(0) == '.' && isWordStart(l.at(1)) }
 
 // dateClaim reports whether an eligible year and the first hyphen of a Date follow offset i.
@@ -442,7 +442,7 @@ func (l *lexer) quoted(start int, prefix byte) {
 		case c == quote:
 			l.pos++
 			if newlineAt >= 0 {
-				l.report(diagnostics.LiteralInvalidString, start, l.pos, "a quoted literal cannot contain a raw newline; use \\n or a backtick literal")
+				l.report(diagnostics.LiteralInvalidString, start, l.pos, "a quoted literal cannot contain a raw newline. Use \\n or a backtick literal")
 				l.emit(Invalid, start, l.pos)
 				return
 			}
@@ -611,6 +611,8 @@ var symbols = []struct {
 	{"#", Hash}, {"|", Bar}, {"!", Invalid}, {"&", Invalid}, {"~", Invalid},
 }
 
+var narrowing = "Narrow a nullable to its value with a test, as in " + diagnostics.Code("if m != none { ... }")
+
 var replacements = map[string]string{"&": "and", "&&": "and", "||": "or", "!": "not", "++": "+= 1", "--": "-= 1"}
 
 func (l *lexer) symbol() {
@@ -644,7 +646,11 @@ func (l *lexer) symbol() {
 		return
 	}
 	l.pos++
-	l.report(diagnostics.ExcludedForm, start, l.pos, fmt.Sprintf("the character %q is not part of Ritchie", c))
+	message := fmt.Sprintf("the character %q is not part of Ritchie", c)
+	if c == '^' {
+		message += noBitOperators
+	}
+	l.report(diagnostics.ExcludedForm, start, l.pos, message)
 	l.emit(Invalid, start, l.pos)
 }
 
@@ -657,7 +663,7 @@ func (l *lexer) lastEndsOperand() bool {
 	return n > 0 && l.tokens[n-1].Kind.endsOperand()
 }
 
-// afterFrom reports whether the last token is the word from and a capital letter follows the current character, which is the form of a projection as the source of a query and not of a remainder.
+// afterFrom reports whether the last token is the word from and a capital letter follows the current character.
 func (l *lexer) afterFrom() bool {
 	n := len(l.tokens)
 	return n > 0 && l.tokens[n-1].Kind == Variable && l.tokens[n-1].Text == "from" && l.at(1) >= 'A' && l.at(1) <= 'Z'
@@ -665,12 +671,22 @@ func (l *lexer) afterFrom() bool {
 
 // rejected reports a rejected or reserved symbol as one invalid token.
 func (l *lexer) rejected(text string, start int) {
-	if use, excluded := replacements[text]; excluded {
-		rec := l.file.Record(diagnostics.ExcludedForm, start, l.pos, "the symbol "+diagnostics.Code(text)+" is not part of Ritchie")
+	if text == "!" && l.lastEndsOperand() && l.tokens[len(l.tokens)-1].End == start {
+		l.report(diagnostics.ExcludedForm, start, l.pos, "Ritchie has no "+diagnostics.Code("!")+" after a value. "+narrowing)
+	} else if use, excluded := replacements[text]; excluded {
+		message := "the symbol " + diagnostics.Code(text) + " is not part of Ritchie"
+		if text == "&" {
+			message += noBitOperators + ". Use a word operator between Bool operands"
+		}
+		rec := l.file.Record(diagnostics.ExcludedForm, start, l.pos, message)
 		rec.Replacement = use
 		l.diags = append(l.diags, rec)
 	} else {
-		l.report(diagnostics.ReservedForm, start, l.pos, "the symbol "+diagnostics.Code(text)+" is reserved for future use")
+		message := "the symbol " + diagnostics.Code(text) + " is reserved for future use"
+		if text == "~" {
+			message += ", and integers have no bit operators"
+		}
+		l.report(diagnostics.ReservedForm, start, l.pos, message)
 	}
 	l.emit(Invalid, start, l.pos)
 }

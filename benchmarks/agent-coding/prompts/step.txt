@@ -1,0 +1,1 @@
+Step @N@: read @STEP@ and change the program in place as it asks. @RUN@, and reply in the same four-line form as before, then wait for the next step.

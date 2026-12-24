@@ -24,16 +24,24 @@ func BoxSome[T any](v T) Box[T] { return Box[T]{p: &v} }
 // BoxNone is the absent box.
 func BoxNone[T any]() Box[T] { return Box[T]{} }
 
+// BoxOption is the box of the value of an option, or the absent box.
+func BoxOption[T any](o Option[T]) Box[T] {
+	if !o.ok {
+		return BoxNone[T]()
+	}
+	return BoxSome(o.value)
+}
+
 // IsSome reports whether the box is present.
 func (b Box[T]) IsSome() bool { return b.p != nil }
 
 // IsNone reports whether the box is absent.
 func (b Box[T]) IsNone() bool { return b.p == nil }
 
-// Value is the present value, which shares the storage of its own fields with the box, read without a presence test, because generated code reads a nullable at its value type only where the kernel checker knows it present.
+// Value is the present value, which shares the storage of its own fields with the box, read without a presence test.
 func (b Box[T]) Value() T { return *b.p }
 
-// Place is the location of the present value after the box takes its own copy of it, made by clone, so that a write through the location reaches no other box, taken without a presence test for the same reason as Value.
+// Place is the location of the present value after the box takes its own copy of it, made by clone.
 func (b *Box[T]) Place(clone func(T) T) *T {
 	v := clone(*b.p)
 	b.p = &v

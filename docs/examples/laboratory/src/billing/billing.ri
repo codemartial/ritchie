@@ -1,0 +1,205 @@
+// Billing. Each test is charged to a public insurer, a private insurer, or
+// the patient; the histology unit's work for private clinics is charged to
+// the clinic under its contract. Charges are numbered as they arrive, and
+// each month-end summary covers the charges after the previous summary.
+
+Payer := String            // an insurer, or "patient"
+Patient := String
+TestCode := String
+Site := String
+Month := String
+ChargeKey := String        // "request/code", "clinic/ref", or a correction of one
+
+PayerKind { PUBLIC, PRIVATE, PATIENT, CLINIC }
+
+PayerKind.text() -> String { return f"{self}" }
+
+String PATIENT = "patient"      // the patient as payer, and the self-pay price list
+
+NotSaved! { String key }
+AlreadyCorrected! { String key }
+NoPrice! {
+    String list
+    String item
+}
+NotCovered! {
+    Payer payer
+    TestCode code
+}
+LimitReached! {
+    Payer payer
+    TestCode code
+    String period
+}
+UnknownPayer! { String name }
+UnknownCharge! { String key }
+NoContract! { String clinic }
+
+// Who pays for one charge, and how much.
+Bill {
+    Payer payer
+    PayerKind kind
+    Decimal amount
+    String note = ""      // why the payer was chosen, when it is not obvious
+}
+
+Bill.text() -> String {
+    String note = self.note == "" ? "" : f" ({self.note})"
+    String kind = self.kind.text()
+    return f"{self.payer} {kind} {self.amount}{note}"
+}
+
+// A public or private insurer, or the patient.
+$Payer {
+    unique String name
+    PayerKind kind
+}
+
+$Payer.kind() -> PayerKind { return self.kind }
+
+// One price of a price list: an insurer's, the self-pay list ("patient"), or
+// a clinic contract's. The key is "list/item".
+$Price {
+    unique String key
+    Decimal amount
+}
+
+$Price.set(Decimal amount) { self.amount = amount }
+$Price.amount() -> Decimal { return self.amount }
+
+// An insurer pays for a test once per patient within `period`. Key "payer/code".
+$Limit {
+    unique String key
+    Duration period
+}
+
+$Limit.set(Duration period) { self.period = period }
+$Limit.period() -> Duration { return self.period }
+
+// The patient's insurer.
+$Cover {
+    unique Patient patient
+    Payer payer
+}
+
+$Cover.set(Payer payer) { self.payer = payer }
+$Cover.payer() -> Payer { return self.payer }
+
+// A private clinic's contract with the histology unit; its price list is
+// "contract/<clinic>".
+$Contract {
+    unique String clinic
+    String number
+}
+
+$Contract.set(String number) { self.number = number }
+$Contract.number() -> String { return self.number }
+
+// The tests an insurer has paid for one patient: one insurer, one patient, and one test.
+// The limit is checked and the claim recorded in one transaction, whichever
+// practice or hospital requested the test.
+Claim {
+    ChargeKey charge
+    DateTime served
+}
+
+LimitKey {
+    Payer payer
+    Patient patient
+    TestCode code
+}
+
+$Allowance {
+    unique LimitKey key
+    Claim[] claims = []
+}
+
+// Records the claim unless another paid test falls within `period` of it.
+$Allowance.claim(ChargeKey charge, DateTime served, Duration period) -> Bool {
+    for c in self.claims {
+        if c.charge == charge { return true }   // already claimed
+    }
+    for c in self.claims {
+        if served < c.served + period and c.served < served + period { return false }
+    }
+    self.claims = append(self.claims, Claim { charge: charge, served: served })
+    return true
+}
+
+$Allowance.release(ChargeKey charge) {
+    Claim[] rest = []
+    for c in self.claims { if c.charge != charge { rest = append(rest, c) } }
+    self.claims = rest
+}
+
+// A charge as it arrives. It is saved by the consumer that numbers it.
+Posting {
+    ChargeKey key
+    Patient patient
+    TestCode code
+    Site site
+    DateTime served
+    Bill bill
+}
+
+Posting.text() -> String {
+    String b = self.bill.text()
+    return f"{self.key} {self.code} {self.patient} ({self.site}): {b}"
+}
+
+// Events of one book are handled one at a time, in order.
+Accounts~> {
+    Arrived {
+        String #book
+        Posting posting
+    }
+}
+
+String BOOK = "invoices"
+
+$Counter {
+    unique String key
+    Int n = 0
+}
+
+$Counter.increment() -> Int {
+    self.n += 1
+    return self.n
+}
+
+// A saved charge does not change. A correction adds a credit and a new charge.
+$Charge {
+    unique ChargeKey key
+    Int number            // invoice number, in the order of saving
+    Posting posting
+}
+
+$Charge.posting() -> Posting { return self.posting }
+$Charge.text() -> String { return f"{self.posting.text()}, invoice {self.number}" }
+
+// The month-end summary. `upTo` is the last invoice number that it covers,
+// and the next summary starts after it.
+$Summary {
+    unique Int cycle
+    unique Month month
+    Int after
+    Int upTo
+    [Payer: Decimal] totals
+}
+
+$Summary.month() -> Month { return self.month }
+$Summary.after() -> Int { return self.after }
+$Summary.upTo() -> Int { return self.upTo }
+$Summary.totals() -> [Payer: Decimal] { return self.totals }
+
+%chargesAfter(Int number) -> %Charge {
+    from  $Charge c
+    where c.number > number
+    sort  c.number
+}
+
+%chargesBetween(Int after, Int upTo) -> %Charge {
+    from  $Charge c
+    where c.number > after and c.number <= upTo
+    sort  c.number
+}

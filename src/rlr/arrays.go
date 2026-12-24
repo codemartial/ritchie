@@ -114,17 +114,19 @@ func Last[T any](xs []T, clone func(T) T) Option[T] {
 }
 
 // FirstFlat is the independent copy of the first element of an array of nullable elements.
-func FirstFlat[T any](xs []Option[T], clone func(Option[T]) Option[T]) Option[T] {
+func FirstFlat[N any](xs []N, clone func(N) N) N {
 	if len(xs) == 0 {
-		return None[T]()
+		var absent N
+		return absent
 	}
 	return clone(xs[0])
 }
 
-// LastFlat is the independent copy of the last element of an array of nullable elements.
-func LastFlat[T any](xs []Option[T], clone func(Option[T]) Option[T]) Option[T] {
+// LastFlat is the independent copy of the last element of an array of nullable elements, where N is an Option or a Box.
+func LastFlat[N any](xs []N, clone func(N) N) N {
 	if len(xs) == 0 {
-		return None[T]()
+		var absent N
+		return absent
 	}
 	return clone(xs[len(xs)-1])
 }
@@ -260,7 +262,7 @@ func Sorted[T any](xs []T, less func(a, b T) bool, clone func(T) T) []T {
 	return out
 }
 
-// SortedUnstable is Sorted under a natural order less that treats only identical values as equal, so that the order of equal elements shows in no result and the sort need not keep it.
+// SortedUnstable is Sorted under a natural order less that treats only identical values as equal.
 func SortedUnstable[T any](xs []T, less func(a, b T) bool, clone func(T) T) []T {
 	out := CloneDeep(xs, clone)
 	if !sortOrdered(out) {
@@ -269,7 +271,7 @@ func SortedUnstable[T any](xs []T, less func(a, b T) bool, clone func(T) T) []T 
 	return out
 }
 
-// sortOrdered sorts xs in place by Go's own order and reports true when Go's order of the element type is the natural order of the Ritchie type that the element type represents.
+// sortOrdered sorts xs in place by Go's own order and reports whether that is the natural order of the type.
 func sortOrdered[T any](xs []T) bool {
 	switch xs := any(xs).(type) {
 	case []int8:
@@ -331,7 +333,7 @@ func AppendInPlace[T any](xs []T, v T, clone func(T) T) ([]T, Fault) {
 	return append(xs, cloned(v, clone)), NoFault
 }
 
-// InsertInPlace is xs with an independent copy of v at position i and the elements from i on moved one position higher, in the storage of xs, which the caller reads no more.
+// InsertInPlace is xs with an independent copy of v at position i and the elements from i on moved one position higher.
 func InsertInPlace[T any](xs []T, i int64, v T, clone func(T) T) ([]T, Fault) {
 	if i < 0 || i > int64(len(xs)) {
 		return xs, OutOfRange
@@ -350,7 +352,7 @@ func RemoveAtInPlace[T any](xs []T, i int64) ([]T, Fault) {
 	return slices.Delete(xs, int(i), int(i)+1), NoFault
 }
 
-// ConcatInPlace is xs extended by independent copies of the elements of ys in the storage of xs, which the caller reads no more.
+// ConcatInPlace is xs extended by independent copies of the elements of ys in the storage of xs.
 func ConcatInPlace[T any](xs, ys []T, clone func(T) T) ([]T, Fault) {
 	if _, f := addLength(int64(len(xs)), int64(len(ys))); f != NoFault {
 		return xs, f

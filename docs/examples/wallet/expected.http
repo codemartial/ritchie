@@ -1,9 +1,7 @@
-ada pays cy 20.00, key t1: 200 "55.00"
-the same payment, key t1: 200 "55.00"
+ada pays cy 20.00: 200 "55.00"
 cy pays bob 99.00: 422 {"type":"urn:ritchie:error:Short","title":"Short!","status":422,"detail":"Short! { balance: 25.00, amount: 99.00 }","ritchieFields":{"balance":"25.00","amount":"99.00"}}
 deposit for eve: 404 {"type":"urn:ritchie:error:NotFound","title":"NotFound!","status":404,"detail":"NotFound!"}
-deposit for cy, key d1: 200 "25.50"
-the same deposit, key d1: 200 "25.50"
+deposit for cy: 200 "25.50"
 statement of cy: 200 ["opened","+5.00 leaves 5.00","+20.00 leaves 25.00","+0.50 leaves 25.50"]
 wallet of ada: 200 "ada: balance 55.00, fees owed 0.00 after 3 periods"
 wallet of cy: 200 "cy: balance 25.50, fees owed 4.50 after 3 periods"

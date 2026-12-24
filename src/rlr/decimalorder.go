@@ -73,7 +73,7 @@ func extremeDecimals(xs []Decimal, min bool) Decimal {
 	return best
 }
 
-// extremeDecimal is the operand the binary min or max rule keeps between the value selected so far and the next candidate.
+// extremeDecimal is the operand that the binary min or max rule keeps between two candidates.
 func extremeDecimal(best, x Decimal, min bool) Decimal {
 	switch c := CompareDecimal(x, best); {
 	case c < 0 && min, c > 0 && !min:

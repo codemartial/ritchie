@@ -7,6 +7,8 @@ var (
 	additive       = levels[4].ops
 )
 
+var queryClauses = map[string]bool{"where": true, "group": true, "having": true, "sort": true, "limit": true}
+
 // queryBlock parses the braced clause block of a query.
 func (p *parser) queryBlock() *QueryBlock {
 	start := p.pos
@@ -19,7 +21,7 @@ func (p *parser) queryBlock() *QueryBlock {
 	}
 	q.From = p.fromClause()
 	p.skipNewlines()
-	if p.at(KwWhere) {
+	if p.word("where") {
 		p.next()
 		q.Filter = p.predicate()
 		p.skipNewlines()
@@ -86,7 +88,7 @@ func (p *parser) fromClause() []*Source {
 		start := p.pos
 		s := &Source{Type: p.named()}
 		s.Optional = p.got(Question)
-		s.Name = p.expect(Variable).Text
+		s.Name = p.name("variable")
 		s.Origin = p.org(start, SourceNode)
 		sources = append(sources, s)
 		if !p.got(Comma) {
@@ -110,11 +112,7 @@ func (p *parser) selectClause() *Select {
 	p.skipNewlines()
 	for !p.at(RBrace) && !p.at(EOF) {
 		es := p.pos
-		e := &SelectEntry{}
-		if p.at(Variable) && p.peek(1).Kind == Colon {
-			e.Name = p.next().Text
-			p.next()
-		}
+		e := &SelectEntry{Name: p.initialName("column")}
 		e.Value = p.selectExpr()
 		e.Origin = p.org(es, SelectEntryNode)
 		s.Entries = append(s.Entries, e)
@@ -205,6 +203,7 @@ func (p *parser) leftAssoc(ops []Kind, operand func() Expr) Expr {
 		y := operand()
 		x = &Prim{Origin: p.org(start, PrimExpr), Op: op, Args: []Expr{x, y}}
 	}
+	p.bitOperator()
 	return x
 }
 
@@ -300,7 +299,7 @@ var textTests = map[string]bool{"startsWith": true, "endsWith": true, "contains"
 
 var caseFolds = map[string]bool{"toLower": true, "toUpper": true}
 
-// exists parses the test exists(Source variable where predicate), which holds for a row when the source has a row that satisfies the predicate.
+// exists parses the test exists(Source variable where predicate).
 func (p *parser) exists() Expr {
 	start := p.pos
 	p.next()
@@ -309,7 +308,7 @@ func (p *parser) exists() Expr {
 	owner := p.named()
 	source := &Name{Owner: owner, Name: p.expect(Variable).Text}
 	source.Origin = p.org(at, NameExpr)
-	if !p.at(KwWhere) {
+	if !p.word("where") {
 		p.fail("expected where after the source of exists")
 	}
 	p.next()
@@ -318,7 +317,7 @@ func (p *parser) exists() Expr {
 	return &Prim{Origin: p.org(start, PrimExpr), Op: "exists", Args: []Expr{source, filter}}
 }
 
-// comparison parses one comparison, a two-operator chain, a membership test, a test of a String value against a part, a test for a row of another source, or a parenthesised predicate.
+// comparison parses one comparison or another predicate of a query.
 func (p *parser) comparison() Expr {
 	start := p.pos
 	if t := p.tok(); t.Kind == Variable && p.peek(1).Kind == LParen {
@@ -389,7 +388,7 @@ func (p *parser) queryAtom() Expr {
 	start := p.pos
 	switch t := p.tok(); t.Kind {
 	case Minus:
-		if n := p.peek(1); n.Kind == IntLit || n.Kind == FloatLit {
+		if n := p.peek(1); n.Kind == IntLit || n.Kind == FloatLit || n.Kind == DurationLit {
 			p.next()
 			p.next()
 			lit := &Lit{Origin: p.org(start+1, LitExpr), Kind: n.Kind, Text: n.Text}

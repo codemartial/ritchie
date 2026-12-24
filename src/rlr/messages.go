@@ -1,11 +1,10 @@
 // This file implements messaging: a bounded channel of messages and workers per
 // destination unit, acknowledgement when a message is on the channel, and the
-// settlement of each message by the workers.
+// settlement of each message by one execution of its method.
 package rlr
 
 import (
 	"io"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,25 +14,23 @@ const (
 	MessageCapacityEnv = "RITCHIE_MESSAGE_CAPACITY"
 	MessageWorkersEnv  = "RITCHIE_MESSAGE_WORKERS"
 
-	defaultMessageCapacity = 64
-	defaultMessageWorkers  = 4
-	messageSuffix          = "_send_"
-	messageAttempts        = 5
-	messageBudget          = 30 * time.Second
+	DefaultMessageCapacity = 64
+	DefaultMessageWorkers  = 4
+
+	messageSuffix = "_send_"
+	messageBudget = 30 * time.Second
 )
 
-// message is one accepted message: the method of its destination, the copied arguments, and the identity of the send, which every attempt of the message carries.
+// message is one accepted message: the method of its destination and the copied arguments.
 type message struct {
-	dst      Locator
-	method   string
-	mutates  bool
-	args     []any
-	identity string
+	dst     Locator
+	method  string
+	mutates bool
+	args    []any
 }
 
-// messenger holds the message channels of the units of a process, where pending counts the messages that are on a channel or executing, accepted counts every message that a channel accepted, and each change of pending is broadcast on cond.
+// messenger holds the message channels of the units of a process.
 type messenger struct {
-	pause    time.Duration
 	activate Activate
 
 	mu       sync.Mutex
@@ -42,9 +39,9 @@ type messenger struct {
 	accepted uint64
 }
 
-// bindMessages replaces each method of a unit whose name ends with the message suffix with the acceptance of a message for the method of the same name without the suffix, where a message is placed on the channel of the unit, which holds capacity messages and has workers that wait for the activation function of the messenger, and a full channel raises Rejected!.
+// bindMessages replaces each method of a unit that accepts a message with the placement of the message.
 func bindMessages(app *Application, capacity, workers int) *messenger {
-	m := &messenger{pause: 50 * time.Millisecond}
+	m := &messenger{}
 	m.cond = sync.NewCond(&m.mu)
 	for i := range app.Units {
 		spec := &app.Units[i]
@@ -65,11 +62,11 @@ func bindMessages(app *Application, capacity, workers int) *messenger {
 				}
 			}
 			dst, mutates := spec.Locator, mutating[name]
-			spec.Methods[j].Invoke = func(inv Invocation, args []any) ([]any, error) {
+			spec.Methods[j].Invoke = func(_ Invocation, args []any) ([]any, error) {
 				m.mu.Lock()
 				defer m.mu.Unlock()
 				select {
-				case channel <- message{dst: dst, method: name, mutates: mutates, args: args, identity: inv.Identity()}:
+				case channel <- message{dst: dst, method: name, mutates: mutates, args: args}:
 					m.pending++
 					m.accepted++
 					return nil, nil
@@ -90,7 +87,7 @@ func (m *messenger) start(activate Activate) {
 	m.mu.Unlock()
 }
 
-// work executes the messages of one channel: it activates the method, attempts a technical failure again after a pause that doubles up to the limit of attempts, and reports an abandoned message and a message that ended in an error on the diagnostic output.
+// work executes the method of each message of one channel once.
 func (m *messenger) work(channel chan message) {
 	m.mu.Lock()
 	for m.activate == nil {
@@ -99,17 +96,11 @@ func (m *messenger) work(channel chan message) {
 	activate := m.activate
 	m.mu.Unlock()
 	for msg := range channel {
-		failure, category := activate(msg.dst, msg.method, msg.mutates, msg.args, messageBudget, msg.identity)
-		pause := m.pause
-		for attempt := 1; failure != "" && category != Verdict && attempt < messageAttempts; attempt++ {
-			time.Sleep(pause)
-			pause *= 2
-			failure, category = activate(msg.dst, msg.method, msg.mutates, msg.args, messageBudget, msg.identity)
-		}
+		failure, category := activate(msg.dst, msg.method, msg.mutates, msg.args, messageBudget)
 		where := strings.TrimPrefix(msg.dst.Unit, "@") + "." + msg.method
 		switch {
 		case failure != "" && category != Verdict:
-			io.WriteString(Diag, "ritchie runtime: the message to "+where+" is abandoned after "+strconv.Itoa(messageAttempts)+" attempts: "+failure+"\n")
+			io.WriteString(Diag, "ritchie runtime: the message to "+where+" is abandoned: "+failure+"\n")
 		case failure != "":
 			io.WriteString(Diag, "ritchie runtime: the message to "+where+" ended with "+failure+"\n")
 		}
@@ -120,7 +111,7 @@ func (m *messenger) work(channel chan message) {
 	}
 }
 
-// settle returns when no message is on a channel or executing, and returns the count of the messages that the channels have accepted.
+// settle returns when no message is on a channel or executing, with the count of the messages accepted.
 func (m *messenger) settle() uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -130,7 +121,7 @@ func (m *messenger) settle() uint64 {
 	return m.accepted
 }
 
-// quiesce returns when no message is pending and the other work of the application has ended, repeating both waits until they pass without a new message, because the work of one starts work of the other.
+// quiesce returns when no message is pending and the other work of the application has ended.
 func (m *messenger) quiesce(others func()) {
 	for {
 		before := m.settle()

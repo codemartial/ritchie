@@ -47,13 +47,10 @@ block carries no value, including when it has a `handle` suffix
 == Literal expressions
 <expressions-literal-expressions>
 A literal denotes a constant value; its spelling is in
-#link(<chap-lexical>)[Lexical], its type here. Numeric literals are
-context-typed: an integer literal takes the integer type its context
-requires and defaults to `Int`\; a non-negative integer literal may
-instead take `Byte` from an explicit `Byte` context. A fractional
-literal is `Float`, or `Decimal` where the context type is `Decimal`
-(#link(<chap-types>)[Types]).
-An integer literal does not acquire Decimal type from context.
+#link(<chap-lexical>)[Lexical], its type here. Several types are possible
+for a numeric literal, and the expression that holds it fixes one of them.
+An integer literal is an `Int` and a fractional literal is a `Float` when
+nothing fixes another type (#link(<chap-types>)[Types]).
 
 #figure(
   align(center)[#table(
@@ -61,7 +58,7 @@ An integer literal does not acquire Decimal type from context.
     align: (auto,auto,auto,),
     table.header([Literal], [Example], [Type],),
     table.hline(),
-    [integer], [`42`, `0xff`, `1_000`], [context int, default `Int`],
+    [integer], [`42`, `0xff`, `1_000`], [`Int`, or another integer type, `Byte`, `BitSet`, or `Decimal` in context],
     [fractional], [`3.14`, `6e2`], [`Float`, or `Decimal` in context],
     [string], [`"hi\n"`], [`String`],
     [raw string], [#raw("`c:\\re`")], [`String`],
@@ -216,7 +213,9 @@ in #link(<chap-precedence>)[Precedence].
 single comparable type, including `Bool`, and compare by that type's
 identity rule. The
 ordering operators require an ordered type (numbers, `Byte`, `String`,
-`Byte[]`, and the temporal types). `String` defines no arithmetic
+`Byte[]`, `Byte[N]`, and the temporal types). Two array operands may
+differ in form and in length; arrays of different lengths are unequal.
+`String` defines no arithmetic
 operator. The `and` and `or` operators use short-circuit
 evaluation wherever they appear.
 
@@ -476,14 +475,17 @@ dict.
 
 An array literal may end with one optional trailing comma. Its entries
 evaluate exactly once from left to right, and failure stops the entries
-that follow. Every entry must match one resolved element type `T`. A
+that follow. Every entry must match one resolved element type `T`, which is
+the type of the first entry that is a typed value, or the type that the
+literals share when no entry is one. A
 nonempty literal outside a fixed-array context produces `T[]`; a
 required `T[]` context checks the same dynamic form, while a required
 `T[N]` context requires exactly `N` entries. The literal is a constant
 exactly when all its entries are constant.
 
 The empty literal has no entry from which to obtain an element type, so
-it requires an array context. It constructs `T[]` or `T[0]` according
+it requires an array context, which another entry of a collection literal or
+the other arm of a conditional can supply. It constructs `T[]` or `T[0]` according
 to that context and is rejected under `T[N]` for every positive `N`.
 
 #horizontalrule
@@ -524,7 +526,7 @@ follow #secref(<expressions-argument-lists>, cap: true).
 #idx("closure")
 A closure is an inline function value written with `=>`. It captures the
 variables it uses by value, copying them where it is created
-(#link(<chap-types>)[Types]).
+(#link(<chap-types>)[Types]), and each call starts from those copies.
 
 #figure(
   align(center)[#table(
@@ -564,9 +566,8 @@ String s = ok ? "yes" : "no"
 
 The condition and both arms require arity one. A required result type
 contextualises both arms. Without one, equal arm types remain; differing
-integer types use ordinary widening. An untyped integer literal adopts the
-resolved type when representable, and literals default to `Int` if neither arm
-fixes a type. Every other unequal pair is rejected. Both arms are resolved and
+integer types use ordinary widening. A numeric literal in one arm takes its
+type with the other arm (#link(<chap-types>)[Types]). Every other unequal pair is rejected. Both arms are resolved and
 type-checked even though only one executes.
 
 The ternary is runtime-only. It is not admitted in a module or local constant,
@@ -658,7 +659,7 @@ Int h = self.left != none ? self.left.height() : 0   // path narrowed in place
 `self.left.right` is not narrowable on its own, since `self.left` is
 itself `Node?`. It becomes narrowable inside `if self.left != none { ... }`.
 Array and dictionary accesses (`xs[i]`, `dict[k]`) are not narrowed in
-place. Assign them to a name first, which then narrows as a name.
+place. Assign them to a variable first, which then narrows as a variable.
 
 A narrowing holds from the test until an assignment could change that
 exact path. An instance-method call on a mutand may change it through `self`
@@ -672,7 +673,8 @@ call on the narrowed path itself (`self.left.foo()`) leaves a value of
 the path's present type, so it keeps the narrowing, as do
 reads, type-level calls, and assignments or calls on a sibling
 (`self.right.bar()`). A direct field assignment `self.X = ...`
-invalidates only `self.X` and paths under it, not a sibling `self.Y`.
+invalidates only `self.X` and paths under it, not a sibling `self.Y`. The
+body of a closure starts with the narrowings that hold where it is created.
 
 A recognised test also narrows in the right operand of `and`, and the
 negated test narrows in the right operand of `or`; deep paths fall out of
@@ -685,7 +687,7 @@ if self.left != none and self.left.right != none { ... }  // self.left.right nar
 
 When the branch a test selects cannot complete normally -- every path
 through it returns, breaks, or continues -- the opposite narrowing
-extends to the remainder of the enclosing block, for a name or a field
+extends to the remainder of the enclosing block, for a variable or a field
 path alike (`if self.left == none { return }` leaves `self.left` present
 after):
 

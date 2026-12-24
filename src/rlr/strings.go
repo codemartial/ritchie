@@ -47,7 +47,7 @@ func ToLower(s string) (string, Fault) { return mapCase(s, unicode.ToLower, stri
 
 const caseSafe = math.MaxInt64 / utf8.UTFMax
 
-// mapCase is the simple case mapping of s under convert after checking the mapped length when s is long enough to exceed the limit.
+// mapCase is the simple case mapping of s under convert, with a check of the mapped length for a long s.
 func mapCase(s string, mapping func(rune) rune, convert func(string) string) (string, Fault) {
 	if len(s) > caseSafe {
 		if _, f := caseLength(s, mapping); f != NoFault {
@@ -62,7 +62,7 @@ func Trim(s string) string {
 	return strings.TrimSpace(s)
 }
 
-// replaceLength is the checked byte length of replacing count occurrences of an old-length pattern with a new-length one in s.
+// replaceLength is the checked byte length of s after count replacements of one pattern length by another.
 func replaceLength(sLen, count, oldLen, newLen int64) (int64, Fault) {
 	if newLen >= oldLen {
 		grown, f := mulLength(count, newLen-oldLen)

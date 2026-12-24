@@ -19,9 +19,9 @@ process: a failed payment releases the reserved stock.
   `%byState` fills it with `group by` and `count`.
 - `%revenue` joins `orders::%OrderLine` with `$Progress` on the order
   number and sums the totals of the shipped orders of each customer.
-- `record` is the routine that every reactor calls. It finds or creates
+- `record` is the routine that every consumer calls. It finds or creates
   the progress of an order and advances it.
-- Each reactor records one state. `@Fulfilment.unpaid` releases the stock
+- Each consumer records one state. `@Fulfilment.unpaid` releases the stock
   before it records `REJECTED_PAYMENT`, so a reader that sees the final
   state also sees the stock back on the shelf.
 - `@Fulfilment.state` raises `NotFound!` for an order that `fulfilment`

@@ -20,8 +20,8 @@ func TestQueryPassesThrough(t *testing.T) {
 		"    where o.total > floor and o.number / 2 >= least\n",
 		"    limit 3\n",
 		"Int q1_ = %open.open_(1.50, 2)\n",
-		"for o in %open.next_(q1_) {",
-		"%open.close_(q1_)\n",
+		"case %open.more_(q1_) => {}\n",
+		"%Order o = %open.row_(q1_)\n",
 		"%open(2.50, 1)",
 	} {
 		if !strings.Contains(kernel, want) {

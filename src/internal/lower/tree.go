@@ -9,7 +9,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// rebuild returns x with every sub-expression that f maps replaced, copying only the path from x to each replacement, and a closure body is rebuilt by g when g is given.
+// rebuild returns x with every sub-expression that f maps replaced, copying only the paths to the replacements.
 func rebuild(x syntax.Expr, f func(syntax.Expr) (syntax.Expr, bool), g func(*syntax.Closure) *syntax.Closure) syntax.Expr {
 	if x == nil {
 		return nil
@@ -183,7 +183,7 @@ func rebuild(x syntax.Expr, f func(syntax.Expr) (syntax.Expr, bool), g func(*syn
 	panic(fmt.Sprintf("lower: unexpected expression %T", x))
 }
 
-// reorigin returns a deep copy of a literal tree, as the constant evaluator yields it, at the origin of the expression it replaces.
+// reorigin returns a deep copy of a literal tree.
 func reorigin(x syntax.Expr, o syntax.Origin) syntax.Expr {
 	switch x := x.(type) {
 	case *syntax.Lit:
@@ -218,7 +218,7 @@ func reorigin(x syntax.Expr, o syntax.Origin) syntax.Expr {
 	panic(fmt.Sprintf("lower: unexpected constant value %T", x))
 }
 
-// erase returns a written type in which every alias name is replaced by its target and every constant length by its value, as the canonical type writes them, and the type itself when it names neither.
+// erase returns a written type with every alias replaced by its target and every constant length by its value.
 func (l *lowerer) erase(t syntax.Type) syntax.Type {
 	if t == nil || !l.indirect(t) {
 		return t
@@ -252,7 +252,7 @@ func (l *lowerer) indirect(t syntax.Type) bool {
 	return found
 }
 
-// written returns the form of a canonical type that a kernel program writes in a module: the module's own qualifier is omitted and every node carries the given origin.
+// written returns the form of a canonical type that a kernel program writes in a module.
 func written(t syntax.Type, module string, o syntax.Origin) syntax.Type {
 	switch t := t.(type) {
 	case nil:
@@ -336,6 +336,12 @@ func memberArm(o syntax.Origin, t syntax.Type, binding string, body syntax.Stmt)
 func isLit(x syntax.Expr) bool {
 	_, ok := x.(*syntax.Lit)
 	return ok
+}
+
+// negatedLit reports whether an expression is a negated literal.
+func negatedLit(x syntax.Expr) bool {
+	p, ok := x.(*syntax.Prim)
+	return ok && p.Op == "-" && len(p.Args) == 1 && isLit(p.Args[0])
 }
 
 // isName reports whether an expression is a plain name.

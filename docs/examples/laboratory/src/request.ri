@@ -1,0 +1,142 @@
+// A request from a ward, practice, or hospital: who asked, and for whom.
+// The tubes are in `$Samples`, and the work on each tube is in `$Result`.
+
+Patient := String
+Clinician := String
+Site := String             // a practice or a hospital
+Label := String            // the label on a tube
+TestCode := String         // the code of a test in the catalogue
+Organism := String
+VolumeUL := Int            // microlitres
+Technician := String
+Pathologist := String
+
+Int MAX_TESTS = 12
+Duration KEEP_SPECIMEN = 7d
+Duration CALL_WITHIN = 15m      // a critical result is telephoned within this time
+
+Lab~> {
+    // Every test on a tube has its last review.
+    ResultComplete {
+        $Tube# #tube
+        Int added
+    }
+    // Every tube of a submission is complete.
+    Completed { $Request# #request }
+    CallDue {
+        $Result# #result
+        TestCode code
+    }
+    Final {
+        $Request# #request
+        TestCode code
+    }
+    // A result names an organism (culture growth or a partner result).
+    Positive {
+        $Request# #request
+        TestCode code
+        Organism organism
+        String source
+        DateTime at
+    }
+    Due {
+        $Request# #request
+        TestCode code
+    }
+    Discard { $Tube# #tube }
+}
+
+TestCount! { Int tests }
+UnknownTest! { TestCode code }
+UnknownRequest! { Int number }
+UnknownTube! { Label label }
+LabelTaken! {
+    Label label
+    Int number
+}
+NotOrdered! { TestCode code }
+InsufficientVolume! {
+    Label label
+    VolumeUL needed
+    VolumeUL left
+}
+SpecimenDiscarded! { Label label }
+NotReceived! { Label label }
+WrongStep! {
+    TestCode code
+    String why
+}
+Closed! { Int number }
+TooEarly! {
+    TestCode code
+    Int hour
+}
+NotReady! { Int number }
+NotCritical! { TestCode code }
+NumberTaken! {
+    Int number
+    Site site
+}
+
+$Request {
+    unique Int number
+    Site site             // the requesting practice or hospital
+    Patient patient
+    Clinician clinician
+    Bool genetic = false    // has a genetic test, sent in the weekly shipment
+}
+
+// The request number is the order's; another site's order cannot reuse it.
+$Request.check(Site site, Patient patient) {
+    if self.site != site or self.patient != patient {
+        return NumberTaken! { number: self.number, site: site }
+    }
+}
+
+$Request.clinician() -> Clinician { return self.clinician }
+$Request.number() -> Int { return self.number }
+$Request.patient() -> Patient { return self.patient }
+$Request.site() -> Site { return self.site }
+$Request.markGenetic() { self.genetic = true }
+
+$Request.statusTitle() -> String {
+    return f"STATUS request {self.number} patient {self.patient} ({self.site}, {self.clinician})"
+}
+
+$Request.reportTitle() -> String {
+    return f"REPORT request {self.number} patient {self.patient} for {self.clinician} at {self.site}"
+}
+
+$Request.finalTitle() -> String {
+    return f"FINAL request {self.number} patient {self.patient} for {self.clinician}"
+}
+
+// What the clinician reads when every tube of a request is complete.
+Report {
+    Patient patient
+    Clinician clinician
+    String[] lines
+}
+
+Report.text() -> String { return join(self.lines, "\n") }
+
+// One report per request: the link to the request is unique.
+$Report {
+    unique $Request# request
+    Report report
+}
+
+$Report.report() -> Report { return self.report }
+
+// Each final result, released to the clinician when it is final; the key is
+// "request/code", so a result is released once.
+$Release {
+    unique String key
+    $Request# request
+    TestCode code
+    String text
+    Bool settled            // billed, or not billable
+}
+
+$Release.settle() { self.settled = true }
+$Release.text() -> String { return self.text }

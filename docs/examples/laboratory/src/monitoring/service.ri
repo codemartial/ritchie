@@ -1,0 +1,129 @@
+// The monitoring service: notifications to the public health authority and
+// the anonymised supply to the regional research group.
+
+@Monitoring {}
+
+String REGIONAL = "regional"
+
+// A positive result naming `organism`, produced at `at`. A notifiable
+// organism gets one notification per request, test, and organism.
+@Monitoring.positive(String key, String organism, String patient, String site, String clinician,
+                       String test, String source, DateTime at) -> Bool {
+    if not isNotifiable(organism) { return false }
+    String nkey = f"{key}/{organism}"
+    $Notification n = $Notification[key: nkey] else create $Notification {
+        organism: organism, patient: patient, site: site, clinician: clinician,
+        test: test, source: source, resultedAt: at, sentAt: at }
+    n.open(r::Clock.time())
+    return true
+}
+
+// The connector to the authority: transmits each notification as it opens.
+@Monitoring.transmit(Notify e) <~ Notices {
+    log(f"PUBLIC HEALTH NOTIFICATION: {e.text}")
+    $Notification[e.notification].sent(r::Clock.time())
+}
+
+@Monitoring.deadline(Deadline e) <~ Notices {
+    if $Notification[e.notification].deadline() { log("ESCALATE: notification not sent within 24 hours") }
+}
+
+@Monitoring.notified(String key) -> Bool {
+    if not has($Notification, key: key) { return false }
+    return $Notification[key: key].isSent()
+}
+
+// Every notification, for the authority and for audit.
+@Monitoring.notifications() -> String[] {
+    String[] out = []
+    for n in %notifications() {
+        String k = n.key
+        String t = $Notification[n.id].text()
+        out = append(out, f"{k} {t}")
+    }
+    return out
+}
+
+subject(String patient) -> $Subject {
+    String p = f"{r::Random.new().uuid()}"
+    return $Subject[patient: patient] else create $Subject { pseudonym: p }
+}
+
+// A final result. Kept in anonymised form for the research record unless the
+// patient has opted out.
+@Monitoring.record(String key, String patient, String test, String method, String organism,
+                     String result, DateTime servedAt) {
+    $Subject s = subject(patient)
+    if s.optedOut() { return }
+    $Finding[key: key] else create $Finding { pseudonym: s.pseudonym(), test: test, method: method,
+                                               organism: organism, result: result, servedAt: servedAt }
+}
+
+// The regional contract from its first day; the supply runs daily.
+@Monitoring.startContract(Date start) {
+    $Contract[name: REGIONAL] else create $Contract { start: start } then {
+        Notices~>Daily { name: REGIONAL } every 1d
+    }
+}
+
+regional() -> $Contract {
+    return $Contract[name: REGIONAL] handle NotFound! => return NoContract!
+}
+
+// A patient opts out of research: their results, earlier ones too, leave the
+// record, and the next supply tells the group to delete the pseudonym.
+@Monitoring.optOut(String patient) {
+    subject(patient).optOut()
+}
+
+@Monitoring.pseudonym(String patient) -> String {
+    return $Subject[patient: patient].pseudonym() handle NotFound! => return ""
+}
+
+// The whole research record: every result since the contract's first day,
+// without the patients who opted out.
+@Monitoring.researchRecord() -> String[] {
+    DateTime start = regional().startAt()
+    String[] out = []
+    for f in %record(start) {
+        out = append(out, line(f.pseudonym, f.servedAt, f.test, f.method, f.organism, f.result))
+    }
+    return out
+}
+
+@Monitoring.daily(Daily e) <~ Notices {
+    Int n = @Monitoring.supply()
+    log(f"research supply {n} prepared")
+}
+
+// Prepares the next daily supply: the results not yet supplied and the
+// pseudonyms withdrawn since. Returns its number.
+@Monitoring.supply() -> Int {
+    $Contract c = regional()
+    DateTime start = c.startAt()
+    Int n = c.next()
+    for count(%unsupplied(start, 1)) > 0 {
+        for f in %unsupplied(start, 200) { $Finding[f.id].supply(n) }
+    }
+    for s in %toWithdraw() { $Subject[s.id].withdrawn(n) }
+    return n
+}
+
+// One daily supply as the group receives it: new results, then deletions.
+@Monitoring.batch(Int number) -> String[] {
+    String[] out = []
+    for f in %batch(number) {
+        out = append(out, line(f.pseudonym, f.servedAt, f.test, f.method, f.organism, f.result))
+    }
+    for s in %withdrawnIn(number) {
+        String p = s.pseudonym
+        out = append(out, f"WITHDRAW {p}")
+    }
+    return out
+}
+
+@Monitoring.notifiable() -> String[] { return NOTIFIABLE }
+
+@Monitoring.recorded(String key) -> Bool { return has($Finding, key: key) }
+
+@Monitoring.dayOf(DateTime t) -> Date { return dayOf(t) }

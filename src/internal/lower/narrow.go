@@ -8,7 +8,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// tracked reports whether a source expression is a path that the presence rule of the kernel tracks, which is a path that starts at no constant whose value is a collection, because the kernel keeps such a constant by its name and a constant is no variable.
+// tracked reports whether a source expression is a path that the presence rule of the kernel tracks.
 func (l *lowerer) tracked(x syntax.Expr) bool {
 	return pathOf(x) != "" && !l.p.ReadsConstant(x)
 }
@@ -29,7 +29,29 @@ func presenceTest(x syntax.Expr, op string) *syntax.Prim {
 	return &syntax.Prim{Origin: o, Op: op, Args: []syntax.Expr{x, &syntax.Lit{Origin: o, Kind: syntax.KwNone, Text: "none"}}}
 }
 
-// nullableSubject reports whether a match selects among the members of a nullable value: its subject is a nullable that is not the subject of an outcome match, and an arm is a member arm or a none arm.
+// settled returns the value of a comparison with the literal none whose other operand has a constant value.
+func (l *lowerer) settled(x *syntax.Prim) (syntax.Expr, bool) {
+	if len(x.Args) != 2 || x.Op != "==" && x.Op != "!=" {
+		return nil, false
+	}
+	for i, a := range x.Args {
+		if v := l.p.Constant(a); v != nil && isNone(x.Args[1-i]) {
+			if isNone(v) == (x.Op == "==") {
+				return &syntax.Lit{Origin: x.Origin, Kind: syntax.KwTrue, Text: "true"}, true
+			}
+			return &syntax.Lit{Origin: x.Origin, Kind: syntax.KwFalse, Text: "false"}, true
+		}
+	}
+	return nil, false
+}
+
+// isNone reports whether an expression is the literal none.
+func isNone(x syntax.Expr) bool {
+	lit, ok := x.(*syntax.Lit)
+	return ok && lit.Kind == syntax.KwNone
+}
+
+// nullableSubject reports whether a match selects among the members of a nullable value.
 func (l *lowerer) nullableSubject(s *syntax.Match) bool {
 	if s.Subject == nil {
 		return false
@@ -45,10 +67,13 @@ func (l *lowerer) nullableSubject(s *syntax.Match) bool {
 	case *syntax.Prim, *syntax.Format, *syntax.IndexRead, *syntax.Slice:
 		return false
 	}
-	return member && !isCall(s.Subject)
+	return member && !l.runs(s.Subject)
 }
 
-// nullableMatch lowers a source match over a nullable to a match without a subject, where p is the subject path or a temporary that holds a subject that is not a path: a member arm case T v => A becomes the arm of p != none whose body declares T v = p before A, case none => B becomes the arm of p == none, an equality candidate v becomes p == v, and any stays.
+// runs reports whether an expression is a call that the kernel program holds.
+func (l *lowerer) runs(x syntax.Expr) bool { return isCall(x) && l.p.Constant(x) == nil }
+
+// nullableMatch lowers a source match over a nullable to a match without a subject.
 func (l *lowerer) nullableMatch(s *syntax.Match) []syntax.Stmt {
 	o := s.Origin
 	t := l.p.TypeOf(s.Subject)
@@ -81,7 +106,7 @@ func (l *lowerer) nullableMatch(s *syntax.Match) []syntax.Stmt {
 	return append(head, &syntax.Match{Origin: o, Arms: nestArms(o, func() syntax.Expr { return nil }, arms)})
 }
 
-// memberArm lowers a member arm of a source match over a nullable to the arm of its presence test, whose body first declares the arm's binding from the subject, where the subject has its value type.
+// memberArm lowers a member arm of a source match over a nullable to the arm of its presence test.
 func (l *lowerer) memberArm(arm *syntax.Arm, subject syntax.Expr) *syntax.Arm {
 	l.push()
 	defer l.pop()

@@ -2,6 +2,8 @@
 // source and kernel programs, prints it canonically, and compares trees.
 package syntax
 
+import "ritchie.dev/internal/diagnostics"
+
 // Kind is the lexical class of a token.
 type Kind uint8
 
@@ -39,7 +41,6 @@ const (
 	KwCase
 	KwContract
 	KwContinue
-	KwCreate
 	KwElse
 	KwEmbed
 	KwExhaustive
@@ -56,10 +57,8 @@ const (
 	KwResume
 	KwReturn
 	KwSelf
-	KwThen
 	KwTrue
 	KwUnique
-	KwWhere
 
 	Plus
 	Minus
@@ -110,10 +109,10 @@ var kindNames = [...]string{
 	FStringLit: "formatted string literal", DurationLit: "duration literal", DateLit: "date literal",
 	TimeLit: "time literal", DateTimeLit: "datetime literal",
 	KwAnd: "and", KwAny: "any", KwAnyError: "any!", KwBreak: "break", KwCase: "case", KwContract: "contract",
-	KwContinue: "continue", KwCreate: "create", KwElse: "else", KwEmbed: "embed", KwExhaustive: "exhaustive",
+	KwContinue: "continue", KwElse: "else", KwEmbed: "embed", KwExhaustive: "exhaustive",
 	KwFalse: "false", KwFor: "for", KwHandle: "handle", KwIf: "if", KwIn: "in", KwIs: "is", KwMatch: "match",
 	KwNone: "none", KwNot: "not", KwOr: "or", KwResume: "resume", KwReturn: "return", KwSelf: "self",
-	KwThen: "then", KwTrue: "true", KwUnique: "unique", KwWhere: "where",
+	KwTrue: "true", KwUnique: "unique",
 	Plus: "+", Minus: "-", Star: "*", Slash: "/", Percent: "%", EqEq: "==", NotEq: "!=",
 	Less: "<", Greater: ">", LessEq: "<=", GreaterEq: ">=", CoalesceOp: "??", Assign: "=",
 	PlusAssign: "+=", MinusAssign: "-=", StarAssign: "*=", SlashAssign: "/=", PercentAssign: "%=",
@@ -129,13 +128,30 @@ func (k Kind) String() string {
 	return "token"
 }
 
+// wanted returns the words of a message that asks for a token of the kind.
+func (k Kind) wanted() string {
+	switch k {
+	case Variable:
+		return "a name that starts with a lowercase letter or " + diagnostics.Code("_")
+	case TypeParam:
+		return "a type parameter, which is a single uppercase letter"
+	case Constant:
+		return "a constant name, which is all uppercase"
+	case TypeName:
+		return "a type name"
+	case EntityType:
+		return "an entity type"
+	}
+	return diagnostics.Code(k.String())
+}
+
 var keywordKinds = map[string]Kind{
 	"and": KwAnd, "any": KwAny, "break": KwBreak, "case": KwCase, "contract": KwContract,
-	"continue": KwContinue, "create": KwCreate, "else": KwElse, "embed": KwEmbed,
+	"continue": KwContinue, "else": KwElse, "embed": KwEmbed,
 	"exhaustive": KwExhaustive, "false": KwFalse, "for": KwFor, "handle": KwHandle, "if": KwIf,
 	"in": KwIn, "is": KwIs, "match": KwMatch, "none": KwNone, "not": KwNot, "or": KwOr,
-	"resume": KwResume, "return": KwReturn, "self": KwSelf, "then": KwThen, "true": KwTrue,
-	"unique": KwUnique, "where": KwWhere,
+	"resume": KwResume, "return": KwReturn, "self": KwSelf, "true": KwTrue,
+	"unique": KwUnique,
 }
 
 var Keywords = func() map[string]bool {
@@ -147,7 +163,7 @@ var Keywords = func() map[string]bool {
 }()
 
 var contextual = map[string]bool{
-	"from": true, "select": true, "group": true, "by": true, "having": true,
+	"from": true, "where": true, "select": true, "group": true, "by": true, "having": true,
 	"sort": true, "limit": true, "asc": true, "desc": true, "count": true,
 	"sum": true, "avg": true, "min": true, "max": true, "bucket": true,
 }
@@ -176,6 +192,14 @@ type Token struct {
 	End   int
 	Text  string
 	Parts []Part
+}
+
+// found returns the text of a message that reports the token.
+func (t Token) found() string {
+	if t.Kind >= Variable && t.Kind <= ErrorType {
+		return t.Text
+	}
+	return t.Kind.String()
 }
 
 // Part is one text part or one slot of a formatted string.

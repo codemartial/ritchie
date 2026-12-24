@@ -26,7 +26,7 @@ func TestBlockCopyIsFreshArray(t *testing.T) {
 	}
 }
 
-// sortsAlike checks that the unstable sort of 1,000 elements drawn from 64 values gives the result of the stable sort and leaves its input as it was.
+// sortsAlike checks that the unstable sort gives the result of the stable sort and leaves its input as it was.
 func sortsAlike[T any](t *testing.T, name string, value func(int64) T, less func(a, b T) bool, clone func(T) T) {
 	t.Helper()
 	xs := make([]T, 1000)

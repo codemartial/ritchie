@@ -15,27 +15,31 @@ import (
 	"ritchie.dev/rlr/store"
 )
 
-const DeadlineEnv = "RITCHIE_QUERY_DEADLINE"
+const (
+	DeadlineEnv = "RITCHIE_QUERY_DEADLINE"
+	BatchEnv    = "RITCHIE_QUERY_BATCH"
 
-// deadline returns the time within which a loop consumes the rows of a query call, which is 30 seconds unless the environment variable RITCHIE_QUERY_DEADLINE holds a positive duration in the form of the Go standard library.
+	DefaultDeadline = time.Second
+	DefaultBatch    = 64 << 10
+)
+
+// deadline returns the time within which a loop consumes the rows of a query call.
 func deadline() time.Duration {
 	if d, err := time.ParseDuration(os.Getenv(DeadlineEnv)); err == nil && d > 0 {
 		return d
 	}
-	return 30 * time.Second
+	return DefaultDeadline
 }
 
-const BatchEnv = "RITCHIE_QUERY_BATCH"
-
-// batch returns the count of bytes of row text that a loop over a query fetches at a time, which is 65536 unless the environment variable RITCHIE_QUERY_BATCH holds a positive count.
+// batch returns the count of bytes of row text that a loop over a query fetches at a time.
 func batch() int {
 	if n, err := strconv.Atoi(os.Getenv(BatchEnv)); err == nil && n > 0 {
 		return n
 	}
-	return 64 << 10
+	return DefaultBatch
 }
 
-// scan is one loop over a query: the bound arguments of its call, and from its first fetch the cursor of its statement, the context that ends at its consumption deadline, and the decoded rows of its present batch.
+// scan is one loop over a query, with its arguments and the state of its cursor.
 type scan struct {
 	mu      sync.Mutex
 	bound   []any
@@ -70,7 +74,7 @@ func (s *scans) get(handle any) *scan {
 	return s.open[h]
 }
 
-// end removes the scan of a handle, closes its cursor, and then releases its context, in this order because the release of the context of a statement in progress interrupts its connection, and the interruption would reach the next statement of that connection.
+// end removes the scan of a handle, closes its cursor, and then releases its context.
 func (s *scans) end(handle any) {
 	s.mu.Lock()
 	h, _ := handle.(int64)
@@ -88,7 +92,7 @@ func (s *scans) end(handle any) {
 	}
 }
 
-// idle reports whether the scan of a handle holds no cursor, because it has fetched no batch or has fetched its last row.
+// idle reports whether the scan of a handle holds no cursor.
 func (s *scans) idle(handle int64) bool {
 	c := s.get(handle)
 	if c == nil {
@@ -99,21 +103,21 @@ func (s *scans) idle(handle int64) bool {
 	return !c.started || c.done
 }
 
-// expire ends the scan of a handle at its deadline unless the scan has fetched its last row, because such a scan holds no cursor and its loop ends without a failure.
+// expire ends the scan of a handle at its deadline unless the scan has fetched its last row.
 func (s *scans) expire(handle int64) {
 	if !s.idle(handle) {
 		s.end(handle)
 	}
 }
 
-// abandon removes the scan of a handle that holds no cursor, which is the scan of an iteration of an enclosing loop that the runtime prepared ahead and the loop did not run, or of a loop that fetched its last row and did not call close_.
+// abandon removes the scan of a handle that holds no cursor.
 func (s *scans) abandon(handle int64) {
 	if s.idle(handle) {
 		s.end(handle)
 	}
 }
 
-// Statement is one query of a program as its unit executes it, where the text {N} in SQL stands for the rows of the N-th table, the parameter ?N is the JSON text of the N-th value that Bind returns for the arguments of a call, and Rows decodes the JSON array of the rows of a batch into one result.
+// Statement is one query of a program as its unit executes it.
 type Statement struct {
 	Tables []string
 	SQL    string
@@ -128,18 +132,22 @@ type Unit struct {
 }
 
 // New returns the unit of a query, which executes no statement before Open gives it a store.
+//
+//go:noinline
 func New(s Statement) *Unit { return &Unit{statement: s} }
 
 // Open gives the unit the store whose records its statement reads.
+//
+//go:noinline
 func (u *Unit) Open(st *store.Store) { u.st = st }
 
-// Operations returns the methods that the unit serves and that the exposure gives no route, which execute the statement at once or through a cursor with the deadlines and the failures that Bind states.
+// Operations returns the methods that the unit serves and that the exposure gives no route.
 func (u *Unit) Operations() []rlr.Method {
 	s := u.statement
 	return operations(func() *store.Store { return u.st }, s.Tables, s.SQL, s.Rows, func(args []any) ([]any, error) { return s.Bind(args), nil })
 }
 
-// operations returns the four methods of a query over the store that a function supplies at each call, where values returns the bound values for the arguments of a call.
+// operations returns the four methods of a query over the store that a function supplies at each call.
 func operations(opened func() *store.Store, tables []string, statement string, results rlr.Decoder[[]any], values func(args []any) ([]any, error)) []rlr.Method {
 	limit, size := deadline(), batch()
 	bind := func(args []any) ([]any, error) {
@@ -159,8 +167,10 @@ func operations(opened func() *store.Store, tables []string, statement string, r
 	}
 	fault := func(ctx context.Context, err error) error {
 		switch {
-		case strings.Contains(err.Error(), zeroDivisor):
-			return failure(rlr.Rejected.TypeID())
+		case strings.Contains(err.Error(), zeroDivision):
+			return failure(rlr.DivisionByZero.TypeID())
+		case strings.Contains(err.Error(), outOfRange):
+			return failure(rlr.OutOfRange.TypeID())
 		case ctx.Err() != nil:
 			return failure(rlr.Cancelled.TypeID())
 		}

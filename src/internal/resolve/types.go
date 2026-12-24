@@ -11,7 +11,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// resolveType returns the canonical form of a type written in a module, or nil when it does not resolve, where a type whose resolution demands the type itself, through the constant that it writes as a length, does not resolve.
+// resolveType returns the canonical form of a type written in a module, or nil when it does not resolve.
 func (c *collector) resolveType(ty syntax.Type, module string) syntax.Type {
 	if r, seen := c.t.types[ty]; seen {
 		return r
@@ -96,7 +96,7 @@ func (t *Table) ResolveType(ty syntax.Type, module string) (syntax.Type, []diagn
 	return r, diags
 }
 
-// ValidKey reports whether a canonical type may key a dictionary: a primitive other than Float, an enum, or a struct whose fields recursively qualify.
+// ValidKey reports whether a canonical type may key a dictionary.
 func (t *Table) ValidKey(ty syntax.Type) bool { return t.validKey(ty, map[*Entry]bool{}) }
 
 func (t *Table) validKey(ty syntax.Type, seen map[*Entry]bool) bool {
@@ -163,7 +163,7 @@ func (c *collector) member(n syntax.Node, qualifier, name, module string, fits f
 		c.atName(n, o.Start+len(qualifier), name, diagnostics.ModuleUnknownMember, fmt.Sprintf("module %s declares no %s", qualifier, name))
 		return nil
 	}
-	if !Visible(e, module) {
+	if !c.t.Visible(e, module) {
 		c.atName(n, o.Start+len(qualifier), name, diagnostics.ModuleUnpublished, fmt.Sprintf("module %s does not publish %s", qualifier, name))
 		return nil
 	}
@@ -253,7 +253,7 @@ func (c *collector) form(t syntax.Type) string {
 	return "T"
 }
 
-// length returns the literal length of a fixed array, which has an Int value, where a length written as a constant name is replaced by the value of that constant.
+// length returns the literal length of a fixed array, which has an Int value.
 func (c *collector) length(x syntax.Expr, module string) (syntax.Expr, bool) {
 	switch x := x.(type) {
 	case *syntax.Lit:

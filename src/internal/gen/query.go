@@ -26,7 +26,7 @@ type sqlColumn struct {
 	sqlOperand
 }
 
-// sqlSource is one source variable in scope: its columns, the table of its entity, and for a source over an entity the SQL of the identifier of its instance.
+// sqlSource is one source variable in scope.
 type sqlSource struct {
 	src     *check.QuerySource
 	id      string
@@ -34,7 +34,7 @@ type sqlSource struct {
 	table   int
 }
 
-// statement compiles the clauses of one query to SQL, where the source variables are in scope while the from, where, group, and select clauses compile, the columns of the result are read by the having clause and by the sort keys that the checker bound to them, and each slot is an operand that enters the statement as a bound value.
+// statement compiles the clauses of one query to SQL.
 type statement struct {
 	e          *emitter
 	vars       []*sqlSource
@@ -59,7 +59,7 @@ func (e *emitter) queries() []*syntax.Query {
 	return out
 }
 
-// queryUnit returns the name of the unit of a query: the name of a free query, or the view of a query method, a dot, and the name of the method.
+// queryUnit returns the name of the unit of a query.
 func queryUnit(en *resolve.Entry) string {
 	if en.Owner != nil {
 		return en.Owner.Name + "." + en.Name
@@ -86,11 +86,11 @@ func queryVar(en *resolve.Entry) string {
 // rows writes the Go struct of the rows of a view.
 func (e *emitter) rows(view *resolve.Entry) {
 	if cols := e.p.Columns(view); view != nil && cols != nil {
-		e.record(view, cols, false)
+		e.record(view, cols)
 	}
 }
 
-// open returns the source variable of a checked source and adds the table of its entity, where the columns of a view with a source are the entries of its select clause compiled over its own source.
+// open returns the source variable of a checked source and adds the table of its entity.
 func (s *statement) open(src *check.QuerySource) *sqlSource {
 	e := s.e
 	if src.Entity != nil {
@@ -115,7 +115,7 @@ func (s *statement) open(src *check.QuerySource) *sqlSource {
 	inner := s.open(e.p.QuerySourceOf(d.From[0]))
 	saved := s.vars
 	s.vars = []*sqlSource{inner}
-	v := &sqlSource{src: src, table: inner.table}
+	v := &sqlSource{src: src, id: inner.id, table: inner.table}
 	for i, col := range e.p.Columns(src.View) {
 		op := s.operand(d.Select.Entries[i].Value)
 		op.typ = e.t.Type(col.Type)
@@ -125,7 +125,7 @@ func (s *statement) open(src *check.QuerySource) *sqlSource {
 	return v
 }
 
-// path returns the operand of a field path of a source variable, of a source variable alone, which is the identifier of its instance, or of a column of the result, and reports whether an expression is one.
+// path returns the operand of a field path of a source variable, of a source variable alone.
 func (s *statement) path(x syntax.Expr) (sqlOperand, bool) {
 	var names []string
 	var root *syntax.Name
@@ -182,7 +182,7 @@ func unwrapped(t syntax.Type) syntax.Type {
 	return t
 }
 
-// plainName returns the name of the built-in type under the distinct types and the nullability of a type, or the empty text.
+// plainName returns the name of the built-in type under the distinct types of a type, or the empty text.
 func (s *statement) plainName(t syntax.Type) string {
 	if t == nil {
 		return ""
@@ -190,15 +190,29 @@ func (s *statement) plainName(t syntax.Type) string {
 	return builtinName(unwrapped(s.e.p.Plain(t)))
 }
 
-// key returns the SQL of a value in the form in which two values of its type compare and group as the type orders them: a Decimal, which is stored as text, as its ordering key, and a DateTime, which is stored as text with an offset, as a Julian day number.
+// key returns the SQL of a value in the form in which two values of its type compare and group as the type orders them.
 func (s *statement) key(op sqlOperand, typ syntax.Type) string {
-	switch s.plainName(typ) {
-	case "Decimal":
-		return "ritchie_dkey(" + op.val + ")"
-	case "DateTime":
-		return "julianday(" + op.val + ")"
+	if typ == nil {
+		return op.val
 	}
-	return op.val
+	switch desc := s.e.keyDescriptor(unwrapped(typ)); desc[0] {
+	case rlr.KeyInt, rlr.KeyBool, rlr.KeyText, rlr.KeyTime, rlr.KeyRaw:
+		return op.val
+	case rlr.KeyFloat:
+		return "ritchie_f(" + op.val + ")"
+	default:
+		return "ritchie_key('?" + desc + "', " + op.json + ")"
+	}
+}
+
+// extreme returns the SQL of the least or the greatest value of a group in the order of the keys of its type.
+func (s *statement) extreme(fold string, arg sqlOperand) string {
+	width := map[byte]int{rlr.KeyDate: 16, rlr.KeyDateTime: 24}[s.e.keyDescriptor(unwrapped(arg.typ))[0]]
+	if width == 0 {
+		return fold + "(" + arg.val + ")"
+	}
+	desc := "?" + string(rune(rlr.KeyPart)) + s.e.keyDescriptor(unwrapped(arg.typ))
+	return fmt.Sprintf("substr(%s(hex(ritchie_key('%s', %s)) || %s), %d)", fold, desc, arg.json, arg.val, width+1)
 }
 
 // slot makes a bound value of an operand and returns the operand that reads it.
@@ -212,16 +226,24 @@ func computed(sql string, typ syntax.Type) sqlOperand {
 	return sqlOperand{val: sql, json: "json_quote(" + sql + ")", typ: typ}
 }
 
-// numericLiteral reports whether an expression is a numeric literal with or without a sign, which is what the kernel holds for a constant.
-func numericLiteral(x syntax.Expr) bool {
-	if p, ok := x.(*syntax.Prim); ok && p.Op == "-" && len(p.Args) == 1 {
-		x = p.Args[0]
+// computedFloat returns the operand of a computed Float, whose absent value is a NaN unless its type is nullable.
+func computedFloat(sql string, typ syntax.Type) sqlOperand {
+	admits := 0
+	if _, ok := typ.(*syntax.Nullable); ok {
+		admits = 1
 	}
-	lit, ok := x.(*syntax.Lit)
-	return ok && (lit.Kind == syntax.IntLit || lit.Kind == syntax.FloatLit)
+	return sqlOperand{val: sql, json: fmt.Sprintf("ritchie_fjson(%s, %d)", sql, admits), typ: typ}
 }
 
-// operand compiles a value: a field path reads the stored state, arithmetic combines its operands and gives no value for a row whose divisor is zero unless the divisor is a literal, for which a call raises Rejected! when the value is zero, an aggregate folds the rows of a group, a bucket aligns a temporal value, and every other operand becomes a slot.
+// intName returns the name of the integer type of an operand, under which the runtime knows its range.
+func (s *statement) intName(t syntax.Type) string {
+	if name := s.plainName(t); name != "Int" {
+		return name
+	}
+	return "Int64"
+}
+
+// operand compiles a value of a query to its statement text.
 func (s *statement) operand(x syntax.Expr) sqlOperand {
 	if op, ok := s.path(x); ok {
 		return op
@@ -243,13 +265,14 @@ func (s *statement) operand(x syntax.Expr) sqlOperand {
 		return computed("ritchie_bucket("+field.val+", "+step.val+", '"+s.plainName(typ)+"')", typ)
 	case len(prim.Args) == 2 && len(prim.Op) == 1 && strings.Contains("+-*/%", prim.Op):
 		left, right := s.operand(prim.Args[0]), s.operand(prim.Args[1])
-		if (prim.Op == "/" || prim.Op == "%") && numericLiteral(prim.Args[1]) {
-			right.val = "ritchie_nonzero(" + right.val + ")"
+		operands := "'" + prim.Op + "', " + left.val + ", " + right.val + ")"
+		switch s.e.p.QueryKind(typ) {
+		case "decimal":
+			return computed("ritchie_dec("+operands, typ)
+		case "float":
+			return computedFloat("ritchie_flt("+operands, typ)
 		}
-		if s.e.p.QueryKind(typ) == "decimal" {
-			return computed("ritchie_dec('"+prim.Op+"', "+left.val+", "+right.val+")", typ)
-		}
-		return computed("("+left.val+" "+prim.Op+" "+right.val+")", typ)
+		return computed("ritchie_int('"+prim.Op+"', '"+s.intName(typ)+"', "+left.val+", "+right.val+")", typ)
 	}
 	return s.slot(x)
 }
@@ -269,24 +292,24 @@ func (s *statement) aggregate(prim *syntax.Prim, typ syntax.Type) sqlOperand {
 	case "sum":
 		switch kind {
 		case "int":
-			return computed("coalesce(sum("+arg.val+"), 0)", typ)
+			return computed("coalesce(ritchie_isum_"+strings.ToLower(s.intName(arg.typ))+"("+arg.val+"), 0)", typ)
 		case "float":
-			return computed("coalesce(sum("+arg.val+"), 0.0)", typ)
+			return computedFloat("coalesce(sum(ritchie_f("+arg.val+")), 0.0)", typ)
 		}
 		return computed("ritchie_dsum("+arg.val+")", typ)
 	case "avg":
 		if kind == "float" {
-			return computed("avg("+arg.val+")", typ)
+			return computedFloat("avg(ritchie_f("+arg.val+"))", typ)
 		}
 		return computed("ritchie_davg("+arg.val+")", typ)
 	}
-	switch {
-	case kind == "decimal":
+	switch kind {
+	case "decimal":
 		return computed("ritchie_d"+prim.Op+"("+arg.val+")", typ)
-	case s.plainName(arg.typ) == "DateTime":
-		return computed("substr("+prim.Op+"(printf('%020.9f', julianday("+arg.val+")) || "+arg.val+"), 21)", typ)
+	case "float":
+		return computedFloat(prim.Op+"(ritchie_f("+arg.val+"))", typ)
 	}
-	return computed(prim.Op+"("+arg.val+")", typ)
+	return computed(s.extreme(prim.Op, arg), typ)
 }
 
 var sqlOps = map[string]string{"==": "=", "!=": "<>", "<": "<", ">": ">", "<=": "<=", ">=": ">="}
@@ -296,7 +319,7 @@ func noneLiteral(x syntax.Expr) bool {
 	return ok && lit.Kind == syntax.KwNone
 }
 
-// anchor returns the type of the first field path or column in an expression, which the other operands of its comparison share, or nil.
+// anchor returns the type of the first field path or column in an expression.
 func (s *statement) anchor(x syntax.Expr) syntax.Type {
 	switch x := x.(type) {
 	case *syntax.Name, *syntax.FieldRead:
@@ -325,7 +348,7 @@ func (s *statement) anchor(x syntax.Expr) syntax.Type {
 	return nil
 }
 
-// compare compiles one comparison, where a comparison with none tests for an absent value and both operands compare in the form of the type of the first path among them.
+// compare compiles one comparison, where a comparison with none tests for an absent value.
 func (s *statement) compare(op string, left, right syntax.Expr) string {
 	if noneLiteral(left) {
 		left, right = right, left
@@ -341,7 +364,17 @@ func (s *statement) compare(op string, left, right syntax.Expr) string {
 		typ = s.anchor(right)
 	}
 	l, r := s.operand(left), s.operand(right)
-	return "(" + s.key(l, typ) + " " + sqlOps[op] + " " + s.key(r, typ) + ")"
+	lk, rk := s.key(l, typ), s.key(r, typ)
+	if op != "!=" || s.e.p.QueryKind(typ) != "float" {
+		return "(" + lk + " " + sqlOps[op] + " " + rk + ")"
+	}
+	differs := "(" + lk + " IS NULL OR " + rk + " IS NULL OR " + lk + " <> " + rk + ")"
+	for _, side := range []sqlOperand{l, r} {
+		if _, absent := side.typ.(*syntax.Nullable); absent {
+			differs = "(" + side.val + " IS NOT NULL AND " + differs + ")"
+		}
+	}
+	return differs
 }
 
 // predicate compiles a predicate of a where or having clause.
@@ -363,7 +396,8 @@ func (s *statement) predicate(x syntax.Expr) string {
 			typ := s.anchor(x.Args[0])
 			left := s.operand(x.Args[0])
 			list := s.slot(x.Args[1])
-			return "(" + s.key(left, typ) + " IN (SELECT " + s.key(sqlOperand{val: "value"}, typ) + " FROM json_each(" + list.json + ")))"
+			elem := sqlOperand{val: "j.value", json: "(" + list.json + " -> j.fullkey)"}
+			return "(" + s.key(left, typ) + " IN (SELECT " + s.key(elem, typ) + " FROM json_each(" + list.json + ") AS j))"
 		case sqlOps[x.Op] != "" && len(x.Args) == 2:
 			return s.compare(x.Op, x.Args[0], x.Args[1])
 		}
@@ -383,16 +417,9 @@ func (s *statement) exists(x *syntax.Prim) string {
 	return fmt.Sprintf("EXISTS (SELECT 1 FROM {%d} AS a%d WHERE %s)", v.table, v.table, inner)
 }
 
-// textTest compiles the test of a String value against a part, which compares code points exactly and is false for an absent value.
+// textTest compiles the test of a String value against a part.
 func (s *statement) textTest(x *syntax.Prim) string {
-	value, part := s.operand(x.Args[0]).val, s.operand(x.Args[1]).val
-	switch x.Op {
-	case "startsWith":
-		return "(substr(" + value + ", 1, length(" + part + ")) = " + part + ")"
-	case "endsWith":
-		return "(" + value + " IS NOT NULL AND (length(" + part + ") = 0 OR substr(" + value + ", -length(" + part + ")) = " + part + "))"
-	}
-	return "(instr(" + value + ", " + part + ") > 0)"
+	return "ritchie_text('" + x.Op + "', " + s.operand(x.Args[0]).val + ", " + s.operand(x.Args[1]).val + ")"
 }
 
 // sources adds to a set the source variables in scope that an expression or a predicate reads.
@@ -407,7 +434,7 @@ func (s *statement) sources(x syntax.Expr, set map[*check.QuerySource]bool) {
 	})
 }
 
-// matched returns the last optional source that a conjunct of a where clause reads, whose match the conjunct then states, or nil for a conjunct that reads none or that compares with none.
+// matched returns the last optional source that a conjunct of a where clause reads.
 func (s *statement) matched(x syntax.Expr) *sqlSource {
 	if check.Absence(x) {
 		return nil
@@ -491,10 +518,10 @@ func (e *emitter) compile(d *syntax.Query) (sql string, tables []string, slots [
 		} else {
 			hidden := s.operand(k.Path)
 			inner = append(inner, fmt.Sprintf("%s AS k%d", hidden.json, i))
-			op = sqlOperand{val: fmt.Sprintf("(k%d ->> '$')", i), typ: hidden.typ}
+			op = sqlOperand{val: fmt.Sprintf("(k%d ->> '$')", i), json: fmt.Sprintf("k%d", i), typ: hidden.typ}
 		}
 		sorted := s.key(op, op.typ)
-		term := "(" + sorted + " IS NULL), " + sorted
+		term := "(" + op.val + " IS NULL), " + sorted
 		if k.Order == "desc" {
 			term += " DESC"
 		}
@@ -538,7 +565,7 @@ func (e *emitter) compile(d *syntax.Query) (sql string, tables []string, slots [
 	return sql, s.tables, s.slots
 }
 
-// query writes the unit of a query: its statement, the function that evaluates the bound values of the statement from the arguments of a call, each in the form whose JSON text the statement reads, and the decoder of a batch of its rows.
+// query writes the unit of a query with its statement and the decoder of its rows.
 func (e *emitter) query(d *syntax.Query) {
 	rows := e.p.QueryRows(d)
 	if rows == nil {
@@ -567,30 +594,61 @@ func (e *emitter) query(d *syntax.Query) {
 	fmt.Fprintf(&e.decls, "Rows: func(in *rlr.Tokens) ([]any, error) {\nv, err := %s(in)\nif err != nil {\nreturn nil, err\n}\nreturn []any{v}, nil\n},\n})\n\n", decoder)
 }
 
-// queryCall writes a call of a query or of one of its cursor steps, which the unit of the query executes.
-func (f *fn) queryCall(x *syntax.QueryCall, keep bool) attempt {
+// cursor declares the variable of the cursor of a loop over a query, which holds the iterator of the loop.
+func (f *fn) cursor(t *syntax.VarTarget, values []syntax.Expr) {
+	name := localName(t.Name)
+	if len(values) == 0 {
+		f.line("var %s *view.Loop", name)
+	} else {
+		f.line("%s := %s", name, f.expr(values[0]))
+	}
+	f.declare(t.Name, f.e.p.LocalType(t), false)
+	f.cursors = append(f.cursors, cursor{name: name, scopes: len(f.scopes), loops: len(f.loops)})
+}
+
+// queryOperands evaluates the arguments of a call of a query and returns the locator of its unit with them.
+func (f *fn) queryOperands(x *syntax.QueryCall) (string, string) {
 	d := f.e.p.QueryOf(x)
-	en := f.e.t.Of(d)
 	xs := argValues(x.Args)
-	vs := f.operands(xs)
-	method := x.Step
-	if method == "" {
-		method = "run_"
+	args := ""
+	for i, v := range f.operands(xs) {
+		args += ", " + f.e.convert(f.e.p.TypeOf(xs[i]), f.e.t.Type(d.Params[i].Type), f.copy(xs[i], v))
 	}
-	if x.Step == "" || x.Step == syntax.CursorOpen {
-		for i, v := range vs {
-			vs[i] = f.e.convert(f.e.p.TypeOf(xs[i]), f.e.t.Type(d.Params[i].Type), f.copy(xs[i], v))
-		}
+	return locator(f.e.queryLocator(f.e.t.Of(d))), args
+}
+
+// queryCall writes a call of a query, which the unit of the query executes, or a step of the cursor of a loop.
+func (f *fn) queryCall(x *syntax.QueryCall, keep bool) attempt {
+	if x.Step != "" {
+		return f.cursorStep(x)
 	}
+	locator, args := f.queryOperands(x)
 	results := f.e.p.Results(x)
 	a := attempt{err: f.temp(), callee: unitOperation}
 	values := "_"
 	if keep && len(results) > 0 {
 		values = f.temp()
 	}
-	f.line("%s, %s := %s.Call(%s, %q, false, []any{%s})", values, a.err, invocation, locator(f.e.queryLocator(en)), method, strings.Join(vs, ", "))
+	f.line("%s, %s := %s.Call(%s, %q, false, []any{%s})", values, a.err, invocation, locator, "run_", strings.TrimPrefix(args, ", "))
 	if values != "_" {
 		a.results = f.unboxed(values, a.err, results)
 	}
 	return a
+}
+
+// cursorStep writes a step of the cursor of a loop.
+func (f *fn) cursorStep(x *syntax.QueryCall) attempt {
+	if x.Step == syntax.CursorOpen {
+		locator, args := f.queryOperands(x)
+		rows := f.e.p.QueryRows(f.e.p.QueryOf(x))
+		row := f.e.goType(&syntax.Named{Module: rows.Module, Name: rows.Name})
+		return attempt{results: []string{fmt.Sprintf("view.OpenLoop[%s](func(step string, args ...any) ([]any, error) { return %s.Call(%s, step, false, args) }%s)", row, invocation, locator, args)}}
+	}
+	c := localName(x.Args[0].Value.(*syntax.Name).Name)
+	if x.Step == syntax.CursorRow {
+		return attempt{results: []string{fmt.Sprintf("view.Row[%s](%s)", f.e.goType(f.e.p.Results(x)[0]), c)}}
+	}
+	more, err := f.temp(), f.temp()
+	f.line("%s, %s := %s.More()\n_ = %[1]s", more, err, c)
+	return attempt{results: []string{more}, err: err, callee: unitOperation}
 }

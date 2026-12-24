@@ -20,7 +20,7 @@
   item or creates it, in one step. `@Inventory.stock` therefore sets a
   quantity only on its first call, and a second run of `main` keeps the
   shelf.
-- `@Inventory.reserve(Placed e) <~ orders::Orders` is a reactor: the
+- `@Inventory.reserve(Placed e) <~ orders::Orders` is a consumer: the
   runtime calls it once for each `Placed`. After `<~` the stream is
   already given, so the event needs no stream prefix. An unknown item
   raises `NotFound!`, and the `handle` arm publishes `OutOfStock`. The

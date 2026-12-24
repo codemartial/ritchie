@@ -10,7 +10,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// endpoint types a reference to a service method: the method is declared by its service, is visible from the module of the reference, and is no reactor.
+// endpoint types a reference to a service method.
 func (c *checker) endpoint(x *syntax.Endpoint, r *routine) syntax.Type {
 	t := c.resolveType(x.Service, r.module)
 	if t == nil {
@@ -25,8 +25,8 @@ func (c *checker) endpoint(x *syntax.Endpoint, r *routine) syntax.Type {
 	if !c.visibleMethod(x, from, m, r) {
 		return nil
 	}
-	if c.reactor(m) {
-		c.faultAt(x, diagnostics.UnsupportedSyntax, fmt.Sprintf("%s is a reactor, which the runtime activates with the events of its stream and no caller addresses", diagnostics.Code(x.Name)))
+	if c.consumer(m) {
+		c.faultAt(x, diagnostics.UnsupportedSyntax, fmt.Sprintf("%s is a consumer, which the runtime activates with the events of its stream and no caller addresses", diagnostics.Code(x.Name)))
 		return nil
 	}
 	c.p.endpoints[x] = m

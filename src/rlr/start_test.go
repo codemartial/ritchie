@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-	"time"
 
 	"ritchie.dev/rlr/mesh"
 )
@@ -21,7 +20,10 @@ func (r *echoRealization) Locate(l mesh.Locator) (mesh.Unit, bool) {
 	u, found := r.units[l]
 	return &echoUnit{r, u}, found
 }
-func (r *echoRealization) Telemetry() mesh.Sink           { return r }
+func (r *echoRealization) Telemetry() mesh.Sink { return r }
+func (r *echoRealization) Allocate(mesh.Envelope) mesh.Allocation {
+	return mesh.Allocation{Entry: mesh.DefaultBudget, HopLoss: mesh.DefaultHopLoss}
+}
 func (r *echoRealization) Record(rec mesh.Record)         { r.records = append(r.records, rec) }
 func (u *echoUnit) Invoke(req mesh.Request) mesh.Response { return u.unit.Serve(req) }
 func (u *echoUnit) Telemetry() mesh.Sink                  { return u.r }
@@ -68,7 +70,7 @@ func pricingUnit(mutates bool) UnitSpec {
 
 func TestStartRunsTheEntryAsAClientOfTheUnits(t *testing.T) {
 	out, exits := stubProcess(t)
-	RegisterLocations([]LocationMeta{{Module: "shop", Function: "quote"}})
+	setLocations([]LocationMeta{{Module: "shop", Function: "quote"}})
 	r := installEcho(t)
 	var seen []string
 	note := func(label string, ok bool) {
@@ -101,6 +103,50 @@ func TestStartRunsTheEntryAsAClientOfTheUnits(t *testing.T) {
 	}
 }
 
+func TestEscapingRequestFailureFollowsEarlierMutation(t *testing.T) {
+	ledger, page := Locator{Module: "shop", Unit: "@Ledger"}, Locator{Module: "shop", Unit: "@Page"}
+	tests := []struct {
+		name string
+		kind string
+		fail Fault
+		want Fault
+	}{
+		{"a result of a service", "service", NoFault, Unverified},
+		{"a domain error of a service", "service", DivisionByZero, Unverified},
+		{"a response failure of a service", "service", Unverified, Unverified},
+		{"a request failure of a service", "service", Conflict, Unavailable},
+		{"a domain error of an entity", "entity", DivisionByZero, Unavailable},
+		{"a result of an entity", "entity", NoFault, Unverified},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stubProcess(t)
+			setLocations([]LocationMeta{{Module: "shop", Function: "save"}})
+			installEcho(t)
+			units := []UnitSpec{
+				{Locator: ledger, Module: "shop", Kind: tt.kind, Methods: []Method{{Name: "write", Mutates: true, Invoke: func(Invocation, []any) ([]any, error) {
+					if tt.fail == NoFault {
+						return nil, nil
+					}
+					return nil, Raise(NewError(tt.fail.TypeID(), nil), 0, "write")
+				}}}},
+				{Locator: page, Module: "shop", Kind: "service", Methods: []Method{{Name: "save", Mutates: true, Invoke: func(inv Invocation, _ []any) ([]any, error) {
+					inv.Call(ledger, "write", true, nil)
+					return nil, Raise(NewError(Unavailable.TypeID(), nil), 0, "save")
+				}}}},
+			}
+			var got error
+			Start(Application{Module: "shop", Units: units, Main: func(inv Invocation) error {
+				_, got = inv.Call(page, "save", true, nil)
+				return nil
+			}})
+			if got == nil || TypeIDOf(got.(RitchieError)) != tt.want.TypeID() {
+				t.Errorf("the caller of the method received %v, want %s", got, tt.want.Name())
+			}
+		})
+	}
+}
+
 func TestStartNeedsMainOrServe(t *testing.T) {
 	out, exits := stubProcess(t)
 	r := installEcho(t)
@@ -117,7 +163,7 @@ func TestStartNeedsMainOrServe(t *testing.T) {
 }
 
 func TestArriveRaisesSystemErrorOnce(t *testing.T) {
-	RegisterLocations([]LocationMeta{{Module: "shop", Function: "main"}, {Module: "lib", Function: "quote"}})
+	setLocations([]LocationMeta{{Module: "shop", Function: "main"}, {Module: "lib", Function: "quote"}})
 	e := Arrive(NewError(Unavailable.TypeID(), nil), "shop", 0, "main()")
 	e = Leave(e, 0)
 	if len(History(e)) != 0 || e.location != 0 || !e.raised || e.raiser != "main()" {
@@ -165,26 +211,17 @@ func TestFaultingEntryReportsDefectOrPanic(t *testing.T) {
 	}
 }
 
-func TestCallBudgetDefaultsToTwoSeconds(t *testing.T) {
-	for _, name := range []string{EntryBudgetEnv, OutboundLimitEnv, LogLevelEnv, MessageCapacityEnv, MessageWorkersEnv} {
-		if value, set := os.LookupEnv(name); set {
-			os.Unsetenv(name)
-			t.Cleanup(func() { os.Setenv(name, value) })
+func TestBudgetSettingsRejectInvalidDurations(t *testing.T) {
+	for _, name := range []string{EntryBudgetEnv, HopLossEnv} {
+		for _, text := range []string{"0", "-1", "1.5", "12ms", ""} {
+			t.Setenv(name, text)
+			if _, err := readSettings(); err == nil {
+				t.Errorf("settings under %s=%q were accepted, want an error", name, text)
+			}
 		}
-	}
-	s, err := readSettings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.budget != 2*time.Second {
-		t.Errorf("default budget = %v, want 2s", s.budget)
-	}
-	t.Setenv(EntryBudgetEnv, "750")
-	s, err = readSettings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.budget != 750*time.Millisecond {
-		t.Errorf("budget under %s=750 is %v, want 750ms", EntryBudgetEnv, s.budget)
+		t.Setenv(name, "750")
+		if _, err := readSettings(); err != nil {
+			t.Errorf("settings under %s=750: %v", name, err)
+		}
 	}
 }

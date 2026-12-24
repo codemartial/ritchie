@@ -31,3 +31,14 @@ IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
 CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+----------------------------------------------------------------------
+
+The compiled Ritchie runtime, and each compiled program that stores data,
+contain modernc.org/sqlite, a Go translation of SQLite.
+
+Copyright (c) 2017 The Sqlite Authors
+BSD 3-Clause License: https://pkg.go.dev/modernc.org/sqlite?tab=licenses
+
+The components that it contains and their licences are listed at
+https://gitlab.com/cznic/sqlite/-/blob/master/LICENSE-3RD-PARTY.md

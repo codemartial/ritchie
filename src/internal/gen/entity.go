@@ -7,7 +7,6 @@ package gen
 import (
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"ritchie.dev/internal/check"
@@ -16,8 +15,9 @@ import (
 )
 
 const (
-	identifier = "id"
-	creation   = "made"
+	identifier      = "id"
+	identifierField = "Id"
+	transaction     = "tx"
 )
 
 // entityOf returns the declaration of the entity type that a type is, or nil.
@@ -44,15 +44,14 @@ func (e *emitter) entities() []*resolve.Entry {
 
 // table returns the name of the table that holds the instances of an entity, and of its change stream in the event log.
 func table(en *resolve.Entry) (name, changes string) {
-	name = strings.TrimPrefix(en.Name, "$")
-	changes = name + "_Changes"
+	name, changes = strings.TrimPrefix(en.Name, "$"), en.Name
 	if en.Module != "" {
 		name, changes = en.Module+"."+name, en.Module+"."+changes
 	}
 	return name, changes
 }
 
-// declarationLine returns the line that states the declaration of an entity to the store, which holds the type of each field as the source writes it, so that a database is opened only by a build with the declarations of the build that wrote it.
+// declarationLine returns the line that states the declaration of an entity to the store.
 func declarationLine(en *resolve.Entry) string {
 	name, _ := table(en)
 	var parts []string
@@ -74,75 +73,52 @@ func declarationLine(en *resolve.Entry) string {
 
 const lifeMember = "life_"
 
-// entity writes the Go declarations of an entity, where the struct of the state of an instance holds the identifier of the instance in the Go field identifier and its lifecycle state in the Go field life before the declared fields, the JSON text that the store holds is the display form of that struct with the lifecycle state in a member that the text of an active instance does not have, and the entity type receives the invariant of the entity when the program declares one.
+// entity writes the Go declarations of an entity.
 func (e *emitter) entity(en *resolve.Entry) {
 	name := typeName(en.Module, en.Name)
 	fields := resolve.FieldsOf(en.Decl)
-	var unique, names, cases []string
-	for i, f := range fields {
-		names = append(names, strconv.Quote(f.Name))
-		cases = append(cases, fmt.Sprintf("case %d:\nv.%s, err = %s(in)", i, fieldName(f.Name), e.decoder(e.t.Type(f.Type))))
+	if len(fields) >= fieldLimit {
+		e.limit(en.Decl, fmt.Sprintf("an entity with more than %d fields is not supported", fieldLimit-1))
 	}
-	fmt.Fprintf(&e.decls, "type %s struct {\n%s rlr.UUId\nlife int64\n%s []string\n", name, identifier, eventsField)
+	var unique, keys []string
+	fmt.Fprintf(&e.decls, "type %s struct {\nentity.Header\n", name)
 	for _, f := range fields {
 		fmt.Fprintf(&e.decls, "%s %s\n", fieldName(f.Name), e.goType(e.t.Type(f.Type)))
 	}
 	e.decls.WriteString("}\n\n")
-	fmt.Fprintf(&e.decls, "func (v *%s) DisplayForm() rlr.StructValue {\nreturn rlr.StructValue{Module: %q, Name: %q, Fields: []rlr.Field{", name, en.Module, en.Name)
+	fmt.Fprintf(&e.decls, "//go:noinline\nfunc (v *%s) DisplayForm() rlr.StructValue {\nreturn rlr.StructValue{Module: %q, Name: %q, Fields: []rlr.Field{", name, en.Module, en.Name)
 	for _, f := range fields {
 		fmt.Fprintf(&e.decls, "{Name: %q, Value: %s}, ", f.Name, e.display(e.t.Type(f.Type), "v."+fieldName(f.Name)))
 		if f.Unique {
 			unique = append(unique, f.Name)
+			keys = append(keys, e.keyDescriptor(e.t.Type(f.Type)))
 		}
 	}
 	e.decls.WriteString("}}\n}\n\n")
-	fmt.Fprintf(&e.decls, "func %s(xs []*%s) []rlr.UUId {\nids := make([]rlr.UUId, len(xs))\nfor i, x := range xs {\nids[i] = x.%s\n}\nreturn ids\n}\n\n", identifiersName(en.Module, en.Name), name, identifier)
-	names = append(names, strconv.Quote(lifeMember))
-	cases = append(cases, fmt.Sprintf("case %d:\nv.life, err = rlr.DecodeInt[int64](in)", len(fields)))
-	optional := make([]string, len(names))
-	for i := range optional {
-		optional[i] = strconv.FormatBool(i == len(fields))
-	}
+	fmt.Fprintf(&e.decls, "func %s(xs []*%s) []rlr.UUId {\nids := make([]rlr.UUId, len(xs))\nfor i, x := range xs {\nids[i] = x.%s\n}\nreturn ids\n}\n\n", identifiersName(en.Module, en.Name), name, identifierField)
+	e.stateMethods(en)
 	stored, changes := table(en)
-	fmt.Fprintf(&e.decls, "var %s = entity.New(entity.Spec{Table: %q, Changes: %q, Unique: %#v,\n", entityName(en.Module, en.Name), stored, changes, unique)
-	fmt.Fprintf(&e.decls, "Form: func(state any) any {\nv := state.(*%s)\nform := v.DisplayForm()\nform.Fields = append(form.Fields, rlr.Field{Name: %q, Value: v.life})\nif len(v.%s) > 0 {\nform.Fields = append(form.Fields, rlr.Field{Name: %q, Value: rlr.Elements(v.%[3]s, rlr.Plain[string])})\n}\nreturn form\n},\n", name, lifeMember, eventsField, eventsMember)
-	fmt.Fprintf(&e.decls, "Decode: func(in *rlr.Tokens) (any, error) {\nv := &%s{}\nerr := rlr.DecodeObject(in, []string{%s}, []bool{%s}, func(i int) (err error) {\nswitch i {\n%s\n}\nreturn err\n})\nreturn v, err\n},\n",
-		name, strings.Join(names, ", "), strings.Join(optional, ", "), strings.Join(cases, "\n"))
+	fmt.Fprintf(&e.decls, "var %s = entity.New(entity.Spec{Table: %q, Changes: %q, Unique: %#v, Keys: %#v, Names: %s, Widths: %#v,\nNew: func() entity.State { return &%s{} },\n",
+		entityName(en.Module, en.Name), stored, changes, unique, keys, namesName(en.Module, en.Name), e.widths(en), name)
 	if m := e.invariant(en); m != nil {
-		fmt.Fprintf(&e.decls, "Holds: func(inv rlr.Invocation, id rlr.UUId, state any) (bool, error) {\nself := state.(*%s)\nself.%s = id\nreturn self.%s(inv)\n},\nInvariant: %#v,\n", name, identifier, e.funcName(m), e.p.Reads(m))
+		fmt.Fprintf(&e.decls, "Holds: func(inv rlr.Invocation, id rlr.UUId, state entity.State) (bool, error) {\nself := state.(*%s)\nself.%s = id\nreturn self.%s(inv)\n},\nInvariant: %s,\n", name, identifierField, e.funcName(m), fieldSet(en, e.p.Reads(m)))
 	}
 	e.decls.WriteString("})\n\n")
 }
 
-// invariant returns the method of an entity that every commit of an instance checks, or nil, from an index of the invariants of the program that the first call builds in one pass over the declarations.
-func (e *emitter) invariant(en *resolve.Entry) *syntax.Func {
-	if e.invariants == nil {
-		e.invariants = map[*resolve.Entry]*syntax.Func{}
-		for _, f := range e.p.Files {
-			for _, d := range f.Decls {
-				m, ok := d.(*syntax.Func)
-				if !ok || m.Name != check.InvariantMethod {
-					continue
-				}
-				if of := e.t.Of(m); of != nil && of.Routine == resolve.EntityMethod && e.invariants[of.Owner] == nil {
-					e.invariants[of.Owner] = m
-				}
-			}
-		}
-	}
-	return e.invariants[en]
-}
+// invariant returns the method of an entity that every commit of an instance checks, or nil.
+func (e *emitter) invariant(en *resolve.Entry) *syntax.Func { return e.invariants[en] }
 
-// entityMethod writes the invocation of a method of an entity as its unit serves it, where the first argument is the identifier of the instance, the argument of a participant is the identifier or the array of identifiers of its instances, a method that has no participant and can change no instance executes on the committed state of its instance, any other method executes in a transaction over its instance and its participants, whose states the body receives in the order of the identifiers, a method without self has no such first argument and executes without a transaction when it has no participant and creates no instance, and an error of the load or of the commit is raised at the method, so that its history cites the method.
+// entityMethod writes the invocation of an entity method by its unit, with a copy of the arguments for each execution.
 func (e *emitter) entityMethod(en *resolve.Entry, m *syntax.Func) string {
 	name := typeName(en.Module, en.Name)
 	results := resultNames(len(m.Results))
 	unit := entityName(en.Module, en.Name)
-	first, on, creates := 1, "self.", e.p.Creates(m)
+	first, on, extends := 1, "self.", e.p.Extends(m)
 	if e.t.Of(m).Level == resolve.TypeLevel {
 		first, on = 0, ""
 	}
-	loc := []string{strconv.Itoa(e.location(m.Where().File.Module, en.Name, m.Name))}
+	loc := []string{e.location(m.Where().File.Module, en.Name, m.Name)}
 	for i, p := range m.Params {
 		t := e.t.Type(p.Type)
 		loc = append(loc, fmt.Sprintf("rlr.Argument{Name: %q, Value: %s}", p.Name, e.display(t, fmt.Sprintf("args[%d].(%s)", i+first, e.goType(t)))))
@@ -153,25 +129,19 @@ func (e *emitter) entityMethod(en *resolve.Entry, m *syntax.Func) string {
 		b.WriteString("id := args[0].(rlr.UUId)\n")
 	}
 	call := func(args []string) {
-		if creates {
-			args = append([]string{creation}, args...)
+		if extends {
+			args = append([]string{transaction}, args...)
 		}
 		fmt.Fprintf(&b, "%s := %s%s(%s)\nif err != nil {\nreturn nil, err\n}\nreturn []any{%s}, nil\n}\n",
 			strings.Join(append(results, "err"), ", "), on, e.funcName(m), strings.Join(append([]string{invocation}, args...), ", "), strings.Join(results, ", "))
 	}
-	if !e.p.Marks.Mutates(m) {
+	if first == 0 && !extends && !e.p.Marks.Mutates(m) && !e.p.DeclaresParticipant(m) {
 		var args []string
 		for i, p := range m.Params {
-			args = append(args, fmt.Sprintf("args[%d].(%s)", i+first, e.goType(e.t.Type(p.Type))))
+			args = append(args, fmt.Sprintf("args[%d].(%s)", i, e.goType(e.t.Type(p.Type))))
 		}
-		if first == 0 {
-			call(args)
-			return strings.TrimSuffix(b.String(), "}\n")
-		}
-		fmt.Fprintf(&b, "body := func(state any) ([]any, error) {\nself := state.(*%s)\nself.%s = id\n", name, identifier)
 		call(args)
-		fmt.Fprintf(&b, "out, err := %s.Read(id, body)\n%s", unit, executed)
-		return b.String()
+		return strings.TrimSuffix(b.String(), "}\n")
 	}
 	ids := []string{"id"}[:first]
 	var arrays []int
@@ -185,14 +155,14 @@ func (e *emitter) entityMethod(en *resolve.Entry, m *syntax.Func) string {
 			ids = append(ids, fmt.Sprintf("args[%d].(rlr.UUId)", i+first))
 		}
 	}
-	if creates {
-		fmt.Fprintf(&b, "%s := &entity.Creation{}\n", creation)
+	if extends {
+		fmt.Fprintf(&b, "%s := &entity.Transaction{}\n", transaction)
 	}
 	fmt.Fprintf(&b, "ids := []rlr.UUId{%s}\n", strings.Join(ids, ", "))
 	for _, i := range arrays {
 		fmt.Fprintf(&b, "ids = append(ids, args[%d].([]rlr.UUId)...)\n", i+first)
 	}
-	fmt.Fprintf(&b, "body := func(states []any) ([]any, error) {\nall := make([]*%s, len(states))\nfor i, state := range states {\nall[i] = state.(*%[1]s)\nall[i].%s = ids[i]\n}\n", name, identifier)
+	fmt.Fprintf(&b, "body := func(states []entity.State) ([]any, error) {\nall := make([]*%s, len(states))\nfor i, state := range states {\nall[i] = state.(*%[1]s)\nall[i].%s = ids[i]\n}\n", name, identifierField)
 	if first == 1 {
 		b.WriteString("self := all[0]\n")
 	}
@@ -205,7 +175,8 @@ func (e *emitter) entityMethod(en *resolve.Entry, m *syntax.Func) string {
 		_, array := e.t.Type(p.Type).(*syntax.Array)
 		switch {
 		case !e.p.Participant(p):
-			args = append(args, fmt.Sprintf("args[%d].(%s)", i+first, e.goType(e.t.Type(p.Type))))
+			t := e.t.Type(p.Type)
+			args = append(args, e.clone(t, fmt.Sprintf("args[%d].(%s)", i+first, e.goType(t))))
 		case array:
 			fmt.Fprintf(&b, "p%d := all[at : at+len(args[%d].([]rlr.UUId))]\nat += len(p%[1]d)\n", i, i+first)
 			args = append(args, fmt.Sprintf("p%d", i))
@@ -215,29 +186,24 @@ func (e *emitter) entityMethod(en *resolve.Entry, m *syntax.Func) string {
 		}
 	}
 	call(args)
-	form, decode := "nil", "nil"
-	if len(m.Results) > 0 {
-		var encoded, decoded, declared []string
-		for i, r := range m.Results {
-			t := e.t.Type(r)
-			declared = append(declared, fmt.Sprintf("var %s %s", results[i], e.goType(t)))
-			encoded = append(encoded, e.display(t, fmt.Sprintf("results[%d].(%s)", i, e.goType(t))))
-			decoded = append(decoded, fmt.Sprintf("case %d:\nr%d, err = %s(in)", i, i, e.decoder(t)))
-		}
-		form = fmt.Sprintf("func(results []any) []any {\nreturn []any{%s}\n}", strings.Join(encoded, ", "))
-		decode = fmt.Sprintf("func(in *rlr.Tokens) ([]any, error) {\n%s\nerr := rlr.DecodeResults(in, %d, func(i int) (err error) {\nswitch i {\n%s\n}\nreturn err\n})\nif err != nil {\nreturn nil, err\n}\nreturn []any{%s}, nil\n}",
-			strings.Join(declared, "\n"), len(results), strings.Join(decoded, "\n"), strings.Join(results, ", "))
+	if e.reader(m) {
+		fmt.Fprintf(&b, "out, err := %s.Read(inv, ids, body)\n%s", unit, executed)
+		return b.String()
 	}
 	operation := "Transact(inv"
-	if creates {
-		operation = "Establish(inv, " + creation
+	if extends {
+		operation = "Establish(inv, " + transaction
 	}
-	fmt.Fprintf(&b, "out, err := %s.%s, %q, ids, %#v, entity.Results{Form: %s, Decode: %s}, body)\n%s", unit, operation, m.Name, append([]string{}, e.p.Reads(m)...), form, decode, executed)
+	reads, deltas := e.fieldSets(en, m)
+	fmt.Fprintf(&b, "out, err := %s.%s, ids, %s, %s, body)\n%s", unit, operation, reads, deltas, executed)
 	return b.String()
 }
 
-// instance returns the Go expression of the pointer to the state of an instance of the transaction of the method being written.
+// instance returns the Go expression of the pointer to the state of an instance of the transaction.
 func (f *fn) instance(x syntax.Expr) string {
+	if f.joined(x) {
+		return fmt.Sprintf("%s.At(%s).(*%s)", transaction, f.expr(x), typeName(f.owner.Module, f.owner.Name))
+	}
 	switch x := x.(type) {
 	case *syntax.Self:
 		return "self"
@@ -249,45 +215,118 @@ func (f *fn) instance(x syntax.Expr) string {
 	return a.results[0]
 }
 
-// transition writes a lifecycle transition of an instance: freeze leaves an instance that is no longer active as it is, and archive ends the life of the instance.
+// joined reports whether an expression denotes an instance that joins the transaction by its identifier.
+func (f *fn) joined(x syntax.Expr) bool { return f.entity && f.e.p.Instance(x) && !f.e.p.Given(x) }
+
+// instances returns the Go expression of the pointers to the states of an array of instances.
+func (f *fn) instances(x syntax.Expr) string {
+	if f.e.p.Instances(x) {
+		return f.expr(x)
+	}
+	return fmt.Sprintf("entity.Each[*%s](%s, %s)", typeName(f.owner.Module, f.owner.Name), transaction, f.expr(x))
+}
+
+// transition writes a lifecycle transition of an instance.
 func (f *fn) transition(x *syntax.MethodCall) attempt {
 	v := f.instance(x.Receiver)
+	life := fieldIndex(f.owner, lifeMember)
 	if check.Transition(x.Name) == 1 {
-		f.line("if %s.life < 1 {\n%[1]s.life = 1\n}", v)
+		f.line("if %s.Life < 1 {\n%[1]s.Life = 1\n%[1]s.Dirty.Set(%d)\n}", v, life)
 	} else {
-		f.line("%s.life = 2", v)
+		f.line("%s.Life = 2\n%[1]s.Dirty.Set(%d)", v, life)
 	}
 	return attempt{}
 }
 
-// operation writes a call of a method of the unit of an entity and returns the attempt whose results have the given types.
+// operation writes a call of a method of the unit of an entity and returns its attempt.
 func (f *fn) operation(en *resolve.Entry, method string, mutates bool, args []string, results []syntax.Type, keep bool) attempt {
+	return f.sent(fmt.Sprintf("Call(%s, %q, %t, []any{%s})", locator(f.e.locatorOf(en)), method, mutates, strings.Join(args, ", ")), results, keep)
+}
+
+// sent writes a call of a method of the invocation that yields boxed results and returns its attempt.
+func (f *fn) sent(call string, results []syntax.Type, keep bool) attempt {
 	a := attempt{err: f.temp(), callee: unitOperation}
 	values := "_"
 	if keep && len(results) > 0 {
 		values = f.temp()
 	}
-	f.line("%s, %s := %s.Call(%s, %q, %t, []any{%s})", values, a.err, invocation, locator(f.e.locatorOf(en)), method, mutates, strings.Join(args, ", "))
+	f.line("%s, %s := %s.%s", values, a.err, invocation, call)
 	if values != "_" {
 		a.results = f.unboxed(values, a.err, results)
 	}
 	return a
 }
 
-// entityCall writes a call of a method on an entity, which the unit of its type executes on the instance that the entity identifies.
+// reader reports whether a method of an entity executes on the copies of the calling invocation.
+func (e *emitter) reader(m *syntax.Func) bool {
+	return m.Body != nil && !e.p.Marks.Mutates(m) && !e.p.Extends(m) && (e.t.Of(m).Level != resolve.TypeLevel || e.p.DeclaresParticipant(m))
+}
+
+// participants returns the Go expression of the identities of the participants of a call that pass a test, or nil.
+func (f *fn) participants(callee *syntax.Func, args []string, test func(i int) bool) string {
+	first := len(args) - len(callee.Params)
+	var ids, arrays []string
+	if first > 0 && test(0) {
+		ids = append(ids, args[0])
+	}
+	for i, p := range callee.Params {
+		if !f.e.p.Participant(p) || !test(first+i) {
+			continue
+		}
+		if _, array := f.e.t.Type(p.Type).(*syntax.Array); array {
+			arrays = append(arrays, args[first+i])
+		} else {
+			ids = append(ids, args[first+i])
+		}
+	}
+	list := "[]rlr.UUId{" + strings.Join(ids, ", ") + "}"
+	switch {
+	case len(arrays) > 0:
+		return "rlr.Participants(" + list + ", " + strings.Join(arrays, ", ") + ")"
+	case len(ids) == 0:
+		return "nil"
+	}
+	return list
+}
+
+// obtain writes an operation that yields a reference, with a copy when the entity has a method that reads it.
+func (f *fn) obtain(en *resolve.Entry, method string, mutates bool, args []string, results []syntax.Type, keep bool) attempt {
+	if !f.e.readers[en] {
+		return f.operation(en, method, mutates, args, results, keep)
+	}
+	return f.sent(fmt.Sprintf("Obtain(%s, %q, %t, []any{%s})", locator(f.e.locatorOf(en)), method, mutates, strings.Join(args, ", ")), results, keep)
+}
+
+// direct writes a call of a method of an entity, on the copies of the invocation or on the committed states.
+func (f *fn) direct(callee *syntax.Func, x syntax.Expr, xs []syntax.Expr, args []string, results []syntax.Type, keep bool) attempt {
+	en, mutates := f.e.t.Of(callee).Owner, f.e.p.Marks.Mutates(callee)
+	participants, list := f.participants(callee, args, func(int) bool { return true }), strings.Join(args, ", ")
+	switch {
+	case f.e.reader(callee):
+		return f.sent(fmt.Sprintf("Read(%s, %s, []any{%s}, %s)", locator(f.e.locatorOf(en)), participants, list, readerName(en.Module, en.Name, callee.Name)), results, keep)
+	case !f.e.readers[en] || participants == "nil" && !(mutates && f.e.p.Loads(callee)):
+		return f.operation(en, callee.Name, mutates, args, results, keep)
+	}
+	later := f.participants(callee, args, func(i int) bool { return f.e.readLater(x.Where(), xs[i]) })
+	return f.sent(fmt.Sprintf("Change(%s, %q, %t, %s, %s, []any{%s})", locator(f.e.locatorOf(en)), callee.Name, mutates, participants, later, list), results, keep)
+}
+
+// entityCall writes a call of a method on an entity.
 func (f *fn) entityCall(x *syntax.MethodCall, callee *syntax.Func, keep bool) attempt {
 	recv := f.operands([]syntax.Expr{x.Receiver})[0]
-	_, vs := f.argList(x.Args, callee)
-	method, mutates := callee.Name, f.e.p.Marks.Mutates(callee)
+	xs, vs := f.argList(x.Args, callee)
+	args, results := append([]string{recv}, vs...), f.e.p.Results(x)
+	var a attempt
 	if x.Message {
-		method, mutates = method+acceptSuffix, true
+		a = f.operation(f.e.t.Of(callee).Owner, callee.Name+acceptSuffix, true, args, results, keep)
+	} else {
+		a = f.direct(callee, x, append([]syntax.Expr{x.Receiver}, xs...), args, results, keep)
 	}
-	a := f.operation(f.e.t.Of(callee).Owner, method, mutates, append([]string{recv}, vs...), f.e.p.Results(x), keep)
 	a.callee = callee
 	return a
 }
 
-// state writes the state of a new instance and returns the Go expression of its pointer, where the initializers are evaluated in the order in which the program writes them, after the key of a get-or-create and before the default of each field that neither supplies.
+// state writes the state of a new instance and returns the Go expression of its pointer.
 func (f *fn) state(en *resolve.Entry, x *syntax.Create, key string, keyValue syntax.Expr) string {
 	fields := resolve.FieldsOf(en.Decl)
 	var xs []syntax.Expr
@@ -332,26 +371,29 @@ func (f *fn) state(en *resolve.Entry, x *syntax.Create, key string, keyValue syn
 	return "&" + typeName(en.Module, en.Name) + "{" + strings.Join(inits, ", ") + "}"
 }
 
-// create writes an entity creation, which joins the transaction of a method of the entity and is an operation of its unit elsewhere.
+// create writes an entity creation, which joins the transaction of a method of the entity.
 func (f *fn) create(x *syntax.Create, keep bool) attempt {
 	t := f.e.p.TypeOf(x)
 	en := f.e.entityOf(t)
 	if f.entity {
 		id := f.temp()
-		f.line("%s := %s.Create(%s)", id, creation, f.state(en, x, "", nil))
+		f.line("%s := %s.Create(%s)", id, transaction, f.state(en, x, "", nil))
 		if !keep {
 			f.line("_ = %s", id)
 		}
 		return attempt{results: []string{id}}
 	}
-	return f.operation(en, "create_", true, []string{f.state(en, x, "", nil)}, []syntax.Type{t}, keep)
+	return f.obtain(en, "create_", true, []string{f.state(en, x, "", nil)}, []syntax.Type{t}, keep)
 }
 
-// lookup writes an entity lookup by identifier or by the key of a unique field, which crosses to the unit in the form whose JSON text the field holds, where the unit returns whether the instance exists for a lookup that yields a nullable entity or a Bool.
+// lookup writes an entity lookup by identifier or by the key of a unique field.
 func (f *fn) lookup(x *syntax.Lookup, keep bool) attempt {
 	t := f.e.t.Type(x.Type)
 	en := f.e.entityOf(t)
 	v := f.operands([]syntax.Expr{x.Value})[0]
+	if f.entity {
+		return f.seek(x, en, v)
+	}
 	direct, keyed, results := "get_", "by_", []syntax.Type{t}
 	if x.Form != syntax.Selecting {
 		direct, keyed, results = "find_", "find_", []syntax.Type{t, &syntax.Named{Name: "Bool"}}
@@ -365,7 +407,11 @@ func (f *fn) lookup(x *syntax.Lookup, keep bool) attempt {
 			v = f.e.display(kt, f.e.convert(f.e.p.TypeOf(x.Value), kt, v))
 		}
 	}
-	a := f.operation(en, method, false, []string{v}, results, keep)
+	send := f.obtain
+	if x.Form == syntax.Testing {
+		send = f.operation
+	}
+	a := send(en, method, false, []string{v}, results, keep)
 	if x.Form == syntax.Selecting || len(a.results) < 2 {
 		return a
 	}
@@ -375,17 +421,60 @@ func (f *fn) lookup(x *syntax.Lookup, keep bool) attempt {
 		a.results = []string{found}
 		return a
 	}
-	n := f.e.nullable(&syntax.Nullable{Elem: t})
-	held := f.temp()
-	f.line("%s := %s\nif %s {\n%s = %s(%s)\n}", held, n.none, found, held, n.some, id)
-	a.results = []string{held}
+	a.results = []string{f.optional(&syntax.Nullable{Elem: t}, id, found)}
 	return a
 }
 
-// getOrCreate writes a get-or-create, whose results are the entity, whether the expression created the instance, or both, as its form states.
+// seek writes a lookup of an instance in the transaction of a method by its identifier or by a displayed key.
+func (f *fn) seek(x *syntax.Lookup, en *resolve.Entry, v string) attempt {
+	suffix, args := "", v
+	if x.Key != "" {
+		suffix = "By"
+		for _, fd := range resolve.FieldsOf(en.Decl) {
+			if fd.Name == x.Key {
+				kt := f.e.t.Type(fd.Type)
+				args = fmt.Sprintf("%q, %s", x.Key, f.e.display(kt, f.e.convert(f.e.p.TypeOf(x.Value), kt, v)))
+			}
+		}
+	}
+	id := f.temp()
+	if x.Form == syntax.Selecting {
+		a := attempt{results: []string{id}, err: f.temp(), callee: unitOperation}
+		f.line("%s, %s := %s.Get%s(%s)\n_ = %[1]s", id, a.err, transaction, suffix, args)
+		return a
+	}
+	found := f.temp()
+	f.line("%s, %s := %s.Find%s(%s)\n_, _ = %[1]s, %[2]s", id, found, transaction, suffix, args)
+	if x.Form == syntax.Testing {
+		return attempt{results: []string{found}}
+	}
+	return attempt{results: []string{f.optional(f.e.p.TypeOf(x), id, found)}}
+}
+
+// optional returns a temporary that holds a value of a nullable type when a condition holds.
+func (f *fn) optional(t syntax.Type, value, present string) string {
+	n := f.e.nullable(t.(*syntax.Nullable))
+	held := f.temp()
+	f.line("%s := %s\nif %s {\n%s = %s(%s)\n}", held, n.none, present, held, n.some, value)
+	return held
+}
+
+// getOrCreate writes a get-or-create, whose results follow its form.
 func (f *fn) getOrCreate(x *syntax.GetOrCreate, keep bool) attempt {
 	t := f.e.p.TypeOf(x.Lookup)
 	en := f.e.entityOf(t)
+	if f.entity {
+		id, created := f.temp(), f.temp()
+		f.line("%s, %s := %s.Obtain(%q, %s)", id, created, transaction, x.Lookup.Key, f.state(en, x.Create, x.Lookup.Key, x.Lookup.Value))
+		f.line("_, _ = %s, %s", id, created)
+		switch {
+		case x.Flag:
+			return attempt{results: []string{created}}
+		case x.Created:
+			return attempt{results: []string{id, created}}
+		}
+		return attempt{results: []string{id}}
+	}
 	results := []syntax.Type{t}
 	switch {
 	case x.Flag:
@@ -393,7 +482,7 @@ func (f *fn) getOrCreate(x *syntax.GetOrCreate, keep bool) attempt {
 	case x.Created:
 		results = f.e.p.Results(x)
 	}
-	a := f.operation(en, "obtain_"+x.Lookup.Key+"_", true, []string{f.state(en, x.Create, x.Lookup.Key, x.Lookup.Value)}, results, keep)
+	a := f.obtain(en, "obtain_"+x.Lookup.Key+"_", true, []string{f.state(en, x.Create, x.Lookup.Key, x.Lookup.Value)}, results, keep)
 	if x.Flag && len(a.results) == 2 {
 		f.line("_ = %s", a.results[0])
 		a.results = a.results[1:]
@@ -401,7 +490,7 @@ func (f *fn) getOrCreate(x *syntax.GetOrCreate, keep bool) attempt {
 	return a
 }
 
-// entityUnit writes the unit specification of an entity: its declared methods and the operations that create and find instances.
+// entityUnit writes the unit specification of an entity.
 func (e *emitter) entityUnit(out *strings.Builder, u *Unit) {
 	calls := make([]string, len(u.Calls))
 	for i, c := range u.Calls {
@@ -412,7 +501,7 @@ func (e *emitter) entityUnit(out *strings.Builder, u *Unit) {
 		e.method(out, m, u.Entity)
 		e.accepting(out, m)
 	}
-	fmt.Fprintf(out, "}, %s.Operations()...)},\n", entityName(u.Entity.Module, u.Entity.Name))
+	fmt.Fprintf(out, "}, %s.Operations()...)}", entityName(u.Entity.Module, u.Entity.Name))
 }
 
 // entityLines returns the Go literal of the declaration lines of the entities of the program.
@@ -426,8 +515,14 @@ func (e *emitter) entityLines() []string {
 
 // opened writes, in the main function, the statements that open each entity type of the program over the store.
 func (e *emitter) opened(out *strings.Builder) {
-	for _, en := range e.entities() {
-		name, _ := table(en)
-		fmt.Fprintf(out, "prepared(%s, %s.Open(st, log))\n", strconv.Quote("prepare the data of "+name), entityName(en.Module, en.Name))
+	entities := e.entities()
+	if len(entities) == 0 {
+		return
 	}
+	out.WriteString("for _, opened := range []struct {\nname string\nentity *entity.Type\n}{\n")
+	for _, en := range entities {
+		name, _ := table(en)
+		fmt.Fprintf(out, "{%q, %s},\n", name, entityName(en.Module, en.Name))
+	}
+	out.WriteString("} {\nprepared(\"prepare the data of \"+opened.name, opened.entity.Open(st, log))\n}\n")
 }

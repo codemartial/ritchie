@@ -1,0 +1,47 @@
+solve() -> String {
+    String[] out = []
+    String data = `ada: 90
+bo : 75
+ada:80
+cy: x
+bo: 85
+dee:100`
+    [String: Int[]] scores = [:]
+    Int bad = 0
+    for line in split(data, "\n") {
+        String[] parts = split(line, ":")
+        String name = trim(parts[0])
+        String raw = trim(parts[1])
+        Int score = Int.fromString(raw) handle Malformed! => {
+            bad += 1
+            continue
+        }
+        Int[] list = scores.get(name) ?? []
+        scores[name] = append(list, score)
+    }
+    String[] names = sort(keys(scores))
+    for name in names {
+        Int[] list = scores[name]
+        Int total = 0
+        Int best = 0
+        for s in list {
+            total += s
+            if s > best { best = s }
+        }
+        Int avg = total / count(list)
+        out = append(out, f"{name}: n={count(list)} avg={avg} best={best}")
+    }
+    out = append(out, f"malformed {bad}")
+    return join(out, "\n")
+}
+
+main() {
+    Int total = 0
+    String last = ""
+    for i in range(100000) {
+        last = solve()
+        total += count(last)
+    }
+    print(last)
+    print(f"checksum {total}")
+}

@@ -1,0 +1,447 @@
+// The laboratory service: ward, phlebotomy, analyser, and review operations.
+
+@Lab {}
+
+request(Int number) -> $Request {
+    return $Request[number: number] handle NotFound! => return UnknownRequest! { number: number }
+}
+
+samples(Int number) -> $Samples {
+    return $Samples[request: request(number).id] handle NotFound! => return UnknownRequest! { number: number }
+}
+
+// The result that holds a test, or none while the test waits for a tube.
+resultIn($Samples s, TestCode code) -> $Result? {
+    for label in s.tubes() {
+        $Result r = $Result[tube: $Tube[label: label].id]
+        if r.has(code) { return r }
+    }
+    for l in s.waiting() { if l.code == code { return none } }
+    return NotOrdered! { code: code }
+}
+
+resultOf(Int number, TestCode code) -> $Result {
+    $Result? r = resultIn(samples(number), code)
+    if r { return r }
+    return WrongStep! { code: code, why: "no specimen" }
+}
+
+// The result of a test whose tube is received and still kept.
+work(Int number, TestCode code) -> $Result {
+    $Result r = resultOf(number, code)
+    $Tube[r.tube()].ready()
+    return r
+}
+
+testLine(TestCode code) -> Line {
+    $Test t = $Test[code: code] handle NotFound! => return UnknownTest! { code: code }
+    return t.line()
+}
+
+@Lab.define(TestCode code, String name, Kind kind, VolumeUL volume, Decimal low, Decimal high, String unit) {
+    $Test[code: code] else create $Test { name: name, kind: kind, volume: volume, low: low, high: high, unit: unit }
+}
+
+// A culture, sensitivity, or histology test: its result is a finding, not a number.
+@Lab.defineWork(TestCode code, String name, Kind kind, Method method) {
+    $Test[code: code] else create $Test { name: name, kind: kind, volume: 0, low: 0.00, high: 0.00,
+                                          unit: "", method: method }
+}
+
+// The time from receipt within which the result is expected to be final.
+@Lab.setTurnaround(TestCode code, Duration soonest, Duration latest) {
+    $Test t = $Test[code: code] handle NotFound! => return UnknownTest! { code: code }
+    t.setTurnaround(soonest, latest)
+}
+
+// The sensitivity tests that a culture's growth adds.
+@Lab.setReflex(TestCode code, TestCode[] codes) {
+    for c in codes { testLine(c) }
+    $Test t = $Test[code: code] handle NotFound! => return UnknownTest! { code: code }
+    t.setReflex(codes)
+}
+
+@Lab.setAlarm(TestCode code, Decimal low, Decimal high) {
+    $Test t = $Test[code: code] handle NotFound! => return UnknownTest! { code: code }
+    t.setAlarm(low, high)
+}
+
+// A ward, general practice, or hospital (`site`) requests between one and
+// twelve distinct tests for a patient.
+@Lab.order(Int number, Site site, Patient patient, Clinician clinician, TestCode[] codes) {
+    if count(codes) < 1 or count(codes) > MAX_TESTS { return TestCount! { tests: count(codes) } }
+    Line[] lines = []
+    TestCode[] seen = []
+    for c in codes {
+        if not contains(seen, c) {
+            seen = append(seen, c)
+            lines = append(lines, testLine(c))
+        }
+    }
+    Bool genetic = false
+    for l in lines { if l.method == Method.GENETIC { genetic = true } }
+    $Request q = $Request[number: number] else create $Request { site: site, patient: patient, genetic: genetic,
+                                                                  clinician: clinician }
+    q.check(site, patient)
+    $Samples[request: q.id] else create $Samples { asked: seen, waiting: lines }
+}
+
+// A clinician adds a test while the tube has enough volume and is kept.
+// Each step is safe to repeat, so a call that stopped halfway is made again.
+@Lab.addTest(Int number, TestCode code) {
+    Line l = testLine(code)
+    $Samples s = samples(number)
+    s.mayAdd(number, code)
+    String newest = ""
+    for label in s.tubes() {
+        $Tube t = $Tube[label: label]
+        if $Result[tube: t.id].has(code) { return }
+        if t.kind() == l.kind { newest = label }
+    }
+    if newest == "" {
+        s.add(number, l, "")
+    } else {
+        $Tube t = $Tube[label: newest]
+        t.reserve(code, l.volume, r::Clock.time())
+        s.add(number, l, newest) handle any e => {
+            t.free(code, l.volume)
+            return e
+        }
+        $Result[tube: t.id].add(l, newest)
+    }
+    if l.method == Method.GENETIC { request(number).markGenetic() }
+}
+
+// The label is unique. Each step is safe to repeat, so a call that stopped
+// halfway is made again.
+@Lab.collect(Int number, Label label, Kind kind, VolumeUL volume) {
+    if has($Tube, label: label) {
+        Int other = $Request[$Tube[label: label].request()].number()
+        if other != number { return LabelTaken! { label: label, number: other } }
+    }
+    $Request q = request(number)
+    Line[] lines = samples(number).collect(label, kind, volume)
+    VolumeUL used = 0
+    for l in lines { used += l.volume }
+    DateTime now = r::Clock.time()
+    $Tube t = $Tube[label: label] else create $Tube { request: q.id, kind: kind, volume: volume, used: used, receivedAt: now }
+    $Result[tube: t.id] else create $Result { request: q.id, lines: lines }
+}
+
+// The tube with the label, if it belongs to the request.
+tubeIn(Int number, Label label) -> $Tube {
+    $Tube t = $Tube[label: label] handle NotFound! => return UnknownTube! { label: label }
+    if $Request[t.request()].number() != number { return UnknownTube! { label: label } }
+    return t
+}
+
+// `at` is the recorded receipt time; the specimen is discarded 7 days later.
+@Lab.receive(Int number, Label label, DateTime at) { receive(tubeIn(number, label), at) }
+
+receive($Tube t, DateTime at) {
+    DateTime now = r::Clock.time()
+    t.receive(at, now)
+    $Result[tube: t.id].schedule(t.receivedAt(), now)
+}
+
+// Receipt of one scanned tube, found by its label alone.
+@Lab.receiveTube(Label label, DateTime at) {
+    $Tube t = $Tube[label: label] handle NotFound! => return UnknownTube! { label: label }
+    receive(t, at)
+}
+
+// Receipt of a batch of scanned tubes from a courier run. Returns the labels
+// that could not be registered; the others are registered.
+@Lab.receiveRun(String[] labels, DateTime at) -> String[] {
+    String[] rejected = []
+    for l in labels {
+        @Lab.receiveTube(l, at) handle any => {
+            rejected = append(rejected, l)
+            continue
+        }
+    }
+    return rejected
+}
+
+@Lab.tubeState(Int number, Label label) -> String {
+    return tubeIn(number, label).state()
+}
+
+@Lab.result(Int number, TestCode code, Decimal value) {
+    @Lab.resultAt(number, code, value, r::Clock.time())
+}
+
+// A result produced at `at`; a critical one must be telephoned by at + 15 min.
+@Lab.resultAt(Int number, TestCode code, Decimal value, DateTime at) {
+    Duration untilDue = (at + CALL_WITHIN) - r::Clock.time()
+    if untilDue < 0s { untilDue = 0s }
+    work(number, code).result(code, value, at, untilDue)
+}
+
+// The telephone call of a critical result, recorded against the result.
+// Returns whether it was made within 15 minutes of the result.
+// A culture reading at 24, 48, or 72 hours. `organism` is empty when
+// nothing has grown; the first growth adds the culture's sensitivity tests,
+// which the clinician did not request.
+@Lab.read(Int number, TestCode code, Int hour, String finding, Organism organism, Technician technician) {
+    Line[] extra = []
+    if organism != "" {
+        $Test t = $Test[code: code] handle NotFound! => return UnknownTest! { code: code }
+        for c in t.reflex() { extra = append(extra, testLine(c)) }
+    }
+    $Result w = work(number, code)
+    DateTime receivedAt = $Tube[w.tube()].receivedAt()
+    w.read(code, hour, finding, organism, technician, r::Clock.time(), receivedAt, extra)
+}
+
+@Lab.sensitivity(Int number, TestCode code, String reading) {
+    work(number, code).sensitivity(code, reading)
+}
+
+// Histology on a request's tissue goes through the steps of `histology::Work`.
+@Lab.embedBlocks(Int number, TestCode code, Int blocks, Technician technician) {
+    work(number, code).embedBlocks(code, blocks, technician)
+}
+
+@Lab.cut(Int number, TestCode code, Int slides, Technician technician) {
+    work(number, code).cut(code, slides, technician)
+}
+
+@Lab.stain(Int number, TestCode code, String stain, Technician technician) {
+    work(number, code).stain(code, stain, technician)
+}
+
+@Lab.examine(Int number, TestCode code, Pathologist pathologist, String[] further) {
+    work(number, code).examine(code, pathologist, further)
+}
+
+@Lab.signOut(Int number, TestCode code, Pathologist pathologist, String diagnosis) {
+    work(number, code).signOut(code, pathologist, diagnosis)
+}
+
+@Lab.phoned(Int number, TestCode code, String caller, String spokeTo) -> Bool {
+    return resultOf(number, code).phoned(code, caller, spokeTo, r::Clock.time())
+}
+
+// Critical results still to telephone, oldest request first; OVERDUE marks
+// those past the 15 minutes.
+@Lab.callList() -> String[] {
+    String[] out = []
+    for x in %awaitingCalls() {
+        for c in $Result[x.result].openCalls() {
+            String late = c.overdue ? " OVERDUE" : ""
+            out = append(out, f"request {x.number} {c.code} {c.value} {c.unit} -> {x.clinician} ({x.site}){late}")
+        }
+    }
+    return out
+}
+
+@Lab.callDue(CallDue d) <~ Lab {
+    if $Result[d.result].callDue(d.code) { log(f"ESCALATE: critical {d.code} not phoned within 15 min") }
+}
+
+// What a clinician sees while results arrive: reviewed results, critical
+// results and their calls, and the tests still outstanding.
+@Lab.status(Int number) -> String {
+    String[] out = [request(number).statusTitle()]
+    $Samples s = samples(number)
+    for label in s.tubes() { out = concat(out, $Result[tube: $Tube[label: label].id].status()) }
+    for l in s.waiting() {
+        String p = l.progress()
+        out = append(out, f"  {l.code}: {p}")
+    }
+    return join(out, "\n")
+}
+
+@Lab.techReview(Int number, TestCode code, Technician technician) {
+    resultOf(number, code).techReview(code, technician)
+}
+
+@Lab.pathReview(Int number, TestCode code, Pathologist pathologist) {
+    resultOf(number, code).pathReview(code, pathologist)
+}
+
+@Lab.pending(Int number) -> String[] {
+    String[] out = []
+    $Samples s = samples(number)
+    for label in s.tubes() { out = concat(out, $Result[tube: $Tube[label: label].id].pending()) }
+    for l in s.waiting() { out = append(out, f"{l.code}:{l.step}") }
+    return out
+}
+
+// The clinician's report, delivered once every tube is complete.
+@Lab.report(Int number) -> Report {
+    $Request q = $Request[number: number] handle NotFound! => return NotReady! { number: number }
+    return $Report[request: q.id].report() handle NotFound! => return NotReady! { number: number }
+}
+
+@Lab.reported(Int number) -> Bool { return has($Report, request: request(number).id) }
+
+// The last review of a tube completes the tube, and the last tube completes
+// the submission. Each step is its own transaction and is safe to repeat.
+@Lab.tubeDone(ResultComplete e) <~ Lab { finishTube(e.tube, e.added) }
+
+finishTube($Tube# tube, Int added) {
+    $Tube t = $Tube[tube]
+    t.finish(added)
+    $Samples[request: t.request()].finish(t.label(), added)
+}
+
+// Repeats the steps of a submission that failed: the release of a final
+// result, and the completion of a tube and of the submission.
+@Lab.recheck(Int number) {
+    $Request q = request(number)
+    for label in samples(number).tubes() {
+        $Tube# t = $Tube[label: label].id
+        $Result x = $Result[tube: t]
+        for c in x.finalCodes() { if not @Lab.released(number, c) { release(q, c) } }
+        moveWaiting(x)
+        if x.complete() { finishTube(t, x.added()) }
+    }
+}
+
+@Lab.deliver(Completed e) <~ Lab {
+    $Request q = $Request[e.request]
+    String[] out = [q.reportTitle()]
+    for label in $Samples[request: e.request].tubes() { out = concat(out, $Result[tube: $Tube[label: label].id].report()) }
+    Clinician clinician = q.clinician()
+    $Report[request: e.request] else create $Report { report: Report { patient: q.patient(), clinician: q.clinician(), lines: out } }
+    log(f"report delivered to {clinician}")
+}
+
+// Each result is released to the clinician as soon as it is final.
+@Lab.release(Final e) <~ Lab { release($Request[e.request], e.code) }
+
+release($Request q, TestCode code) {
+    Int number = q.number()
+    $Result x = resultOf(number, code)
+    String title = q.finalTitle()
+    String line = trim(x.reportLine(code))
+    String key = f"{number}/{code}"
+    $Release[key: key] else create $Release { request: q.id, code: code, text: f"{title}: {line}",
+                                              settled: not x.billable(code) }
+    log(f"result {key} released to {q.clinician()}")
+    if x.billable(code) {
+        DateTime served = $Tube[x.tube()].receivedAt()
+        research(q, x, code, served)
+        bill(q, code)
+    }
+}
+
+bill($Request q, TestCode code) {
+    Int number = q.number()
+    DateTime served = $Tube[resultOf(number, code).tube()].receivedAt()
+    String key = f"{number}/{code}"
+    billing::@Billing.bill(key, q.patient(), q.site(), code, served) handle any => log(f"BILLING: {key} not billed")
+}
+
+// Sends the charges that billing has not saved again. It runs before the
+// month-end summary. Returns the number of released tests still unbilled.
+@Lab.resendCharges() -> Int {
+    Int unbilled = 0
+    for r in %unsettled() {
+        if billing::@Billing.billed(r.key) {
+            $Release[r.id].settle()
+        } else {
+            unbilled += 1
+            bill($Request[r.request], r.code)
+        }
+    }
+    return unbilled
+}
+
+%unsettled() -> %Release {
+    from  $Release r
+    where r.settled == false
+    sort  r.key
+}
+
+// The final results the clinician has received for a request, by test code.
+@Lab.results(Int number) -> String[] {
+    String[] out = []
+    for r in %resultsFor(request(number).id) { out = append(out, $Release[r.id].text()) }
+    return out
+}
+
+@Lab.released(Int number, TestCode code) -> Bool {
+    String key = f"{number}/{code}"
+    return has($Release, key: key)
+}
+
+@Lab.due(Due d) <~ Lab {
+    $Samples s = $Samples[request: d.request]
+    $Result? x = resultIn(s, d.code)
+    Bool late = false
+    if x { late = x.due(d.code) } else { late = s.due(d.code) }
+    if late { log(f"LATE: {d.code} not final within its turnaround") }
+}
+
+@Lab.discard(Discard d) <~ Lab { $Tube[d.tube].discard() }
+
+%tests() -> %Test { from $Test t }
+
+%Awaiting {
+    $Result# result
+    Int number
+    Clinician clinician
+    Site site
+}
+
+%awaitingCalls() -> %Awaiting {
+    from   $Result x, $Request q
+    where  x.request == q.id and x.unphoned > 0
+    select { result: x.id, number: q.number, clinician: q.clinician, site: q.site }
+    sort   number
+}
+
+%reportsFor($Request# request) -> %Report {
+    from  $Report r
+    where r.request == request
+}
+
+%resultsFor($Request# request) -> %Release {
+    from  $Release r
+    where r.request == request
+    sort  r.code
+}
+
+// A positive result for a notifiable organism is notified to the public
+// health authority; the monitoring module decides which are notifiable.
+@Lab.positive(Positive p) <~ Lab {
+    $Request q = $Request[p.request]
+    Int number = q.number()
+    String key = f"{number}/{p.code}"
+    Patient patient = q.patient()
+    Site site = q.site()
+    Clinician clinician = q.clinician()
+    monitoring::@Monitoring.positive(key, p.organism, patient, site, clinician, p.code, p.source, p.at)
+}
+
+// A final, performed result goes to the anonymised research record.
+research($Request q, $Result x, TestCode code, DateTime served) {
+    Int n = q.number()
+    String key = f"{n}/{code}"
+    String[] item = x.researchItem(code)
+    monitoring::@Monitoring.record(key, q.patient(), code, item[0], item[1], item[2], served) \
+        handle any => log(f"RESEARCH: {key} not recorded")
+}
+
+// The regional research contract starts on `start`: every final result since
+// that day, from before this call too, enters the research record.
+@Lab.startResearch(Date start) {
+    monitoring::@Monitoring.startContract(start)
+    for r in %allRequests() {
+        $Request q = $Request[r.id]
+        for label in $Samples[request: r.id].tubes() {
+            $Tube t = $Tube[label: label]
+            $Result x = $Result[tube: t.id]
+            DateTime served = t.receivedAt()
+            for c in x.finalCodes() { research(q, x, c, served) }
+        }
+    }
+}
+
+%allRequests() -> %Request {
+    from  $Request q
+    sort  q.number
+}

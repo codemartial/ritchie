@@ -1,6 +1,6 @@
 // Package stream implements the event log of a program and the consumers of its
 // streams: publication into the store, one pump and one dispatcher per consumer, and
-// the settlement of each activation with a stored position.
+// the one activation of each event with its stored start and settlement.
 package stream
 
 import (
@@ -23,7 +23,6 @@ import (
 )
 
 const (
-	AttemptsEnv   = "RITCHIE_ACTIVATION_ATTEMPTS"
 	DeadlineEnv   = "RITCHIE_ACTIVATION_DEADLINE_MS"
 	WorkersEnv    = "RITCHIE_ACTIVATION_WORKERS"
 	WindowEnv     = "RITCHIE_ACTIVATION_WINDOW"
@@ -31,11 +30,17 @@ const (
 	RetentionEnv  = "RITCHIE_STREAM_RETENTION"
 )
 
-// Log is the event log of an open store with the consumers of the process and the limits of activation, which a caller changes before it starts a consumer, where consumed holds the streams that a reactor of the program consumes, end is the position of the last accepted event that a commit has reported, dirty holds the streams that received an event since the last removal by retention, every change of end, of dirty, or of a consumer's progress is broadcast on cond, and reading is held shared by a consumer that reads events and exclusively by a removal, so that a removal counts the events that a consumer has not read.
+const (
+	DefaultDeadline   = 30 * time.Second
+	DefaultWorkers    = 8
+	DefaultWindow     = 256
+	DefaultQuarantine = 100
+)
+
+// Log is the event log of an open store with the consumers of the process and the limits of activation.
 type Log struct {
 	Pause      time.Duration
 	Deadline   time.Duration
-	Attempts   int
 	Workers    int
 	Window     int
 	Quarantine int
@@ -48,23 +53,24 @@ type Log struct {
 	end       int64
 	consumers []*consumer
 	dirty     map[string]bool
+	cut       map[string]int64
 	trimming  bool
 	consumed  map[string]bool
 	firing    sync.Mutex
 	settling  atomic.Bool
 }
 
-// Consumed reports whether a reactor of the program consumes a stream, which Bind records before the program starts.
+// Consumed reports whether a consumer of the program consumes a stream, which Bind records before the program starts.
 func (l *Log) Consumed(stream string) bool { return l.consumed[stream] }
 
-// configure sets the limits of the log from the environment, which are the count of attempts of one activation, the deadline of one attempt in milliseconds, the count of activations of one consumer that execute at the same time, the count of events that one consumer holds in memory, the count of events that the quarantine of one consumer holds, and the count of events that a stream retains, where 0 retains every event, and returns an error for a value that is not a whole number in its range.
+// configure sets the limits of the log from the environment.
 func (l *Log) configure() error {
 	deadline := int(l.Deadline / time.Millisecond)
 	for _, v := range []struct {
 		name  string
 		least int
 		into  *int
-	}{{AttemptsEnv, 1, &l.Attempts}, {DeadlineEnv, 1, &deadline}, {WorkersEnv, 1, &l.Workers}, {WindowEnv, 1, &l.Window}, {QuarantineEnv, 0, &l.Quarantine}, {RetentionEnv, 0, &l.Retention}} {
+	}{{DeadlineEnv, 1, &deadline}, {WorkersEnv, 1, &l.Workers}, {WindowEnv, 1, &l.Window}, {QuarantineEnv, 0, &l.Quarantine}, {RetentionEnv, 0, &l.Retention}} {
 		text := os.Getenv(v.name)
 		if text == "" {
 			continue
@@ -79,7 +85,7 @@ func (l *Log) configure() error {
 	return nil
 }
 
-// Key returns the ordering key of an event from the member of its payload that a field holds, as the text of a string member and as the JSON text of any other, and returns no key for an empty field.
+// Key returns the ordering key of an event from the member of its payload that a field holds.
 func Key(payload []byte, field string) (string, error) {
 	if field == "" {
 		return "", nil
@@ -102,18 +108,16 @@ func Key(payload []byte, field string) (string, error) {
 const (
 	waiting = iota
 	running
-	pausing
 	settled
 )
 
-// entry is one event in the window of a consumer with the state of its activation and the count of its attempts.
+// entry is one event in the window of a consumer with the state of its activation.
 type entry struct {
-	e        store.Event
-	state    int
-	attempts int
+	e     store.Event
+	state int
 }
 
-// consumer is the progress of one consumer under the mutex of its log, where cursor is the position up to which it has read the log, window holds in order of position the events that it has read and whose predecessors are not all settled, skip holds the positions above the stored position that an earlier run settled, unsettled counts the events of the window whose activation is not settled, busy holds the ordering keys that have an activation in progress or between two attempts, running counts the activations in progress, draining counts the activations in progress that a rewind left behind, and gaps counts the events that retention removed before the consumer read them.
+// consumer is the progress of one consumer under the mutex of its log.
 type consumer struct {
 	name, stream, event string
 	activate            Activation
@@ -144,7 +148,7 @@ func (c *consumer) advance() {
 	c.window = c.window[n:]
 }
 
-// Open creates the tables of the event log in a store that has none and returns the log at the position of the last accepted event, with the default limits of activation.
+// Open creates the tables of the event log in a store that has none and returns the log.
 func Open(st *store.Store) (*Log, error) {
 	if err := st.DefineLog(); err != nil {
 		return nil, err
@@ -153,19 +157,14 @@ func Open(st *store.Store) (*Log, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &Log{Pause: 50 * time.Millisecond, Deadline: 30 * time.Second, Attempts: 5, Workers: 8, Window: 256, Quarantine: 100, st: st, end: end, dirty: map[string]bool{}, consumed: map[string]bool{}}
+	l := &Log{Pause: 50 * time.Millisecond, Deadline: DefaultDeadline, Workers: DefaultWorkers, Window: DefaultWindow, Quarantine: DefaultQuarantine, st: st, end: end, dirty: map[string]bool{}, cut: map[string]int64{}, consumed: map[string]bool{}}
 	l.cond = sync.NewCond(&l.mu)
 	go l.retain()
-	go l.dispatch()
 	return l, nil
 }
 
-// Append adds an event to the log inside a write transaction, unless the log holds an event with its identity, and returns its position, which the caller reports with Accepted after the transaction has committed, where a delayed or recurring event becomes a pending timer, whose due time is the latest one when the delay is beyond the range of the clock, and a cancellation withdraws pending timers, both with the position zero.
+// Append adds an event to the log inside a write transaction.
 func (l *Log) Append(tx *store.Tx, e store.Publication) (int64, error) {
-	identity := e.Identity
-	if identity == "" {
-		identity = rlr.NewUUId().String()
-	}
 	switch {
 	case e.Cancel:
 		return 0, tx.Withdraw(e.Stream, e.Event, e.Key)
@@ -174,12 +173,12 @@ func (l *Log) Append(tx *store.Tx, e store.Publication) (int64, error) {
 		if due < 0 {
 			due = math.MaxInt64
 		}
-		return 0, tx.Schedule(store.Timer{Due: due, Stream: e.Stream, Event: e.Event, Key: e.Key, Identity: identity, Payload: string(e.Payload), Period: e.Every})
+		return 0, tx.Schedule(store.Timer{Due: due, Stream: e.Stream, Event: e.Event, Key: e.Key, Keyed: e.Keyed, Payload: string(e.Payload), Period: e.Every})
 	}
-	return tx.Accept(store.Event{Stream: e.Stream, Event: e.Event, Key: e.Key, Identity: identity, Payload: string(e.Payload), Accepted: time.Now().UnixNano()})
+	return tx.Accept(store.Event{Stream: e.Stream, Event: e.Event, Key: e.Key, Keyed: e.Keyed, Payload: string(e.Payload), Accepted: time.Now().UnixNano()})
 }
 
-// Accepted reports that the transaction which appended events to the streams up to a position has committed, after which the consumers read the events up to that position and retention removes the events beyond the limit of those streams.
+// Accepted reports that the transaction which appended events to the streams up to a position has committed.
 func (l *Log) Accepted(position int64, streams ...string) {
 	l.mu.Lock()
 	if position > l.end {
@@ -212,7 +211,7 @@ func clock() int64 { return rlr.Instant() }
 
 const Tick = 25 * time.Millisecond
 
-// dispatch fires the due timers of the store after each pause of one Tick until the store is closed, and fires none while Settle runs, so that a recurring timer with a period below the time of its activation does not keep a run from ending.
+// dispatch fires the due timers of the store after each pause of one Tick until the store is closed.
 func (l *Log) dispatch() {
 	for {
 		time.Sleep(Tick)
@@ -228,7 +227,7 @@ func (l *Log) dispatch() {
 	}
 }
 
-// fire accepts the event of every timer that is due at a time, each in one transaction that marks the timer as fired or sets the next due time of a recurring timer, so that a timer which a cancellation withdrew first accepts nothing, and returns the count of the timers it fired.
+// fire accepts the event of every timer that is due at a time.
 func (l *Log) fire(now int64) (int, error) {
 	l.firing.Lock()
 	defer l.firing.Unlock()
@@ -242,11 +241,9 @@ func (l *Log) fire(now int64) (int, error) {
 			var position int64
 			err := l.st.Commit(context.Background(), func(tx *store.Tx) error {
 				position = 0
-				identity := t.Identity
 				var pending bool
 				var err error
 				if t.Period > 0 {
-					identity += "@" + strconv.FormatInt(t.Due, 10)
 					pending, err = tx.Recur(t.ID, next(t, now))
 				} else {
 					pending, err = tx.Fire(t.ID)
@@ -254,7 +251,7 @@ func (l *Log) fire(now int64) (int, error) {
 				if err != nil || !pending {
 					return err
 				}
-				position, err = tx.Accept(store.Event{Stream: t.Stream, Event: t.Event, Key: t.Key, Identity: identity, Payload: t.Payload, Accepted: time.Now().UnixNano()})
+				position, err = tx.Accept(store.Event{Stream: t.Stream, Event: t.Event, Key: t.Key, Keyed: t.Keyed, Payload: t.Payload, Accepted: time.Now().UnixNano()})
 				return err
 			})
 			if err != nil {
@@ -268,7 +265,7 @@ func (l *Log) fire(now int64) (int, error) {
 	}
 }
 
-// next returns the first due time of a recurring timer after a time, which is a whole count of periods after its present due time, so that the periods that ended while no dispatcher ran produce one event together, and which is the latest time when the sum is beyond the range of the clock.
+// next returns the first due time of a recurring timer after a time.
 func next(t store.Timer, now int64) int64 {
 	missed := (now - t.Due) / t.Period
 	if due := t.Due + (missed+1)*t.Period; due > t.Due {
@@ -301,7 +298,7 @@ func (l *Log) retain() {
 	}
 }
 
-// trim removes the events of a stream before its last keep events and reports a retention gap for each consumer that had not read one of them.
+// trim removes the events of a stream before its last keep events, except read and unsettled ones, and reports gaps.
 func (l *Log) trim(stream string, keep int) error {
 	if keep <= 0 {
 		return nil
@@ -309,21 +306,26 @@ func (l *Log) trim(stream string, keep int) error {
 	l.reading.Lock()
 	defer l.reading.Unlock()
 	type behind struct {
-		c      *consumer
-		cursor int64
-		lost   int64
+		c           *consumer
+		low, cursor int64
+		lost        int64
 	}
 	var readers []*behind
+	var holds []store.Hold
 	l.mu.Lock()
 	for _, c := range l.consumers {
 		if c.stream == stream {
-			readers = append(readers, &behind{c: c, cursor: c.cursor})
+			r := &behind{c: c, low: c.low(), cursor: c.cursor}
+			readers = append(readers, r)
+			if r.low < r.cursor {
+				holds = append(holds, store.Hold{After: r.low, UpTo: r.cursor, Event: c.event})
+			}
 		}
 	}
 	l.mu.Unlock()
-	_, err := l.st.Trim(context.Background(), stream, keep, func(tx *store.Tx, cut int64) (err error) {
+	cut, err := l.st.Trim(context.Background(), stream, keep, holds, func(tx *store.Tx, cut int64) (err error) {
 		for _, r := range readers {
-			if r.lost, err = tx.Unread(r.cursor, cut, stream, r.c.event); err != nil {
+			if r.lost, err = tx.Unread(r.cursor, cut, stream, r.c.event, holds); err != nil {
 				return err
 			}
 		}
@@ -334,7 +336,11 @@ func (l *Log) trim(stream string, keep int) error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.cut[stream] = max(l.cut[stream], cut)
 	for _, r := range readers {
+		if r.low < cut && r.c.low() > r.low {
+			l.dirty[stream] = true
+		}
 		if r.lost > 0 {
 			r.c.gaps += r.lost
 			report("retention gap: retention removed " + positionText(r.lost) + " of the events of " + stream + " before the consumer " + r.c.name + " read them")
@@ -343,10 +349,10 @@ func (l *Log) trim(stream string, keep int) error {
 	return nil
 }
 
-// Activation executes a consumer on one event and returns the name of the error of the outcome, which is empty when the consumer completed, and whether the outcome is a technical failure, which the log attempts again.
+// Activation executes a consumer on one event and returns the name of the error of the outcome.
 type Activation func(e store.Event) (failure string, technical bool)
 
-// Consume starts a consumer under a name that is stable across runs: a consumer without a stored position starts after the last accepted event, and a consumer with one resumes after it without the events that it settled above it, where events with one ordering key are activated one at a time and in acceptance order, and events with different keys or without a key are activated at the same time, up to the limit of workers.
+// Consume starts a consumer under a name that is stable across runs.
 func (l *Log) Consume(name, stream, event string, activate Activation) error {
 	ctx := context.Background()
 	progress, found, err := l.st.Position(ctx, name)
@@ -362,6 +368,8 @@ func (l *Log) Consume(name, stream, event string, activate Activation) error {
 		if err := l.st.Begin(ctx, name, progress.Position); err != nil {
 			return err
 		}
+	} else if progress, err = l.abandon(ctx, name, stream, progress); err != nil {
+		return err
 	}
 	c := &consumer{name: name, stream: stream, event: event, activate: activate, generation: progress.Generation, cursor: progress.Position, skip: map[int64]bool{}, busy: map[string]bool{}}
 	for _, p := range progress.Settled {
@@ -374,7 +382,33 @@ func (l *Log) Consume(name, stream, event string, activate Activation) error {
 	return nil
 }
 
-// pump reads into the window of a consumer the events of its stream between its cursor and the end of the log while the window holds fewer unsettled events than its limit, so that an event between two attempts does not stop the reading of the events of other keys, and waits for an acceptance or a settlement otherwise.
+const interrupted = "interrupted by the end of the process"
+
+// abandon settles as abandoned each event whose activation an earlier process began and did not settle.
+func (l *Log) abandon(ctx context.Context, name, stream string, progress store.Progress) (store.Progress, error) {
+	events, err := l.st.Interrupted(ctx, name)
+	if err != nil || len(events) == 0 {
+		return progress, err
+	}
+	for _, e := range events {
+		e.Stream = stream
+		m := store.Settlement{Consumer: name, Generation: progress.Generation, Event: e, Low: progress.Position, Failure: "abandoned: " + interrupted, At: time.Now().UnixNano(), Capacity: l.Quarantine}
+		dropped, err := l.st.Settle(ctx, m)
+		if err != nil {
+			return progress, err
+		}
+		outcome := "the consumer " + name + " abandons the event at position " + positionText(e.Position) + " of " + stream + ": " + interrupted
+		if dropped {
+			report(outcome + ", and its quarantine is full, so the event is not kept")
+		} else {
+			report(outcome + ", and the event is in its quarantine")
+		}
+	}
+	progress, _, err = l.st.Position(ctx, name)
+	return progress, err
+}
+
+// pump reads the events of a stream into the window of a consumer while the window is below its limit.
 func (l *Log) pump(c *consumer) {
 	ctx := context.Background()
 	for {
@@ -414,7 +448,7 @@ func (l *Log) pump(c *consumer) {
 	}
 }
 
-// schedule starts, under the mutex, the activation of each waiting event of the window whose ordering key has no activation in progress, in order of position and up to the limit of workers, and starts none while activations that a rewind left behind are in progress.
+// schedule starts the activation of each waiting event of the window whose ordering key has none in progress.
 func (l *Log) schedule(c *consumer) {
 	if c.draining > 0 {
 		return
@@ -423,10 +457,10 @@ func (l *Log) schedule(c *consumer) {
 		if c.running >= l.Workers {
 			return
 		}
-		if ent.state != waiting || ent.e.Key != "" && c.busy[ent.e.Key] {
+		if ent.state != waiting || ent.e.Keyed && c.busy[ent.e.Key] {
 			continue
 		}
-		if ent.e.Key != "" {
+		if ent.e.Keyed {
 			c.busy[ent.e.Key] = true
 		}
 		ent.state = running
@@ -435,11 +469,14 @@ func (l *Log) schedule(c *consumer) {
 	}
 }
 
-// run executes one attempt of an activation, where a technical failure below the limit of attempts leaves the event and its ordering key held for a pause that doubles with each attempt, after which the event waits again, and every other outcome settles the activation, for which the settlement is stored with the position of the consumer, an event whose activation ended in an error, or was abandoned at the limit, goes to the quarantine of the consumer, and the ordering key is released after the settlement is stored.
+// run stores the start of the activation of an event, executes it once, and stores its settlement.
 func (l *Log) run(c *consumer, ent *entry, generation int64) {
-	ent.e.Generation = generation
-	failure, technical := l.attempt(c, ent.e)
-	key := ent.e.Key
+	var failure string
+	var technical bool
+	if l.begin(c, ent.e.Position, generation) {
+		failure, technical = l.execute(c, ent.e)
+	}
+	key, keyed := ent.e.Key, ent.e.Keyed
 	l.mu.Lock()
 	if c.generation != generation {
 		c.draining--
@@ -448,36 +485,14 @@ func (l *Log) run(c *consumer, ent *entry, generation int64) {
 		l.mu.Unlock()
 		return
 	}
-	ent.attempts++
-	if technical && ent.attempts < l.Attempts {
-		ent.state = pausing
-		c.running--
-		pause := l.Pause << (ent.attempts - 1)
-		l.schedule(c)
-		l.mu.Unlock()
-		time.AfterFunc(pause, func() {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			if c.generation != generation {
-				return
-			}
-			ent.state = waiting
-			if key != "" {
-				delete(c.busy, key)
-			}
-			l.schedule(c)
-		})
-		return
-	}
 	ent.state = settled
 	c.unsettled--
 	c.advance()
 	m := store.Settlement{Consumer: c.name, Generation: generation, Event: ent.e, Low: c.low(), Failure: failure, Capacity: l.Quarantine}
-	attempts := ent.attempts
 	l.mu.Unlock()
 	outcome := ""
 	if technical {
-		outcome = "the consumer " + c.name + " abandons the event at position " + positionText(ent.e.Position) + " of " + c.stream + " after " + positionText(int64(attempts)) + " attempts: " + failure
+		outcome = "the consumer " + c.name + " abandons the event at position " + positionText(ent.e.Position) + " of " + c.stream + ": " + failure
 		m.Failure = "abandoned: " + failure
 	} else if failure != "" {
 		outcome = "the consumer " + c.name + " rejected the event at position " + positionText(ent.e.Position) + " of " + c.stream + " with " + failure
@@ -498,11 +513,14 @@ func (l *Log) run(c *consumer, ent *entry, generation int64) {
 		time.Sleep(pause)
 	}
 	l.mu.Lock()
+	if ent.e.Position <= l.cut[c.stream] {
+		l.dirty[c.stream] = true
+	}
 	if c.generation != generation {
 		c.draining--
 	} else {
 		c.running--
-		if key != "" {
+		if keyed {
 			delete(c.busy, key)
 		}
 	}
@@ -511,8 +529,20 @@ func (l *Log) run(c *consumer, ent *entry, generation int64) {
 	l.mu.Unlock()
 }
 
-// attempt executes one attempt of an activation and converts a host fault outside the invocation of the reactor into a technical failure, so that the fault does not end the process.
-func (l *Log) attempt(c *consumer, e store.Event) (failure string, technical bool) {
+// begin stores the start of an activation and reports whether the consumer is still at the generation.
+func (l *Log) begin(c *consumer, position, generation int64) bool {
+	for pause := l.Pause; ; pause *= 2 {
+		current, err := l.st.Start(context.Background(), c.name, generation, position)
+		if err == nil {
+			return current
+		}
+		report("cannot store the start of an activation of the consumer " + c.name + ": " + err.Error())
+		time.Sleep(pause)
+	}
+}
+
+// execute executes the activation of an event once and converts a host fault into a technical failure.
+func (l *Log) execute(c *consumer, e store.Event) (failure string, technical bool) {
 	defer func() {
 		if !mesh.Contains() {
 			return
@@ -535,7 +565,7 @@ func (l *Log) find(name string) *consumer {
 	return nil
 }
 
-// Rewind sets a consumer before the first event that its stream retains, so that each retained event starts a new activation, where the activations in progress end without a settlement, and the consumer starts no activation before they have ended.
+// Rewind sets a consumer before the first event that its stream retains.
 func (l *Log) Rewind(ctx context.Context, name string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -579,7 +609,7 @@ func (l *Log) Gaps(name string) int64 {
 	return 0
 }
 
-// Settle returns when every timer that is due at the time of the call has fired, where a recurring timer fires once, every consumer has read the log to its end and has settled every event it read, and retention has removed the events beyond its limit.
+// Settle returns when every timer that is due at the time of the call has fired.
 func (l *Log) Settle() {
 	l.settling.Store(true)
 	defer l.settling.Store(false)
@@ -600,14 +630,14 @@ func (l *Log) Settle() {
 	}
 }
 
-// Stop ends the firing of timers and returns when no timer is being fired, after which the caller may close the store of the log without a failure of the dispatcher.
+// Stop ends the firing of timers and returns when no timer is being fired.
 func (l *Log) Stop() {
 	l.settling.Store(true)
 	l.firing.Lock()
 	defer l.firing.Unlock()
 }
 
-// idle reports, under the mutex, whether no consumer has an event to read or an activation that is not settled, and no removal by retention is due.
+// idle reports whether no consumer has an event to read or an unsettled activation, and no removal is due.
 func (l *Log) idle() bool {
 	if len(l.dirty) > 0 || l.trimming {
 		return false
@@ -640,7 +670,18 @@ func Bind(st *store.Store, app *rlr.Application) (*Log, error) {
 	return l, nil
 }
 
-// delay returns the nanoseconds of the Duration argument of a delayed or recurring publication, where a span beyond the range of the count is the longest one.
+// Dispatch arranges that the application starts the firing of due timers after it has started its consumers.
+func (l *Log) Dispatch(app *rlr.Application) {
+	before := app.Started
+	app.Started = func(activate rlr.Activate) {
+		if before != nil {
+			before(activate)
+		}
+		go l.dispatch()
+	}
+}
+
+// delay returns the nanoseconds of the Duration argument of a delayed or recurring publication.
 func delay(arg any) int64 {
 	d, ok := arg.(rlr.Duration)
 	switch {

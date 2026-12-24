@@ -39,18 +39,18 @@ func EndsWithString(s, suffix string) bool { return strings.HasSuffix(s, suffix)
 // EndsWithBytes reports whether b ends with suffix.
 func EndsWithBytes(b, suffix []byte) bool { return bytes.HasSuffix(b, suffix) }
 
-// IndexOfString is the byte position of the first occurrence of part in s and true.
-func IndexOfString(s, part string) (int64, bool) { return found(strings.Index(s, part)) }
+// IndexOfString is the byte position of the first occurrence of part in s, or none when part does not occur.
+func IndexOfString(s, part string) Option[int64] { return position(strings.Index(s, part)) }
 
-// IndexOfBytes is the byte position of the first occurrence of part in b and true.
-func IndexOfBytes(b, part []byte) (int64, bool) { return found(bytes.Index(b, part)) }
+// IndexOfBytes is the byte position of the first occurrence of part in b, or none when part does not occur.
+func IndexOfBytes(b, part []byte) Option[int64] { return position(bytes.Index(b, part)) }
 
-// found converts a search result to the byte position and true or to zero and false when the search reported no position.
-func found(i int) (int64, bool) {
+// position converts a search result to the byte position, or to none when the search reported no position.
+func position(i int) Option[int64] {
 	if i < 0 {
-		return 0, false
+		return None[int64]()
 	}
-	return int64(i), true
+	return Some(int64(i))
 }
 
 // IsRuneBoundary reports whether byte position i of a String begins an encoded Unicode scalar or is the String's end.

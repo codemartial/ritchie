@@ -13,7 +13,7 @@ type Lead struct {
 	tasks []*Task
 }
 
-// Read sends a read ahead of its send and returns its task, which is no read of the routine until the body adopts it, or returns nil without a dispatch when the group starts no task or no place under the window of the invocation is free.
+// Read sends a read ahead of its send and returns its task.
 func (l *Lead) Read(dst Locator, method string, args []any) *Task {
 	g := l.group
 	if !g.starts() {
@@ -27,7 +27,7 @@ func (l *Lead) Read(dst Locator, method string, args []any) *Task {
 	return t
 }
 
-// Run starts the body of a reader ahead of its send and returns its task as Read does, where the reads of the body take their places under the window when the body sends them.
+// Run starts the body of a reader ahead of its send and returns its task as Read does.
 func (l *Lead) Run(body func(Invocation) ([]any, error)) *Task {
 	g := l.group
 	if !g.starts() || !g.scope.inv.Free() {
@@ -49,7 +49,7 @@ func (l *Lead) drop() {
 	l.tasks = nil
 }
 
-// Adopt makes a task that was sent ahead a read of the routine at the send that the body has reached, so that the reads of the routine are created in the order of their sends, where a group that starts no task abandons the read, and a failure that the task reported while it was ahead is reported again, because the handler that the send gives the task can select it.
+// Adopt makes a task that was sent ahead a read of the routine at the send that the body has reached.
 func (g *Group) Adopt(t *Task) {
 	live := g.starts()
 	t.ahead = false
@@ -63,14 +63,14 @@ func (g *Group) Adopt(t *Task) {
 	}
 }
 
-// iteration is one iteration of a loop that the walk of the source has reached and the body has not: its element, what the generated code keeps for it, and the reads that it sent ahead.
+// iteration is one iteration of a loop that the walk of the source has reached and the body has not.
 type iteration[E, K any] struct {
 	elem E
 	kept K
 	lead Lead
 }
 
-// Ahead returns the iterations of a loop whose reads run ahead, for which it walks the source once, at most the window of the invocation ahead of the body and only while a place under the window is free, calls lead for each element that the walk reaches, which computes what the reads of the iteration need and sends them, and yields each element with what lead kept for it, in the order of the source, where the reads of an iteration that its body did not reach are cancelled when the body ends, and those of the iterations that the body does not run when the loop ends.
+// Ahead returns the iterations of a loop whose reads run ahead.
 func Ahead[E, K any](g *Group, src iter.Seq[E], lead func(E, *Lead) K) iter.Seq2[E, K] {
 	return func(yield func(E, K) bool) {
 		var queue []iteration[E, K]

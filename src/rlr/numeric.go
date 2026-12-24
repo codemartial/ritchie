@@ -38,7 +38,7 @@ func Upto[T Integer](end T) iter.Seq[T] { return Progression(0, end, 1) }
 // Between is the integer range from lo toward hi with step one, which excludes hi.
 func Between[T Integer](lo, hi T) iter.Seq[T] { return Progression(lo, hi, 1) }
 
-// Progression is the integer range lo, lo + step, lo + 2*step, and so on, which supplies a value while a positive step keeps it below hi or a negative step keeps it above hi, so that a zero step or a step away from hi supplies none, and which does not compute the successor of the last value in T, so that the range neither wraps nor overflows.
+// Progression is the integer range lo, lo + step, lo + 2*step, and so on.
 func Progression[T Integer](lo, hi, step T) iter.Seq[T] {
 	return func(yield func(T) bool) {
 		if !(step > 0 && lo < hi || step < 0 && lo > hi) {
@@ -54,7 +54,7 @@ func Progression[T Integer](lo, hi, step T) iter.Seq[T] {
 	}
 }
 
-// advance returns the value after cur in a progression toward hi and whether the range supplies it, comparing the distance to hi with the step in unsigned 64-bit arithmetic.
+// advance returns the value after cur in a progression toward hi and whether the range supplies it.
 func advance[T Integer](cur, hi, step T) (T, bool) {
 	if step > 0 {
 		remaining := uint64(int64(hi)) - uint64(int64(cur))
@@ -186,7 +186,7 @@ func mulLength(a, b int64) (int64, Fault) {
 	return a * b, NoFault
 }
 
-// IntFromFloat converts a Float to Int by truncation toward zero, raising OutOfRange! for a value outside Int and for NaN.
+// IntFromFloat converts a Float to Int by truncation toward zero.
 func IntFromFloat(f float64) (int64, Fault) {
 	t := math.Trunc(f)
 	if !(t >= math.MinInt64 && t < math.MaxInt64) {
@@ -195,7 +195,7 @@ func IntFromFloat(f float64) (int64, Fault) {
 	return int64(t), NoFault
 }
 
-// IntFromString parses decimal integer text with an optional sign, raising Malformed! for text that is not such a numeral or lies outside Int.
+// IntFromString parses decimal integer text with an optional sign.
 func IntFromString(s string) (int64, Fault) {
 	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {

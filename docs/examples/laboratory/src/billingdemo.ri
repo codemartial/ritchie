@@ -1,0 +1,85 @@
+// Demonstration of billing: payers, an insurer's limit of one HbA1c per
+// patient per 90 days across practices and hospitals, the self-pay patient,
+// month-end summaries, and corrections. All dates are fixed.
+
+String NHF = "National Health Fund"
+String ALLIED = "Allied Health"
+
+// A clinic's contract is set up with the histology unit's other seed data.
+billingSeed() {
+    billing::@Billing.insurer(NHF, true)
+    billing::@Billing.insurer(ALLIED, false)
+    billing::@Billing.setPrice(NHF, "HBA1C", 12.00)
+    billing::@Billing.setPrice(ALLIED, "HBA1C", 18.50)
+    billing::@Billing.setPrice("patient", "HBA1C", 25.00)
+    billing::@Billing.setLimit(NHF, "HBA1C", 90d)
+    billing::@Billing.setContract("Harley Skin Clinic", "HSC-2027-01")
+    billing::@Billing.contractPrice("Harley Skin Clinic", "CASE", 40.00)
+    billing::@Billing.contractPrice("Harley Skin Clinic", "BLOCK", 15.00)
+    billing::@Billing.contractPrice("Harley Skin Clinic", "SLIDE", 4.50)
+    billing::@Billing.contractPrice("Harley Skin Clinic", "STAIN", 8.00)
+    billing::@Billing.cover("MRN-9001", NHF)
+    billing::@Billing.cover("MRN-9002", ALLIED)
+}
+
+// One HbA1c test, received at `at`, resulted and reviewed; prints its charge.
+hba1c(Int number, String site, String patient, DateTime at) {
+    @Lab.order(number, site, patient, "Dr Okafor", ["HBA1C"])
+    String label = f"R{number}-B"
+    @Lab.collect(number, label, Kind.BLOOD, 500)
+    @Lab.receive(number, label, at)
+    @Lab.result(number, "HBA1C", 38.0)
+    @Lab.techReview(number, "HBA1C", "tech Lee")
+    String key = f"{number}/HBA1C"
+    for not billing::@Billing.billed(key) { r::Clock.sleep(5ms) }
+    print(f"billed {billing::@Billing.charge(key)}")
+}
+
+statement(String month) {
+    for x in billing::@Billing.statement(month) { print(x) }
+}
+
+billingTests() {
+    DateTime jan4 = DateTime.fromUnix(1798797600) + 3d     // 2027-01-04T10:00:00Z
+    for not billing::@Billing.billed("Harley Skin Clinic/HSC-77") { r::Clock.sleep(5ms) }
+    String hsc = billing::@Billing.charge("Harley Skin Clinic/HSC-77")
+    print(f"billed {hsc}")
+
+    // The fund pays one HbA1c per patient per 90 days, whichever site asks.
+    hba1c(11, "GP practice", "MRN-9001", jan4)
+    hba1c(12, "Hospital A", "MRN-9001", jan4 + 20d)
+    hba1c(14, "GP practice", "MRN-9003", jan4 + 6d)
+    hba1c(15, "GP practice", "MRN-9002", jan4 + 8d)
+    monthEnd("2027-01")
+
+    // A test billed after the January summary is in the next one.
+    hba1c(16, "GP practice", "MRN-9003", jan4 + 24d)
+
+    // Corrections add a credit and a new charge.
+    print(billing::@Billing.correct("12/HBA1C", NHF, "patient insured")) handle \
+        billing::LimitReached! e => wrong(f"{e.payer} already paid {e.code} within {e.period}")
+    print(billing::@Billing.correct("15/HBA1C", NHF, "wrong insurer recorded"))
+
+    // A glucose test had no price, so it was not billed. Its charge is sent
+    // again when the price is known.
+    Bool glucose = billing::@Billing.billed("1/GLU")
+    print(f"1/GLU billed: {glucose}")
+    billing::@Billing.setPrice("patient", "GLU", 8.00)
+    monthEnd("2027-02")
+    String charged = billing::@Billing.charge("1/GLU")
+    print(f"billed {charged}")
+
+    hba1c(13, "Hospital A", "MRN-9001", jan4 + 95d)
+    print(billing::@Billing.correct("13/HBA1C", "patient", "cover lapsed"))
+    monthEnd("2027-03")
+    monthEnd("2027-03")
+    for m in ["2027-01", "2027-02", "2027-03", "2027-04"] { statement(m) }
+}
+
+// Finance sends the missing charges again, and then saves the summary.
+monthEnd(String month) {
+    @Lab.resendCharges()
+    histology::@Histology.resendCharges()
+    r::Clock.sleep(200ms)
+    billing::@Billing.monthEnd(month)
+}

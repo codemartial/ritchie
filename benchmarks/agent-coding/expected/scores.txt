@@ -1,0 +1,5 @@
+ada: n=2 avg=85 best=90
+bo: n=2 avg=80 best=85
+dee: n=1 avg=100 best=100
+malformed 1
+checksum 8400000

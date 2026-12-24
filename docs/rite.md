@@ -616,7 +616,7 @@ application design concerns.
 
 ## 5.7 Expiry
 
-An invocation's deadline is the end of its allowance on the
+An invocation's deadline is the end of its budget on the
 destination's clock. The caller takes the outcome from a response that
 arrives in time, and otherwise from its own evidence under §4.1:
 

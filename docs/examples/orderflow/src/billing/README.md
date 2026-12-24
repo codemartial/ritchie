@@ -12,5 +12,4 @@ publishes `Paid` or `PaymentFailed`.
 - `@Billing.open` creates the account on its first call and finds it on
   a later one.
 - `@Billing.deposit` and `@Billing.balance` change and read one account.
-  A deposit over HTTP that carries an `Idempotency-Key` header and is
-  sent again receives the first reply, so the account is credited once.
+  A deposit over HTTP that is sent again credits the account again.

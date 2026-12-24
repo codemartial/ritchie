@@ -26,7 +26,7 @@ type CallGraph struct {
 	Edges map[Node][]Edge
 }
 
-// callee is what a call expression reaches: a declared routine, a function value, a built-in row, or a remote operation, where message marks a message to the routine and mutates marks an operation that changes stored state by its form: a publication, a message, and the rewind of a consumer.
+// callee is what a call expression reaches.
 type callee struct {
 	kind    syntax.CalleeKind
 	fn      *syntax.Func
@@ -41,7 +41,7 @@ type callee struct {
 	mutates bool
 }
 
-// Message reports whether the call sends a message, whose sender does not receive the results or the errors of the method.
+// Message reports whether the call sends a message.
 func (k *callee) Message() bool { return k.message }
 
 // Kind is the callee kind that the call records.
@@ -79,7 +79,7 @@ func (p *Program) Reader(x syntax.Expr) bool {
 	return k != nil && !k.remote && k.fn != nil && p.Marks.readers[Node{Func: k.fn}]
 }
 
-// Marks holds the mark "can mutate" of each routine and closure, which the runtime reads, whether each call is an effect, and the routines that are readers.
+// Marks holds the mark "can mutate" of each routine and closure.
 type Marks struct {
 	mutates map[Node]bool
 	effects map[syntax.Expr]bool
@@ -89,11 +89,11 @@ type Marks struct {
 // Mutates reports whether a routine carries the mark "can mutate", which is sent with a remote call.
 func (m Marks) Mutates(fn *syntax.Func) bool { return m.mutates[Node{Func: fn}] }
 
-// Effect reports whether a call is a mutation, an entity operation, an output, a wait on the clock, a call of a local routine that can reach one of these, or a call of a function value, whose body is not known.
+// Effect reports whether a call is an effect, such as a mutation, an entity operation, or an output.
 func (m Marks) Effect(x syntax.Expr) bool { return m.effects[x] }
 
-// marks computes the marks of every routine and closure, where mutating reports the operations that mutate, entity reports the services that stand for an entity type, and a mutation that a closure reaches marks the routine that writes the closure, so that every routine of a call cycle gets one result.
-func (g *CallGraph) marks(mutating func(*syntax.Func) bool, entity func(*resolve.Entry) bool) Marks {
+// marks computes the marks of every routine and closure.
+func (g *CallGraph) marks(mutating func(*syntax.Func) bool) Marks {
 	inside := map[Node][]Node{}
 	for _, n := range g.Nodes {
 		if n.Func == nil || n.Func.Body == nil {
@@ -131,7 +131,7 @@ func (g *CallGraph) marks(mutating func(*syntax.Func) bool, entity func(*resolve
 	}
 	operates := func(e Edge) bool {
 		k := e.Callee
-		return k.remote && (k.kind == syntax.EntityMethod || k.entry.Owner != nil && entity(k.entry.Owner))
+		return k.remote && k.kind == syntax.EntityMethod
 	}
 	can := g.reach(nil, acts, local)
 	for _, n := range g.Nodes {
@@ -143,7 +143,7 @@ func (g *CallGraph) marks(mutating func(*syntax.Func) bool, entity func(*resolve
 	return m
 }
 
-// readers returns the routines that are readers, where a routine is contained when its body holds no loop without an iterator and no closure, makes no call that is an effect, and calls only local routines that are contained, so that no routine of a call cycle is contained, where a reader is a contained routine that reaches a remote read and writes no parameter and no receiver, and where a built-in that observes the clock or draws from a random source prevents neither, because the time at which a routine observes the clock is no result.
+// readers returns the routines that are readers.
 func (g *CallGraph) readers(m Marks, inside map[Node][]Node, local func(Edge) bool) map[Node]bool {
 	read := func(e Edge) bool { return e.Callee.remote && e.Callee.fn != nil && !m.effects[e.Call] }
 	reads := g.reach(nil, read, local)
@@ -191,7 +191,7 @@ func unbounded(b *syntax.Block) bool {
 	return found
 }
 
-// writesOwn reports whether the body of a routine with the calls that it makes holds a store to a place of a parameter or of the receiver, or a call on one of a declared method or of a built-in method that changes its receiver.
+// writesOwn reports whether a routine stores to a place of a parameter or of its receiver.
 func writesOwn(fn *syntax.Func, calls []Edge) bool {
 	declared := map[syntax.Expr]bool{}
 	for _, e := range calls {
@@ -230,7 +230,7 @@ func writesOwn(fn *syntax.Func, calls []Edge) bool {
 	return found
 }
 
-// reach returns the nodes that make a call that seed selects, directly, through a callee whose call pass selects, or through a closure that inside lists for them.
+// reach returns the nodes that make a call that seed selects, directly or through their callees and closures.
 func (g *CallGraph) reach(inside map[Node][]Node, seed, pass func(Edge) bool) map[Node]bool {
 	reaches := map[Node]bool{}
 	for changed := true; changed; {

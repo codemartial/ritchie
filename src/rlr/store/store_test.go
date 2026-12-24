@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -49,7 +50,7 @@ func balance(t *testing.T, s *Store, id string) (int64, int64) {
 	return version, values[0].(int64)
 }
 
-// deposit adds amount to the balance of an account in one transaction that executes again after a conflict, and returns the number of executions.
+// deposit adds amount to the balance of an account in one transaction and returns the number of executions.
 func deposit(s *Store, id string, amount int64, loaded func()) (int, error) {
 	ctx := context.Background()
 	executions := 0
@@ -178,6 +179,45 @@ func TestAnUpdateOfAnAbsentRecordIsAConflict(t *testing.T) {
 	})
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("%v, want ErrConflict", err)
+	}
+}
+
+func TestVacatedUniqueValuesCanBeExchanged(t *testing.T) {
+	s := open(t, "")
+	create(t, s, "a", "a@example.com", 1)
+	create(t, s, "b", "b@example.com", 2)
+	ctx := context.Background()
+	exchange := func(vacate bool) error {
+		return s.Commit(ctx, func(tx *Tx) error {
+			for _, id := range []string{"a", "b"} {
+				if !vacate {
+					continue
+				}
+				if err := tx.Vacate("Account", id, 1, []string{"email"}); err != nil {
+					return err
+				}
+			}
+			if err := tx.Update("Account", "a", 1, []string{"email"}, []any{"b@example.com"}); err != nil {
+				return err
+			}
+			return tx.Update("Account", "b", 1, []string{"email"}, []any{"a@example.com"})
+		})
+	}
+	if err := exchange(false); !errors.Is(err, ErrDuplicate) {
+		t.Errorf("an exchange without Vacate = %v, want ErrDuplicate", err)
+	}
+	if err := exchange(true); err != nil {
+		t.Fatalf("an exchange after Vacate = %v, want no error", err)
+	}
+	for id, want := range map[string]string{"a": "b@example.com", "b": "a@example.com"} {
+		version, values, _, err := s.Load(ctx, "Account", id, []string{"email"})
+		if err != nil || version != 2 || values[0] != want {
+			t.Errorf("load %s = version %d, email %v, error %v, want version 2 and %s", id, version, values, err, want)
+		}
+	}
+	err := s.Commit(ctx, func(tx *Tx) error { return tx.Vacate("Account", "a", 1, []string{"email"}) })
+	if !errors.Is(err, ErrConflict) {
+		t.Errorf("Vacate at a version that the record has left = %v, want ErrConflict", err)
 	}
 }
 
@@ -459,42 +499,82 @@ func TestCommitFailureIsUnknownOutcome(t *testing.T) {
 	}
 }
 
-func TestLogKeepsFirstValuePerIdentity(t *testing.T) {
+func TestLogAcceptsEveryEventAtItsOwnPosition(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "r.db"))
 	if err := s.DefineLog(); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	var positions []int64
-	for _, identity := range []string{"a", "b", "a"} {
+	for range 3 {
 		err := s.Commit(ctx, func(tx *Tx) error {
-			position, err := tx.Accept(Event{Stream: "orders", Event: "Placed", Identity: identity, Payload: "1"})
+			position, err := tx.Accept(Event{Stream: "orders", Event: "Placed", Payload: "1"})
 			positions = append(positions, position)
-			if err != nil {
-				return err
-			}
-			return tx.Receipt(identity, "Order", "first of "+identity+" at "+strconv.Itoa(len(positions)), 1)
+			return err
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if end, err := s.End(ctx); err != nil || end != 2 || positions[2] != positions[0] || positions[1] == positions[0] {
-		t.Errorf("the positions are %v and the end is %d, %v, want the third event at the position of the first and an end of 2", positions, end, err)
+	if end, err := s.End(ctx); err != nil || end != 3 || !slices.Equal(positions, []int64{1, 2, 3}) {
+		t.Errorf("three equal events have the positions %v and the end is %d, %v, want the positions 1, 2, and 3", positions, end, err)
 	}
-	if outcome, entity, found, err := s.Receipt(ctx, "a"); err != nil || !found || outcome != "first of a at 1" || entity != "Order" {
-		t.Errorf("the receipt is %q of %q, %t, %v, want the first outcome", outcome, entity, found, err)
+}
+
+func TestStartedActivationIsListedUntilSettledOrRewound(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "s.db"))
+	if err := s.DefineLog(); err != nil {
+		t.Fatal(err)
 	}
-	if _, _, found, err := s.Receipt(ctx, "c"); err != nil || found {
-		t.Errorf("an identity without a receipt has one: %t, %v", found, err)
-	}
-	for _, status := range []int{200, 422} {
-		if err := s.KeepResponse(ctx, "k", status, "application/json", nil, 1); err != nil {
+	ctx := context.Background()
+	for range 3 {
+		if err := s.Commit(ctx, func(tx *Tx) error {
+			_, err := tx.Accept(Event{Stream: "orders", Event: "Placed", Payload: "1"})
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if status, media, body, found, err := s.Response(ctx, "k"); err != nil || !found || status != 200 || media != "application/json" || len(body) != 0 {
-		t.Errorf("the response is %d, %q, %q, %t, %v, want the first one", status, media, body, found, err)
+	if err := s.Begin(ctx, "c", 0); err != nil {
+		t.Fatal(err)
+	}
+	started := func() []int64 {
+		t.Helper()
+		events, err := s.Interrupted(ctx, "c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var positions []int64
+		for _, e := range events {
+			if e.Stream != "orders" || e.Event != "Placed" || e.Payload != "1" {
+				t.Errorf("the started event at position %d is %+v, want the accepted event", e.Position, e)
+			}
+			positions = append(positions, e.Position)
+		}
+		return positions
+	}
+	for _, position := range []int64{2, 1, 3} {
+		if current, err := s.Start(ctx, "c", 0, position); err != nil || !current {
+			t.Fatalf("the start at position %d reported current=%t, %v, want a stored start", position, current, err)
+		}
+	}
+	if current, err := s.Start(ctx, "c", 1, 3); err != nil || current {
+		t.Errorf("a start at another generation reported current=%t, %v, want no stored start", current, err)
+	}
+	if got := started(); !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Errorf("the started positions are %v, want 1, 2, and 3", got)
+	}
+	if _, err := s.Settle(ctx, Settlement{Consumer: "c", Event: Event{Position: 2}, Low: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if got := started(); !slices.Equal(got, []int64{1, 3}) {
+		t.Errorf("the started positions after one settlement are %v, want 1 and 3", got)
+	}
+	if _, err := s.Rewind(ctx, "c"); err != nil {
+		t.Fatal(err)
+	}
+	if got := started(); len(got) != 0 {
+		t.Errorf("the started positions after a rewind are %v, want none", got)
 	}
 }
 

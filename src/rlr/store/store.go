@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"modernc.org/sqlite"
@@ -26,7 +27,7 @@ var ErrDuplicate = errors.New("store: another record holds the identifier or a u
 
 var ErrUnknown = errors.New("store: the commit failed and its outcome is unknown")
 
-// Mismatch reports that the database was written by a build whose declarations differ from those of the opening build, at the first line that differs.
+// Mismatch reports that the database was written by a build whose declarations differ from those of the opening build.
 type Mismatch struct {
 	Line   int
 	Stored string
@@ -37,18 +38,24 @@ func (m *Mismatch) Error() string {
 	return fmt.Sprintf("the database was written by a build with different declarations: line %d is %q in the database and %q in this build", m.Line, m.Stored, m.Built)
 }
 
-// Column describes one field of a table, whose Type is INTEGER, REAL, TEXT, or BLOB.
+// Column describes one field of a table, whose Type is INTEGER, REAL, TEXT, BLOB, or ANY.
 type Column struct {
 	Name   string
 	Type   string
 	Unique bool
 }
 
-// Store is an open database, where write holds the single writing connection and read holds the connections that read committed snapshots, and whose tables are strict, so that a value that its column's type cannot hold without loss is an error and a floating-point NaN is stored as an absent value.
+// Store is an open database with one writing connection and the connections that read committed snapshots.
 type Store struct {
 	write   *sql.DB
 	read    *sql.DB
 	cursors *sql.DB
+
+	queue   chan *work
+	start   sync.Once
+	closing sync.Once
+	stop    chan struct{}
+	stopped chan struct{}
 }
 
 const (
@@ -58,12 +65,12 @@ const (
 	openWait = 10 * time.Second
 )
 
-// Open opens the database file at path, creating it when absent, or a database in memory for an empty path, and records the declaration lines of the build in a new database or compares them with the recorded lines of an existing one, returning a *Mismatch when they differ.
+// Open opens the database file at path, or a database in memory for an empty path.
 func Open(path string, declarations []string) (*Store, error) {
 	if strings.ContainsRune(path, 0) {
 		return nil, errors.New("store: the database path contains a NUL byte")
 	}
-	s := &Store{}
+	s := &Store{queue: make(chan *work, queueSize), stop: make(chan struct{}), stopped: make(chan struct{})}
 	var err error
 	if path == "" {
 		s.write, err = sql.Open("sqlite", "file::memory:?"+pragmas+"&_txlock=immediate")
@@ -112,13 +119,13 @@ func Open(path string, declarations []string) (*Store, error) {
 	return s, nil
 }
 
-// busy reports whether err is the refusal of a lock that another connection holds, which the change of a new file to WAL mode returns without waiting.
+// busy reports whether err is the refusal of a lock that another connection holds.
 func busy(err error) bool {
 	fault, ok := errors.AsType[*sqlite.Error](err)
 	return ok && fault.Code()&0xff == sqlite3.SQLITE_BUSY
 }
 
-// reconcile stores the declaration lines in a database that holds none and compares them with the stored lines otherwise.
+// reconcile stores the declaration lines in a database that holds none and compares them otherwise.
 func (s *Store) reconcile(declarations []string) error {
 	built, err := json.Marshal(declarations)
 	if err != nil {
@@ -159,6 +166,9 @@ func (s *Store) reconcile(declarations []string) error {
 
 // Close closes the database.
 func (s *Store) Close() error {
+	s.closing.Do(func() { close(s.stop) })
+	s.start.Do(func() { close(s.stopped) })
+	<-s.stopped
 	err := s.write.Close()
 	if s.read != s.write {
 		err = errors.Join(err, s.read.Close())
@@ -169,7 +179,7 @@ func (s *Store) Close() error {
 	return err
 }
 
-// quote returns the SQL identifier of a table or field name under a prefix, in which an ASCII capital becomes an underscore and its small letter and an underscore is doubled, because SQLite compares identifiers without regard to ASCII case and Ritchie names are case-sensitive.
+// quote returns the SQL identifier of a table or field name under a prefix.
 func quote(prefix, name string) string {
 	var b strings.Builder
 	b.WriteString(`"`)
@@ -204,7 +214,7 @@ func checked(names ...string) error {
 	return nil
 }
 
-// Define creates the table of a record type when the database has none, with an identifier, a version, and the columns, and returns an error when the database has a table of that type with other columns.
+// Define creates the table of a record type when the database has none.
 func (s *Store) Define(table string, columns []Column) error {
 	if err := checked(table); err != nil {
 		return err
@@ -217,7 +227,7 @@ func (s *Store) Define(table string, columns []Column) error {
 		if err := checked(c.Name); err != nil {
 			return err
 		}
-		if !slices.Contains([]string{"INTEGER", "REAL", "TEXT", "BLOB"}, c.Type) {
+		if !slices.Contains([]string{"INTEGER", "REAL", "TEXT", "BLOB", "ANY"}, c.Type) {
 			return fmt.Errorf("store: column %s of table %s has the unknown type %q", c.Name, table, c.Type)
 		}
 		b.WriteString(", ")
@@ -266,7 +276,7 @@ type row interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// load reads the version of a record and the values of the requested fields through q, where each column is qualified by the table so that SQLite reports an absent column and does not read its quoted name as text.
+// load reads the version of a record and the values of the requested fields through q.
 func load(ctx context.Context, q row, table string, id any, names []string) (version int64, values []any, found bool, err error) {
 	if err := checked(append([]string{table}, names...)...); err != nil {
 		return 0, nil, false, err
@@ -296,12 +306,12 @@ func load(ctx context.Context, q row, table string, id any, names []string) (ver
 	return version, values, true, nil
 }
 
-// Load reads the version of a record and the values of the requested fields from one committed snapshot, and reports whether the record exists.
+// Load reads the version and the requested fields of a record from one committed snapshot.
 func (s *Store) Load(ctx context.Context, table string, id any, names []string) (version int64, values []any, found bool, err error) {
 	return load(ctx, s.read, table, id, names)
 }
 
-// LoadAll reads the versions and the requested fields of several records from one committed snapshot, in the order of the identifiers, and reports the first identifier that has no record.
+// LoadAll reads the versions and the requested fields of several records from one committed snapshot.
 func (s *Store) LoadAll(ctx context.Context, table string, ids []string, names []string) (versions []int64, values [][]any, absent string, err error) {
 	tx, err := s.read.BeginTx(ctx, nil)
 	if err != nil {
@@ -318,53 +328,38 @@ func (s *Store) LoadAll(ctx context.Context, table string, ids []string, names [
 	return versions, values, "", nil
 }
 
-// Load reads a record inside the transaction, so that it observes the transaction's own changes and every commit that preceded the transaction.
+// Load reads a record inside the transaction.
 func (t *Tx) Load(ctx context.Context, table string, id any, names []string) (version int64, values []any, found bool, err error) {
 	return load(ctx, t.tx, table, id, names)
 }
 
-// Member returns the JSON path of a member of a document.
-func Member(name string) string { return `$."` + strings.ReplaceAll(name, `"`, ``) + `"` }
-
-// Unique requires that no two records of a table hold the same value in a member of the JSON document of a column.
-func (s *Store) Unique(table, column, member string) error {
-	if err := checked(table, column, member); err != nil {
-		return err
-	}
-	index := quote("u_", table+"."+column+"."+member)
-	return s.Commit(context.Background(), func(tx *Tx) error {
-		_, err := tx.tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS " + index + " ON " + relation(table) + " (json_extract(" + quote("f_", column) + ", '" + strings.ReplaceAll(Member(member), "'", "''") + "'))")
-		return err
-	})
-}
-
-// find returns the identifier of the record whose document holds, in a member, the value that a path selects in a given JSON text.
-func find(ctx context.Context, q row, table, column, member, doc, path string) (id string, found bool, err error) {
-	if err := checked(table, column, member); err != nil {
+// find returns the identifier of the record that holds a value in a field.
+func find(ctx context.Context, q row, table, field string, value any) (id string, found bool, err error) {
+	if err := checked(table, field); err != nil {
 		return "", false, err
 	}
-	query := `SELECT "id" FROM ` + relation(table) + " WHERE json_extract(" + quote("f_", column) + ", '" + strings.ReplaceAll(Member(member), "'", "''") + "') = json_extract(?, ?)"
-	err = q.QueryRowContext(ctx, query, doc, path).Scan(&id)
+	query := `SELECT "id" FROM ` + relation(table) + " WHERE " + quote("f_", field) + " = ?"
+	err = q.QueryRowContext(ctx, query, value).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
 	return id, err == nil, err
 }
 
-// Find returns the identifier of the record whose document holds, in a member, the value that a path selects in a given JSON text, from one committed snapshot.
-func (s *Store) Find(ctx context.Context, table, column, member, doc, path string) (id string, found bool, err error) {
-	return find(ctx, s.read, table, column, member, doc, path)
+// Find returns the identifier of the record that holds a value in a field.
+func (s *Store) Find(ctx context.Context, table, field string, value any) (id string, found bool, err error) {
+	return find(ctx, s.read, table, field, value)
 }
 
 // Find returns the identifier of such a record inside the transaction.
-func (t *Tx) Find(ctx context.Context, table, column, member, doc, path string) (id string, found bool, err error) {
-	return find(ctx, t.tx, table, column, member, doc, path)
+func (t *Tx) Find(ctx context.Context, table, field string, value any) (id string, found bool, err error) {
+	return find(ctx, t.tx, table, field, value)
 }
 
-// Tx is one write transaction, whose changes become durable together or not at all, where a body reads through the Tx and calls neither Commit nor Store.Load because the single writing connection is in use until the body returns, and where the version check covers the records the transaction updates, so that the transaction is serializable when it updates every record whose loaded values it depends on.
+// Tx is one write transaction, whose changes become durable together or not at all.
 type Tx struct{ tx *sql.Tx }
 
-// Commit executes body in one write transaction and commits it when body returns no error, and otherwise discards every change of body and returns its error, where an error that wraps ErrUnknown reports that the commit statement itself failed, so that the store cannot state whether the changes are durable.
+// Commit executes body in one write transaction and commits it when body returns no error.
 func (s *Store) Commit(ctx context.Context, body func(*Tx) error) (err error) {
 	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
@@ -386,7 +381,7 @@ func (s *Store) Commit(ctx context.Context, body func(*Tx) error) (err error) {
 	return nil
 }
 
-// Insert adds a record at version 1 and returns ErrDuplicate when its identifier or one of its unique values is taken, which a caller that loaded the record as absent treats as a conflict.
+// Insert adds a record at version 1 and returns ErrDuplicate when its identifier or one of its unique values is taken.
 func (t *Tx) Insert(table string, id any, names []string, values []any) error {
 	if err := matched(table, names, values); err != nil {
 		return err
@@ -404,7 +399,7 @@ func (t *Tx) Insert(table string, id any, names []string, values []any) error {
 	return err
 }
 
-// Update writes the fields of a record and advances its version when the record still has the loaded version, and returns ErrConflict, after which the caller executes the transaction again, otherwise, or ErrDuplicate when a written unique value is taken.
+// Update writes the fields of a record and advances its version when the record still has the loaded version.
 func (t *Tx) Update(table string, id any, version int64, names []string, values []any) error {
 	if err := matched(table, names, values); err != nil {
 		return err
@@ -437,6 +432,29 @@ func (t *Tx) Update(table string, id any, version int64, names []string, values 
 	return nil
 }
 
+// Vacate sets fields of a record to NULL and keeps its version when the record still has the loaded version.
+func (t *Tx) Vacate(table string, id any, version int64, names []string) error {
+	if err := checked(append([]string{table}, names...)...); err != nil {
+		return err
+	}
+	sets := fields(names)
+	for i := range sets {
+		sets[i] += " = NULL"
+	}
+	res, err := t.tx.Exec("UPDATE "+relation(table)+" SET "+strings.Join(sets, ", ")+` WHERE "id" = ? AND "version" = ?`, id, version)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrConflict
+	}
+	return nil
+}
+
 // Delete removes a record when the record still has the loaded version, and returns ErrConflict otherwise.
 func (t *Tx) Delete(table string, id any, version int64) error {
 	if err := checked(table); err != nil {
@@ -456,7 +474,7 @@ func (t *Tx) Delete(table string, id any, version int64) error {
 	return nil
 }
 
-// Retry executes attempt until it returns an error other than ErrConflict or none, and returns the error of ctx when ctx ends between attempts.
+// Retry executes attempt until it returns an error other than ErrConflict or none.
 func Retry(ctx context.Context, attempt func() error) error {
 	for {
 		err := attempt()
@@ -471,43 +489,40 @@ func Retry(ctx context.Context, attempt func() error) error {
 
 const State = "state"
 
-// Publication is an event between its publication statement and its acceptance, where Key is the ordering key and is empty for an event without one, Identity is derived by the publishing unit from its cause and is fresh when empty, Payload is JSON, a positive After is the delay in nanoseconds after which the log accepts the event, a positive Every is the period in nanoseconds of a recurring event, which the log accepts once per period from one period after its publication, and Cancel marks a cancellation of the pending delayed events of the stream, the event name, and the key.
+// Publication is an event before its acceptance, where Turn orders the publications of one transaction.
 type Publication struct {
-	Stream   string          `json:"stream"`
-	Event    string          `json:"event"`
-	Key      string          `json:"key,omitempty"`
-	Identity string          `json:"identity,omitempty"`
-	Payload  json.RawMessage `json:"payload"`
-	After    int64           `json:"after,omitempty"`
-	Every    int64           `json:"every,omitempty"`
-	Cancel   bool            `json:"cancel,omitempty"`
+	Stream  string          `json:"stream"`
+	Event   string          `json:"event"`
+	Key     string          `json:"key,omitempty"`
+	Keyed   bool            `json:"keyed,omitempty"`
+	Payload json.RawMessage `json:"payload"`
+	After   int64           `json:"after,omitempty"`
+	Every   int64           `json:"every,omitempty"`
+	Cancel  bool            `json:"cancel,omitempty"`
+	Turn    int64           `json:"turn,omitempty"`
 }
 
-// Event is one accepted event of the event log, where Position is assigned by the accepting commit in commit order, Key is its ordering key, Payload is JSON text, Accepted is its acceptance time in nanoseconds of the Unix epoch, and Generation is not stored and holds, for an activation, the generation of the consumer, which each rewind advances.
+// Event is one accepted event of the event log.
 type Event struct {
 	Position int64
 	Stream   string
 	Event    string
 	Key      string
-	Identity string
+	Keyed    bool
 	Payload  string
 	Accepted int64
-
-	Generation int64
 }
 
-// DefineLog creates the event log with a unique index on the identity of an event, the table of the receipts of mutating entity calls, the table of the stored responses of requests with an idempotency key, the table of consumer positions, the table of the settled positions above them, the table of timers, and the quarantine table when the database has none, and adds the generation of a consumer and the period of a timer to a table that a build without the column created.
+// DefineLog creates the tables of the event log, of the consumers, and of the timers.
 func (s *Store) DefineLog() error {
 	return s.Commit(context.Background(), func(tx *Tx) error {
 		for _, statement := range []string{
-			`CREATE TABLE IF NOT EXISTS ritchie_events (position INTEGER PRIMARY KEY AUTOINCREMENT, stream TEXT NOT NULL, event TEXT NOT NULL, key TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL, accepted INTEGER NOT NULL) STRICT`,
+			`CREATE TABLE IF NOT EXISTS ritchie_events (position INTEGER PRIMARY KEY AUTOINCREMENT, stream TEXT NOT NULL, event TEXT NOT NULL, key TEXT, payload TEXT NOT NULL, accepted INTEGER NOT NULL) STRICT`,
 			`CREATE INDEX IF NOT EXISTS ritchie_events_stream ON ritchie_events (stream, position)`,
-			`CREATE UNIQUE INDEX IF NOT EXISTS ritchie_events_identity ON ritchie_events (identity)`,
-			`CREATE TABLE IF NOT EXISTS ritchie_receipts (identity TEXT PRIMARY KEY, entity TEXT NOT NULL, outcome TEXT NOT NULL, at INTEGER NOT NULL) STRICT, WITHOUT ROWID`,
-			`CREATE TABLE IF NOT EXISTS ritchie_responses (identity TEXT PRIMARY KEY, status INTEGER NOT NULL, media TEXT NOT NULL, body BLOB NOT NULL, at INTEGER NOT NULL) STRICT, WITHOUT ROWID`,
-			`CREATE TABLE IF NOT EXISTS ritchie_consumers (consumer TEXT PRIMARY KEY, position INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 0) STRICT`,
+			`CREATE TABLE IF NOT EXISTS ritchie_consumers (consumer TEXT PRIMARY KEY, position INTEGER NOT NULL, generation INTEGER NOT NULL) STRICT`,
 			`CREATE TABLE IF NOT EXISTS ritchie_settled (consumer TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (consumer, position)) STRICT, WITHOUT ROWID`,
-			`CREATE TABLE IF NOT EXISTS ritchie_timers (id INTEGER PRIMARY KEY AUTOINCREMENT, due INTEGER NOT NULL, state INTEGER NOT NULL, stream TEXT NOT NULL, event TEXT NOT NULL, key TEXT NOT NULL, identity TEXT NOT NULL UNIQUE, payload TEXT NOT NULL, period INTEGER NOT NULL DEFAULT 0) STRICT`,
+			`CREATE TABLE IF NOT EXISTS ritchie_started (consumer TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (consumer, position)) STRICT, WITHOUT ROWID`,
+			`CREATE TABLE IF NOT EXISTS ritchie_timers (id INTEGER PRIMARY KEY AUTOINCREMENT, due INTEGER NOT NULL, state INTEGER NOT NULL, stream TEXT NOT NULL, event TEXT NOT NULL, key TEXT, payload TEXT NOT NULL, period INTEGER NOT NULL) STRICT`,
 			`CREATE INDEX IF NOT EXISTS ritchie_timers_due ON ritchie_timers (state, due)`,
 			`CREATE TABLE IF NOT EXISTS ritchie_quarantine (consumer TEXT NOT NULL, position INTEGER NOT NULL, stream TEXT NOT NULL, event TEXT NOT NULL, payload TEXT NOT NULL, failure TEXT NOT NULL, settled INTEGER NOT NULL, PRIMARY KEY (consumer, position)) STRICT`,
 		} {
@@ -515,64 +530,49 @@ func (s *Store) DefineLog() error {
 				return err
 			}
 		}
-		for _, c := range [][2]string{{"ritchie_consumers", "generation"}, {"ritchie_timers", "period"}} {
-			var columns int
-			if err := tx.tx.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c[0], c[1]).Scan(&columns); err != nil {
-				return err
-			}
-			if columns > 0 {
-				continue
-			}
-			if _, err := tx.tx.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1] + ` INTEGER NOT NULL DEFAULT 0`); err != nil {
-				return err
-			}
-		}
 		return nil
 	})
 }
 
-// Accept adds an event to the event log inside the transaction and returns its position, which is durable and visible to readers when the transaction commits, where an event whose identity the log already holds is not added and has the position of the held event.
+// orderingKey returns the stored value of an ordering key, which is NULL for an event that has none.
+func orderingKey(key string, keyed bool) sql.NullString {
+	return sql.NullString{String: key, Valid: keyed}
+}
+
+// Accept adds an event to the event log inside the transaction and returns its position.
 func (t *Tx) Accept(e Event) (int64, error) {
-	res, err := t.tx.Exec(`INSERT OR IGNORE INTO ritchie_events (stream, event, key, identity, payload, accepted) VALUES (?, ?, ?, ?, ?, ?)`, e.Stream, e.Event, e.Key, e.Identity, e.Payload, e.Accepted)
+	res, err := t.tx.Exec(`INSERT INTO ritchie_events (stream, event, key, payload, accepted) VALUES (?, ?, ?, ?, ?)`, e.Stream, e.Event, orderingKey(e.Key, e.Keyed), e.Payload, e.Accepted)
 	if err != nil {
 		return 0, err
 	}
-	if n, err := res.RowsAffected(); err != nil || n > 0 {
-		if err != nil {
-			return 0, err
-		}
-		return res.LastInsertId()
-	}
-	var position int64
-	err = t.tx.QueryRow(`SELECT position FROM ritchie_events WHERE identity = ?`, e.Identity).Scan(&position)
-	return position, err
+	return res.LastInsertId()
 }
 
-// Timer is one delayed event: the time at which it is due, in nanoseconds of the Unix epoch, the event that the log accepts then, and the period in nanoseconds after which a recurring timer is due again, which is zero for a timer that fires once.
+// Timer is one delayed event with its due time and its period.
 type Timer struct {
-	ID       int64
-	Due      int64
-	Stream   string
-	Event    string
-	Key      string
-	Identity string
-	Payload  string
-	Period   int64
+	ID      int64
+	Due     int64
+	Stream  string
+	Event   string
+	Key     string
+	Keyed   bool
+	Payload string
+	Period  int64
 }
 
-// Schedule stores a pending timer inside the transaction, unless the table holds a timer with its identity in any state, so that a repeated publication schedules nothing.
+// Schedule stores a pending timer inside the transaction.
 func (t *Tx) Schedule(timer Timer) error {
-	_, err := t.tx.Exec(`INSERT OR IGNORE INTO ritchie_timers (due, state, stream, event, key, identity, payload, period) VALUES (?, 0, ?, ?, ?, ?, ?, ?)`, timer.Due, timer.Stream, timer.Event, timer.Key, timer.Identity, timer.Payload, timer.Period)
+	_, err := t.tx.Exec(`INSERT INTO ritchie_timers (due, state, stream, event, key, payload, period) VALUES (?, 0, ?, ?, ?, ?, ?)`, timer.Due, timer.Stream, timer.Event, orderingKey(timer.Key, timer.Keyed), timer.Payload, timer.Period)
 	return err
 }
 
-// Withdraw marks as cancelled, inside the transaction, every pending timer of an event of a stream with an ordering key.
+// Withdraw marks as cancelled every pending timer of an event of a stream with an ordering key.
 func (t *Tx) Withdraw(stream, event, key string) error {
 	_, err := t.tx.Exec(`UPDATE ritchie_timers SET state = 2 WHERE state = 0 AND stream = ? AND event = ? AND key = ?`, stream, event, key)
 	return err
 }
 
-// Fire marks a pending timer as fired inside the transaction and reports whether it was pending, so that a timer which a committed transaction cancelled or fired is not fired again.
+// Fire marks a pending timer as fired inside the transaction and reports whether it was pending.
 func (t *Tx) Fire(id int64) (bool, error) {
 	res, err := t.tx.Exec(`UPDATE ritchie_timers SET state = 1 WHERE state = 0 AND id = ?`, id)
 	if err != nil {
@@ -582,7 +582,7 @@ func (t *Tx) Fire(id int64) (bool, error) {
 	return n > 0, err
 }
 
-// Recur sets the next due time of a pending recurring timer inside the transaction and reports whether it was pending, so that a recurring timer which a committed transaction cancelled is not due again.
+// Recur sets the next due time of a pending recurring timer inside the transaction and reports whether it was pending.
 func (t *Tx) Recur(id, due int64) (bool, error) {
 	res, err := t.tx.Exec(`UPDATE ritchie_timers SET due = ? WHERE state = 0 AND id = ?`, due, id)
 	if err != nil {
@@ -592,9 +592,9 @@ func (t *Tx) Recur(id, due int64) (bool, error) {
 	return n > 0, err
 }
 
-// Due returns up to limit pending timers that are due at a time, in the order of their due times and then of their scheduling.
+// Due returns up to limit pending timers that are due at a time.
 func (s *Store) Due(ctx context.Context, now int64, limit int) ([]Timer, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT id, due, stream, event, key, identity, payload, period FROM ritchie_timers WHERE state = 0 AND due <= ? ORDER BY due, id LIMIT ?`, now, limit)
+	rows, err := s.read.QueryContext(ctx, `SELECT id, due, stream, event, key, payload, period FROM ritchie_timers WHERE state = 0 AND due <= ? ORDER BY due, id LIMIT ?`, now, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -602,47 +602,14 @@ func (s *Store) Due(ctx context.Context, now int64, limit int) ([]Timer, error) 
 	var out []Timer
 	for rows.Next() {
 		var t Timer
-		if err := rows.Scan(&t.ID, &t.Due, &t.Stream, &t.Event, &t.Key, &t.Identity, &t.Payload, &t.Period); err != nil {
+		var key sql.NullString
+		if err := rows.Scan(&t.ID, &t.Due, &t.Stream, &t.Event, &key, &t.Payload, &t.Period); err != nil {
 			return nil, err
 		}
+		t.Key, t.Keyed = key.String, key.Valid
 		out = append(out, t)
 	}
 	return out, rows.Err()
-}
-
-// Receipt stores, inside the transaction, the outcome of a mutating call under the identity of the call, with the entity and the operation of the call, and keeps the stored outcome of an identity that has one.
-func (t *Tx) Receipt(identity, entity, outcome string, at int64) error {
-	_, err := t.tx.Exec(`INSERT OR IGNORE INTO ritchie_receipts (identity, entity, outcome, at) VALUES (?, ?, ?, ?)`, identity, entity, outcome, at)
-	return err
-}
-
-// Receipt returns the stored outcome of the mutating call with an identity, with the entity and the operation that stored it, and reports whether the call has one.
-func (s *Store) Receipt(ctx context.Context, identity string) (outcome, entity string, found bool, err error) {
-	err = s.read.QueryRowContext(ctx, `SELECT outcome, entity FROM ritchie_receipts WHERE identity = ?`, identity).Scan(&outcome, &entity)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", false, nil
-	}
-	return outcome, entity, err == nil, err
-}
-
-// Response returns the stored response of the request with an identity and reports whether the request has one.
-func (s *Store) Response(ctx context.Context, identity string) (status int, media string, body []byte, found bool, err error) {
-	err = s.read.QueryRowContext(ctx, `SELECT status, media, body FROM ritchie_responses WHERE identity = ?`, identity).Scan(&status, &media, &body)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, "", nil, false, nil
-	}
-	return status, media, body, err == nil, err
-}
-
-// KeepResponse stores the response of the request with an identity, and keeps the stored response of an identity that has one.
-func (s *Store) KeepResponse(ctx context.Context, identity string, status int, media string, body []byte, at int64) error {
-	if body == nil {
-		body = []byte{}
-	}
-	return s.Commit(ctx, func(tx *Tx) error {
-		_, err := tx.tx.Exec(`INSERT OR IGNORE INTO ritchie_responses (identity, status, media, body, at) VALUES (?, ?, ?, ?, ?)`, identity, status, media, body, at)
-		return err
-	})
 }
 
 // End returns the position of the last accepted event that the log retains, or 0 for an empty log.
@@ -652,9 +619,9 @@ func (s *Store) End(ctx context.Context) (int64, error) {
 	return end.Int64, err
 }
 
-// Events returns up to limit events of a stream after a position in order of position, of one event name or of every event name when event is empty.
+// Events returns up to limit events of a stream after a position in order of position.
 func (s *Store) Events(ctx context.Context, after int64, stream, event string, limit int) ([]Event, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT position, event, key, identity, payload, accepted FROM ritchie_events WHERE stream = ? AND position > ? AND (? = '' OR event = ?) ORDER BY position LIMIT ?`, stream, after, event, event, limit)
+	rows, err := s.read.QueryContext(ctx, `SELECT position, event, key, payload, accepted FROM ritchie_events WHERE stream = ? AND position > ? AND (? = '' OR event = ?) ORDER BY position LIMIT ?`, stream, after, event, event, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -662,23 +629,42 @@ func (s *Store) Events(ctx context.Context, after int64, stream, event string, l
 	var out []Event
 	for rows.Next() {
 		e := Event{Stream: stream}
-		if err := rows.Scan(&e.Position, &e.Event, &e.Key, &e.Identity, &e.Payload, &e.Accepted); err != nil {
+		var key sql.NullString
+		if err := rows.Scan(&e.Position, &e.Event, &key, &e.Payload, &e.Accepted); err != nil {
 			return nil, err
 		}
+		e.Key, e.Keyed = key.String, key.Valid
 		out = append(out, e)
 	}
 	return out, rows.Err()
 }
 
-// Behind returns the count of the retained events of a stream after a position, of one event name or of every event name when event is empty, without the positions that the consumer has settled above it.
+// Behind returns the count of the retained events of a stream after a position.
 func (s *Store) Behind(ctx context.Context, consumer string, after int64, stream, event string) (int64, error) {
 	var n int64
 	err := s.read.QueryRowContext(ctx, `SELECT count(*) FROM ritchie_events WHERE stream = ? AND position > ? AND (? = '' OR event = ?) AND position NOT IN (SELECT position FROM ritchie_settled WHERE consumer = ?)`, stream, after, event, event, consumer).Scan(&n)
 	return n, err
 }
 
-// Trim removes the events of a stream before its last keep events and returns the position of the last removed event, which is 0 when the stream holds keep events or fewer, where before, when set, receives that position inside the transaction and before the removal.
-func (s *Store) Trim(ctx context.Context, stream string, keep int, before func(tx *Tx, cut int64) error) (int64, error) {
+// Hold is a range of positions in which retention keeps the events of one type, or of every type for an empty Event.
+type Hold struct {
+	After, UpTo int64
+	Event       string
+}
+
+// unheld returns the condition that an event is outside every hold, with its arguments.
+func unheld(holds []Hold) (string, []any) {
+	var b strings.Builder
+	var args []any
+	for _, h := range holds {
+		b.WriteString(` AND NOT (position > ? AND position <= ? AND (? = '' OR event = ?))`)
+		args = append(args, h.After, h.UpTo, h.Event, h.Event)
+	}
+	return b.String(), args
+}
+
+// Trim removes the events of a stream before its last keep events that no hold keeps, and returns the cut position.
+func (s *Store) Trim(ctx context.Context, stream string, keep int, holds []Hold, before func(tx *Tx, cut int64) error) (int64, error) {
 	var cut int64
 	err := s.Commit(ctx, func(tx *Tx) error {
 		cut = 0
@@ -694,20 +680,22 @@ func (s *Store) Trim(ctx context.Context, stream string, keep int, before func(t
 				return err
 			}
 		}
-		_, err = tx.tx.Exec(`DELETE FROM ritchie_events WHERE stream = ? AND position <= ?`, stream, cut)
+		outside, args := unheld(holds)
+		_, err = tx.tx.Exec(`DELETE FROM ritchie_events WHERE stream = ? AND position <= ?`+outside, append([]any{stream, cut}, args...)...)
 		return err
 	})
 	return cut, err
 }
 
-// Unread returns, inside the transaction, the count of the events of a stream after one position and up to another, of one event name or of every event name when event is empty.
-func (t *Tx) Unread(after, upTo int64, stream, event string) (int64, error) {
+// Unread returns the count of the events of a stream after one position and up to another that no hold keeps.
+func (t *Tx) Unread(after, upTo int64, stream, event string, holds []Hold) (int64, error) {
 	var n int64
-	err := t.tx.QueryRow(`SELECT count(*) FROM ritchie_events WHERE stream = ? AND position > ? AND position <= ? AND (? = '' OR event = ?)`, stream, after, upTo, event, event).Scan(&n)
+	outside, args := unheld(holds)
+	err := t.tx.QueryRow(`SELECT count(*) FROM ritchie_events WHERE stream = ? AND position > ? AND position <= ? AND (? = '' OR event = ?)`+outside, append([]any{stream, after, upTo, event, event}, args...)...).Scan(&n)
 	return n, err
 }
 
-// Progress is the stored progress of a consumer, where Position is the position up to which every event of the consumer is settled, Settled holds the settled positions above it, and each rewind advances Generation.
+// Progress is the stored progress of a consumer.
 type Progress struct {
 	Position   int64
 	Generation int64
@@ -747,7 +735,44 @@ func (s *Store) Begin(ctx context.Context, consumer string, position int64) erro
 	})
 }
 
-// Settlement is the stored outcome of one activation of a consumer at a generation, where Low is the position up to which every event of the consumer is settled after it, Failure is empty for a completed activation, At is the time of the settlement, and Capacity is the capacity of the quarantine of the consumer.
+// Start stores that a consumer begins the activation of an event, unless the consumer has left the generation.
+func (s *Store) Start(ctx context.Context, consumer string, generation, position int64) (current bool, err error) {
+	err = s.Commit(ctx, func(tx *Tx) error {
+		current = false
+		var stored int64
+		err := tx.tx.QueryRow(`SELECT generation FROM ritchie_consumers WHERE consumer = ?`, consumer).Scan(&stored)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && stored != generation {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		current = true
+		_, err = tx.tx.Exec(`INSERT OR IGNORE INTO ritchie_started (consumer, position) VALUES (?, ?)`, consumer, position)
+		return err
+	})
+	return current, err
+}
+
+// Interrupted returns the events whose activation a consumer began and did not settle, in order of position.
+func (s *Store) Interrupted(ctx context.Context, consumer string) ([]Event, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT s.position, coalesce(e.stream, ''), coalesce(e.event, ''), coalesce(e.key, ''), coalesce(e.payload, ''), coalesce(e.accepted, 0) FROM ritchie_started AS s LEFT JOIN ritchie_events AS e ON e.position = s.position WHERE s.consumer = ? ORDER BY s.position`, consumer)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.Position, &e.Stream, &e.Event, &e.Key, &e.Payload, &e.Accepted); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// Settlement is the stored outcome of one activation of a consumer at a generation.
 type Settlement struct {
 	Consumer   string
 	Generation int64
@@ -758,7 +783,7 @@ type Settlement struct {
 	Capacity   int
 }
 
-// Settle stores the settlement of one activation in one transaction and reports whether the quarantine dropped the event, for which it records the position as settled, raises the position of the consumer to the low position, removes the settled positions at or below it, and places an event with a failure in the quarantine of the consumer while the quarantine holds fewer events than its capacity, where a settlement of an earlier generation of the consumer stores nothing.
+// Settle stores the settlement of one activation in one transaction and reports a dropped event.
 func (s *Store) Settle(ctx context.Context, m Settlement) (dropped bool, err error) {
 	err = s.Commit(ctx, func(tx *Tx) error {
 		dropped = false
@@ -768,6 +793,9 @@ func (s *Store) Settle(ctx context.Context, m Settlement) (dropped bool, err err
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		if _, err := tx.tx.Exec(`DELETE FROM ritchie_started WHERE consumer = ? AND position = ?`, m.Consumer, m.Event.Position); err != nil {
 			return err
 		}
 		if m.Failure != "" {
@@ -796,19 +824,21 @@ func (s *Store) Settle(ctx context.Context, m Settlement) (dropped bool, err err
 	return dropped, err
 }
 
-// Rewind sets the position of a consumer before the first retained event, removes its settled positions, and advances its generation, which it returns.
+// Rewind sets the position of a consumer before the first retained event and returns its new generation.
 func (s *Store) Rewind(ctx context.Context, consumer string) (int64, error) {
 	var generation int64
 	err := s.Commit(ctx, func(tx *Tx) error {
-		if _, err := tx.tx.Exec(`DELETE FROM ritchie_settled WHERE consumer = ?`, consumer); err != nil {
-			return err
+		for _, table := range []string{"ritchie_settled", "ritchie_started"} {
+			if _, err := tx.tx.Exec(`DELETE FROM `+table+` WHERE consumer = ?`, consumer); err != nil {
+				return err
+			}
 		}
 		return tx.tx.QueryRow(`UPDATE ritchie_consumers SET position = 0, generation = generation + 1 WHERE consumer = ? RETURNING generation`, consumer).Scan(&generation)
 	})
 	return generation, err
 }
 
-// Quarantined returns the positions of the events in the quarantine of a consumer with the failure of each, in order of position.
+// Quarantined returns the positions of the events in the quarantine of a consumer with the failure of each.
 func (s *Store) Quarantined(ctx context.Context, consumer string) (positions []int64, failures []string, err error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT position, failure FROM ritchie_quarantine WHERE consumer = ? ORDER BY position`, consumer)
 	if err != nil {
@@ -826,7 +856,7 @@ func (s *Store) Quarantined(ctx context.Context, consumer string) (positions []i
 	return positions, failures, rows.Err()
 }
 
-// Query executes one SELECT statement of a query over the records of its tables at one committed snapshot and returns the first column of each row as text, where the text {N} in the statement stands for the records of the N-th table with the columns id and s, s being the value of a column of the table, and each argument is bound to the parameter of its position.
+// Query executes one SELECT statement of a query at one committed snapshot and returns its rows as text.
 func (s *Store) Query(ctx context.Context, tables []string, column, statement string, args []any) ([]string, error) {
 	statement, err := expand(tables, column, statement)
 	if err != nil {
@@ -848,7 +878,7 @@ func (s *Store) Query(ctx context.Context, tables []string, column, statement st
 	return out, rows.Err()
 }
 
-// expand returns the statement of a query with the text {N} replaced by the records of the N-th table with the columns id and s.
+// expand returns the statement of a query with the text {N} replaced by the records of the N-th table.
 func expand(tables []string, column, statement string) (string, error) {
 	if err := checked(append([]string{column}, tables...)...); err != nil {
 		return "", err
@@ -860,7 +890,7 @@ func expand(tables []string, column, statement string) (string, error) {
 	return statement, nil
 }
 
-// Cursor is one executing SELECT statement of a query, whose rows a caller reads in batches at the one committed snapshot at which the statement started, and which holds a connection until Close or until its context ends.
+// Cursor is one executing SELECT statement of a query.
 type Cursor struct {
 	rows *sql.Rows
 	held []string
@@ -868,7 +898,7 @@ type Cursor struct {
 	done bool
 }
 
-// Cursor starts the statement of a query as Query does and returns its cursor, where a store in memory, which has one connection, reads every row at once so that the caller can use the store between two batches.
+// Cursor starts the statement of a query as Query does and returns its cursor, where a store in memory.
 func (s *Store) Cursor(ctx context.Context, tables []string, column, statement string, args []any) (*Cursor, error) {
 	if s.cursors == nil {
 		held, err := s.Query(ctx, tables, column, statement, args)
@@ -885,7 +915,7 @@ func (s *Store) Cursor(ctx context.Context, tables []string, column, statement s
 	return &Cursor{rows: rows}, nil
 }
 
-// Next returns the first column of the next rows as text, as many as hold at most limit bytes together and one row at least, and returns no row after the last one.
+// Next returns the first column of the next rows as text, up to limit bytes and one row at least.
 func (c *Cursor) Next(limit int) ([]string, error) {
 	var out []string
 	size := 0
@@ -921,7 +951,7 @@ func (c *Cursor) Next(limit int) ([]string, error) {
 	return out, c.rows.Err()
 }
 
-// Done reports whether Next has returned the last row of the statement, which Next knows because it reads one row past each batch.
+// Done reports whether Next has returned the last row of the statement.
 func (c *Cursor) Done() bool {
 	return c.done
 }
@@ -935,13 +965,13 @@ func (c *Cursor) Close() error {
 	return c.rows.Close()
 }
 
-// Fold is one evaluation of an aggregate function of a statement: Step receives the arguments of each row of a group, and Final returns the value of the group.
+// Fold is one evaluation of an aggregate function of a statement.
 type Fold interface {
 	Step(args []any) error
 	Final() (any, error)
 }
 
-// DefineScalar registers a deterministic SQL function for every store opened afterwards, where an argument and the result are nil, an int64, a float64, or a string.
+// DefineScalar registers a deterministic SQL function for every store opened afterwards.
 func DefineScalar(name string, arity int32, f func(args []any) (any, error)) error {
 	return sqlite.RegisterFunction(name, &sqlite.FunctionImpl{NArgs: arity, Deterministic: true, Scalar: func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		return f(plain(args))

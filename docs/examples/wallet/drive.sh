@@ -6,9 +6,9 @@
 # nothing and sends its requests there. The script needs curl.
 #
 # The program runs its own scenario first, so the script waits until the fees of cy
-# have accrued three times. It then pays with one idempotency key twice, pays more
+# have accrued three times. It then pays once, pays more
 # than a balance holds, deposits for a member without a wallet, and reads the
-# statement that a reactor wrote from the events of the payments.
+# statement that a consumer wrote from the events of the payments.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 if [ -z "${BASE:-}" ]; then
@@ -20,13 +20,9 @@ if [ -z "${BASE:-}" ]; then
     BASE=http://127.0.0.1:$port
 fi
 
-# send PATH BODY [KEY] prints the status and the body of the response.
+# send PATH BODY prints the status and the body of the response.
 send() {
-    if [ -n "${3:-}" ]; then
-        got=$(curl -s -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -H "Idempotency-Key: $3" -d "$2" "$BASE$1")
-    else
-        got=$(curl -s -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -d "$2" "$BASE$1")
-    fi
+    got=$(curl -s -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -d "$2" "$BASE$1")
     status=$(printf '%s' "$got" | tail -n 1)
     text=$(printf '%s' "$got" | sed '$d')
     printf '%s %s\n' "$status" "$text"
@@ -47,12 +43,10 @@ await() {
 }
 
 await /wallet/Bank/line '{"owner":"cy"}' '200 "cy: balance 5.00, fees owed 4.50 after 3 periods"'
-echo "ada pays cy 20.00, key t1: $(send /wallet/Bank/pay '{"from":"ada","to":"cy","amount":20.00}' t1)"
-echo "the same payment, key t1: $(send /wallet/Bank/pay '{"from":"ada","to":"cy","amount":20.00}' t1)"
+echo "ada pays cy 20.00: $(send /wallet/Bank/pay '{"from":"ada","to":"cy","amount":20.00}')"
 echo "cy pays bob 99.00: $(send /wallet/Bank/pay '{"from":"cy","to":"bob","amount":99.00}')"
 echo "deposit for eve: $(send /wallet/Bank/deposit '{"owner":"eve","amount":1.00}')"
-echo "deposit for cy, key d1: $(send /wallet/Bank/deposit '{"owner":"cy","amount":0.50}' d1)"
-echo "the same deposit, key d1: $(send /wallet/Bank/deposit '{"owner":"cy","amount":0.50}' d1)"
+echo "deposit for cy: $(send /wallet/Bank/deposit '{"owner":"cy","amount":0.50}')"
 await /wallet/Bank/statement '{"owner":"cy"}' '200 ["opened","+5.00 leaves 5.00","+20.00 leaves 25.00","+0.50 leaves 25.50"]'
 echo "statement of cy: $(send /wallet/Bank/statement '{"owner":"cy"}')"
 echo "wallet of ada: $(send /wallet/Bank/line '{"owner":"ada"}')"

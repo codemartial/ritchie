@@ -1,5 +1,4 @@
-// Package ritchie provides the Ritchie compiler, local runner, and embedded
-// runtime source bundle.
+// Package ritchie provides the Ritchie compiler and local runner.
 //
 // # Commands
 //
@@ -100,13 +99,23 @@
 // before startup and otherwise returns the program's status. If a signal ends
 // the program, the run command returns 128 plus the signal number.
 //
-// # Embedded runtime sources
+// # Installation
 //
-// RLRSources is an [embed.FS] containing the Ritchie language runtime
-// and the monolith target packages. The bundle lets consumers
-// materialize the runtime beside generated Go without locating
-// separate runtime files on the host. ModuleFile and ModuleSums are the
-// go.mod and go.sum that the generated tree carries. A program that uses the
-// store compiles the SQLite packages from the module cache of the host, which
-// must hold the locked versions because the build does not contact a proxy.
+// The ritchie-build command compiles the language runtime, the monolith target,
+// and the Go packages that they use, and installs them with the compiler:
+//
+//	go -C src run ./cmd/ritchie-build --prefix DIR
+//
+// DIR/bin receives the commands and DIR/lib/ritchie the compiled runtime with
+// the Go compile and link tools. An installed compiler holds no source, builds
+// programs without the go command, and compiles only the program. When its
+// runtime is absent or belongs to another version or platform, a build ends
+// with status 2 and an error that states how to continue. The option
+// --runtime-source=DIR, where DIR is the src directory of a source tree, builds
+// the runtime from that tree once and keeps it in the user cache directory. A
+// compiler that "go build" or "go install" makes does the same with the tree that
+// it was built from.
+//
+// The user cache directory also holds the executables and compiled packages of
+// earlier builds, at most 512 MiB in all except for files in use.
 package ritchie

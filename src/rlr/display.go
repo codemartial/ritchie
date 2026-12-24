@@ -177,7 +177,7 @@ func renderScalar(v any) (string, bool) {
 	return "", false
 }
 
-// EnumValue is the display form of an enum member, which renders as its backing value when Value holds one and as its member name otherwise, and whose JSON form is always the member name.
+// EnumValue is the display form of an enum member.
 type EnumValue struct {
 	Name  string
 	Value any
@@ -210,6 +210,8 @@ type ArrayValue struct {
 }
 
 // Elements is the display form of an array.
+//
+//go:noinline
 func Elements[T any](xs []T, embed func(T) any) ArrayValue {
 	out := ArrayValue{Elems: make([]any, len(xs))}
 	for i, x := range xs {
@@ -231,6 +233,8 @@ type DictValue struct {
 }
 
 // Entries is the display form of a dictionary, whose entries follow one traversal of m.
+//
+//go:noinline
 func Entries[K comparable, V any](m map[K]V, embedKey func(K) any, embedValue func(V) any) DictValue {
 	out := DictValue{Keys: make([]any, 0, len(m)), Vals: make([]any, 0, len(m))}
 	for k, v := range m {
@@ -320,6 +324,8 @@ func CanonicalField(v any, module string) string {
 }
 
 // Snapshot renders the raising routine at loc with its arguments as the terminal argument snapshot.
+//
+//go:noinline
 func Snapshot(loc LocationID, args ...Argument) string {
 	l := locations[loc]
 	var out strings.Builder
@@ -406,7 +412,7 @@ func stepText(s ErrorStep, module string) string {
 	return out.String()
 }
 
-// RoutineName is the name of a routine as the source writes it, like "@Ord.place", "Ct.bump", or "f", qualified by its module when it has one, which the compiler's diagnostics and the runtime report of an escaping error both use.
+// RoutineName is the name of a routine as the source writes it, qualified by its module when it has one.
 func RoutineName(module, owner, function string) string {
 	name := function
 	if owner != "" {

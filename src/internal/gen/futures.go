@@ -12,7 +12,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// flies reports whether a routine or closure body holds, outside its closures, a send that no wait takes at its place, so that its Go function opens a group, and whether an arm of such a send returns from the routine.
+// flies reports whether a routine or closure body holds, outside its closures, a send that no wait takes at its place.
 func flies(body *syntax.Block) (group, leaves bool) {
 	syntax.Inspect(body, func(n syntax.Node) bool {
 		switch n := n.(type) {
@@ -39,7 +39,7 @@ func flies(body *syntax.Block) (group, leaves bool) {
 	return group, leaves
 }
 
-// open opens the group of the Go function of a body that holds a read in flight or a loop whose reads run ahead, where the deferred cancellation is the part of an exit that no form states: leaving the routine cancels every read that it created and has not waited for.
+// open opens the group of the Go function of a body that holds a read in flight or a loop whose reads run ahead.
 func (f *fn) open(body *syntax.Block) {
 	grouped := false
 	if body != nil {
@@ -69,7 +69,7 @@ func (e *emitter) futureMap(t *syntax.Dict) string {
 	return "rlr.FutureMap[" + p + ", " + entry + ", " + e.goType(value) + "]"
 }
 
-// cloner returns the Go function that copies the value of a future of a type, or nil for a value that shares no storage.
+// cloner returns the Go function that copies the value of a future of a type, or nil when it shares no storage.
 func (e *emitter) cloner(t syntax.Type) string {
 	if !e.deep(t) {
 		return "nil"
@@ -77,7 +77,7 @@ func (e *emitter) cloner(t syntax.Type) string {
 	return e.cloneFn(t)
 }
 
-// failed writes the test of a wait and the failure of a read that takes effect there, where the failure that an arm of a send turned into a return of the routine returns its values.
+// failed writes the test of a wait and the failure of a read that takes effect there.
 func (f *fn) failed(wait string) {
 	err := f.temp()
 	f.line("if %s := %s; %s != nil {", err, wait, err)
@@ -89,18 +89,18 @@ func (f *fn) failed(wait string) {
 		}
 		f.line("if %s, ok := rlr.Left(%s); ok {\n_ = %s\nreturn %s\n}", vs, err, vs, strings.Join(append(values, "nil"), ", "))
 	}
-	f.line("%s", f.fail(fmt.Sprintf("rlr.Leave(%s, %d)", f.arrived(err), f.loc)))
+	f.line("%s", f.fail(fmt.Sprintf("rlr.Leave(%s, %s)", f.arrived(err), f.loc)))
 	f.line("}")
 }
 
-// joinAll writes a join in a routine that holds a read in flight: the wait for every read that the routine has created and not yet waited for, in the order of creation, where the first failure takes effect, and writes none in the function that runs ahead for one iteration of a loop, which waits for no read.
+// joinAll writes a join in a routine that holds a read in flight.
 func (f *fn) joinAll() {
 	if f.group != "" && f.lead == "" {
 		f.failed(f.group + ".Join()")
 	}
 }
 
-// leave writes the exit of the routine with a failure that arose at the statement: the failure of a local operation, or of a call of a callee that ran in place, before which the routine waits as a join does, so that the first failure in the order of creation takes effect in place of the local one, while the failure of a remote call that the routine waited for at its statement leaves at once, because that wait took the earlier reads first.
+// leave writes the exit of the routine with a failure that arose at the statement.
 func (f *fn) leave(err string, callee *syntax.Func) {
 	if !f.remote(callee) {
 		f.joinAll()
@@ -108,7 +108,7 @@ func (f *fn) leave(err string, callee *syntax.Func) {
 	f.line("%s", f.fail(err))
 }
 
-// sender returns the Go variable that dispatches a read: the group of the routine, or the reads of the iteration in the function that runs ahead for one iteration of a loop.
+// sender returns the Go variable that dispatches a read.
 func (f *fn) sender() string {
 	if f.lead != "" {
 		return f.lead
@@ -116,7 +116,7 @@ func (f *fn) sender() string {
 	return f.group
 }
 
-// dispatch writes the dispatch of the read of a send and returns its task, where a send of a loop whose reads run ahead takes the read that its iteration sent ahead.
+// dispatch writes the dispatch of the read of a send and returns its task.
 func (f *fn) dispatch(x *syntax.Send, atOnce bool) string {
 	if k, ok := f.kept[x]; ok {
 		return f.adopted(k, func() string { return f.read(x.X, atOnce) })
@@ -124,7 +124,7 @@ func (f *fn) dispatch(x *syntax.Send, atOnce bool) string {
 	return f.read(x.X, atOnce)
 }
 
-// read writes the dispatch of the call of a send, a remote read or the start of the body of a reader, and returns its task, where atOnce reports that the routine waits for the task at its place.
+// read writes the dispatch of the call of a send and returns its task.
 func (f *fn) read(x syntax.Expr, atOnce bool) string {
 	callee := f.e.p.CalleeOf(x).Func()
 	if c, ok := x.(*syntax.Call); ok {
@@ -137,7 +137,7 @@ func (f *fn) read(x syntax.Expr, atOnce bool) string {
 	return t
 }
 
-// start writes the start of the body of a reader as a task of the group and returns the task, where each argument is copied into a local of its own before the start, without lending, because the routine continues while the body runs under the scope of its task, and where a body that the routine waits for at its place runs in place when the group holds no other task.
+// start writes the start of the body of a reader as a task of the group and returns the task.
 func (f *fn) start(x *syntax.Call, callee *syntax.Func, atOnce bool) string {
 	xs := argValues(x.Args)
 	vs := f.operands(xs)
@@ -165,7 +165,7 @@ func (f *fn) start(x *syntax.Call, callee *syntax.Func, atOnce bool) string {
 	return t
 }
 
-// send writes a send: the dispatch of its read and the handler that its arms give the task, which a failed response runs at the wait with the values that the arms had at the statement, and returns the task.
+// send writes a send: the dispatch of its read and the handler that its arms give the task.
 func (f *fn) send(x *syntax.Send) string {
 	task := f.dispatch(x, false)
 	if len(x.Arms) == 0 {
@@ -199,7 +199,7 @@ func (f *fn) send(x *syntax.Send) string {
 	return task
 }
 
-// spilled returns the Go values of the values of an arm converted to the types, each evaluated at the statement and kept in a temporary.
+// spilled returns the Go values of the values of an arm converted to the types.
 func (f *fn) spilled(xs []syntax.Expr, types []syntax.Type) []string {
 	vals := f.values(xs, types)
 	for i, v := range vals {
@@ -219,7 +219,7 @@ func (f *fn) futures(x *syntax.Send) []string {
 	return out
 }
 
-// waitSend writes the wait for a read at the place of its send, without the test of its failure: in a routine that holds no read in flight the call itself, and elsewhere the dispatch, the wait for every earlier read, whose failure leaves the routine, and the outcome of the read.
+// waitSend writes the wait for a read at the place of its send, without the test of its failure.
 func (f *fn) waitSend(x *syntax.Send, keep bool) attempt {
 	if f.group == "" {
 		return f.attempt(x.X, keep)
@@ -240,7 +240,7 @@ func (f *fn) waitSend(x *syntax.Send, keep bool) attempt {
 	return a
 }
 
-// unboxed declares a Go variable for each result of a remote call or a task and gives it the value of its position when the call did not fail.
+// unboxed declares a Go variable for each result of a remote call or a task.
 func (f *fn) unboxed(values, err string, results []syntax.Type) []string {
 	out := make([]string, len(results))
 	for i, t := range results {
@@ -255,7 +255,7 @@ func (f *fn) unboxed(values, err string, results []syntax.Type) []string {
 	return out
 }
 
-// wait writes a wait for a future or for a collection of futures, where a failure takes effect, and returns the Go expression of the value.
+// wait writes a wait for a future or for a collection of futures.
 func (f *fn) wait(x *syntax.Wait) string {
 	t := f.e.p.TypeOf(x.X)
 	v := f.expr(x.X)
@@ -275,7 +275,7 @@ func (f *fn) wait(x *syntax.Wait) string {
 	return v + ".V"
 }
 
-// element returns the Go future of an element of a collection of futures, with the test of its index or key written before it.
+// element returns the Go future of an element of a collection of futures.
 func (f *fn) element(x *syntax.IndexRead) attempt {
 	vals := f.operands([]syntax.Expr{x.X, x.Index})
 	key := f.widened(x, vals[1])
@@ -293,7 +293,7 @@ func (f *fn) element(x *syntax.IndexRead) attempt {
 	panic(fmt.Sprintf("gen: unexpected collection of futures %T", f.e.p.TypeOf(x.X)))
 }
 
-// setElement writes a store of a value into an element of a local collection of futures: the index or key, the value as a future, the test of an index, and the store.
+// setElement writes a store of a value into an element of a local collection of futures.
 func (f *fn) setElement(target *syntax.IndexRead, value syntax.Expr) {
 	base := f.expr(target.X)
 	key := f.widened(target, f.stableExpr(target.Index))
@@ -327,7 +327,7 @@ func (f *fn) collected(x *syntax.ArrayLit, t *syntax.Array) string {
 	return fmt.Sprintf("rlr.Collect[%s](%s)", f.e.goType(futureOf(t.Elem)), strings.Join(vals, ", "))
 }
 
-// futureDict writes a dictionary literal whose values are futures as a dictionary of futures filled entry by entry in order.
+// futureDict writes a dictionary literal whose values are futures, filled entry by entry in order.
 func (f *fn) futureDict(x *syntax.DictLit, t *syntax.Dict) string {
 	var xs []syntax.Expr
 	var types []syntax.Type
@@ -349,7 +349,7 @@ func (f *fn) futureDict(x *syntax.DictLit, t *syntax.Dict) string {
 	return m
 }
 
-// appendFuture writes a call of append on an array of futures, in place when the call consumes its first argument, and on a copy of the array otherwise.
+// appendFuture writes a call of append on an array of futures, in place when the call consumes the array.
 func (f *fn) appendFuture(x *syntax.Call, elem syntax.Type) attempt {
 	args := argValues(x.Args)
 	vals := f.operands(args)
@@ -362,7 +362,7 @@ func (f *fn) appendFuture(x *syntax.Call, elem syntax.Type) attempt {
 	return attempt{results: []string{array}}
 }
 
-// futureLoop writes an iterator loop over a local collection of futures, which holds the collection as it is at the one evaluation of its source and binds the future of each element to its last variable.
+// futureLoop writes an iterator loop over a local collection of futures.
 func (f *fn) futureLoop(s *syntax.IterFor) {
 	types := f.e.p.LoopVarTypes(s)
 	src := f.spillText(f.expr(s.Source))
@@ -392,7 +392,7 @@ func (f *fn) futureLoop(s *syntax.IterFor) {
 	}
 }
 
-// future returns the Go expression of a value at a position that requires a future type or a collection of futures: the value itself when it has that type, and the future or the collection that holds a value of any other type.
+// future returns the Go expression of a value at a position that requires a future type or a collection of futures.
 func (e *emitter) future(from, to syntax.Type, x string) string {
 	switch to := to.(type) {
 	case *syntax.Future:

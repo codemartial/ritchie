@@ -1,133 +1,284 @@
-// This file builds a generated Go program beside the embedded rlr sources, installs
-// the executable, and runs it with the streams of the command.
+// This file builds the executable of a generated program with the tools and archives
+// of the runtime pack, installs it, and runs it with the streams of the command.
 package driver
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
-	"strings"
 	"syscall"
-	"time"
 
-	ritchie "ritchie.dev"
+	"ritchie.dev/internal/gen"
+	"ritchie.dev/internal/pack"
 	"ritchie.dev/rlr"
 )
 
-const executableCacheLimit = 6 << 30
+const packageSize = 120 << 10
 
-// cacheDir returns the ritchie directory under XDG_CACHE_HOME when that is an absolute path and under the user cache directory of the host otherwise, or no directory when the host has none.
-func cacheDir() string {
-	if dir := os.Getenv("XDG_CACHE_HOME"); filepath.IsAbs(dir) {
-		return filepath.Join(dir, "ritchie")
+// build places the executable of a compiled source set in the cache and returns its path and a release function.
+func build(set *sourceSet) (exe string, release func(), err error) {
+	cache := openCache()
+	dir, err := os.MkdirTemp(cache.dir, "build-")
+	if err != nil {
+		return "", nil, err
 	}
-	if dir, err := os.UserCacheDir(); err == nil {
-		return filepath.Join(dir, "ritchie")
+	release = func() { os.RemoveAll(dir) }
+	out := filepath.Join(dir, "program")
+	if len(set.providers) > 0 || len(set.target) > 0 {
+		err = compose(set, dir, out)
+	} else {
+		err = link(set, cache, dir, out)
 	}
-	return ""
+	if err == nil {
+		exe, err = cache.keep(out)
+	}
+	if err != nil {
+		release()
+		return "", nil, err
+	}
+	cache.record(set, exe)
+	cache.trim()
+	return exe, release, nil
 }
 
-// build writes the build tree of a compiled source set, with its provider composition when one is selected, into a fresh directory and places its executable there, built or copied from the executable cache, returning the directory and the executable's path.
-func build(set *sourceSet) (string, string, error) {
-	cache := cacheDir()
-	if cache != "" {
-		if err := os.MkdirAll(cache, 0o755); err != nil {
-			return "", "", err
+// compose builds a source set with a provider composition or a target of the test facility.
+func compose(set *sourceSet, dir, exe string) error {
+	src, err := runtimeSource(set.source)
+	if err != nil {
+		return err
+	}
+	if err := src.Write(dir); err != nil {
+		return err
+	}
+	files := map[string][]byte{"main.go": set.code.Packages(1 << 62)[0].Source, "target.go": []byte(monolithTarget)}
+	if len(set.target) > 0 {
+		files["target.go"] = set.target
+	}
+	if !set.units {
+		delete(files, "target.go")
+	}
+	if len(set.providers) > 0 {
+		files["rlr/providers.go"] = set.providers
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), data, 0o644); err != nil {
+			return err
 		}
 	}
-	dir, err := os.MkdirTemp(cache, "build-")
-	if err != nil {
-		return "", "", err
+	if out, err := pack.Command(dir, "build", "-trimpath", "-o", exe, ".").CombinedOutput(); err != nil {
+		return rejected(err, out)
 	}
+	return nil
+}
+
+// rejected is the error of generated Go that a tool rejects.
+func rejected(err error, out []byte) error {
+	return fmt.Errorf("internal error: the generated Go does not build: %v\n%s", err, bytes.TrimSpace(out))
+}
+
+// object is one Go package of a generated program in a build.
+type object struct {
+	gen.Package
+	export  string
+	code    string
+	digest  string
+	imports map[string]string
+}
+
+// link compiles the packages of a source set with the tools of the runtime pack and links the executable.
+func link(set *sourceSet, cache *cache, dir, exe string) error {
+	p, err := runtimePack(set.source, cache)
+	if err != nil {
+		return err
+	}
+	config, err := p.Imports()
+	if err != nil {
+		return err
+	}
+	packages := set.code.Packages(packageSize)
+	objects := make([]*object, len(packages))
+	for i, g := range packages {
+		objects[i] = &object{Package: g, imports: map[string]string{}}
+	}
+	main := objects[len(objects)-1]
+	if set.units {
+		main.Source = append(main.Source, "\n"+hosting...)
+		main.Source = bytes.Replace(main.Source, []byte("\nimport "), []byte("\nimport \"ritchie.dev/monolith\"\nimport \"ritchie.dev/rlr/exposure\"\nimport "), 1)
+	}
+	needed := make([]bool, len(objects))
+	needed[len(objects)-1] = true
+	for i := len(objects) - 1; i >= 0; i-- {
+		for _, j := range objects[i].Imports {
+			needed[j] = needed[j] || needed[i]
+		}
+	}
+	if err := schedule(objects, needed, func(i, width int) error {
+		o := objects[i]
+		for _, j := range o.Imports {
+			maps.Copy(o.imports, objects[j].imports)
+		}
+		return o.compile(p, config, cache, objects, filepath.Join(dir, strconv.Itoa(i)), width)
+	}); err != nil {
+		return err
+	}
+	var all bytes.Buffer
+	all.Write(config)
+	for i, o := range objects[:len(objects)-1] {
+		if needed[i] {
+			fmt.Fprintf(&all, "packagefile %s=%s\n", o.Path, o.code)
+		}
+	}
+	importcfg := filepath.Join(dir, "importcfg")
+	if err := os.WriteFile(importcfg, all.Bytes(), 0o644); err != nil {
+		return err
+	}
+	cmd := exec.Command(p.Tool("link"), append(append([]string{"-o", exe, "-importcfg", importcfg}, p.LinkFlags...), main.code)...)
+	cmd.Dir = p.Dir
+	cmd.Env = append(os.Environ(), "GOROOT=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return rejected(err, out)
+	}
+	return nil
+}
+
+// schedule compiles the needed objects, each after the objects that it imports and at most one per processor at a time.
+func schedule(objects []*object, needed []bool, compile func(i, width int) error) error {
+	type result struct {
+		i   int
+		err error
+	}
+	rank, waits := make([]int, len(objects)), make([]int, len(objects))
+	importers := make([][]int, len(objects))
+	var ready []int
+	left := 0
+	for i := len(objects) - 1; i >= 0; i-- {
+		if !needed[i] {
+			continue
+		}
+		left++
+		rank[i] += len(objects[i].Source)
+		for _, j := range objects[i].Imports {
+			rank[j] = max(rank[j], rank[i])
+			importers[j] = append(importers[j], i)
+		}
+		if waits[i] = len(objects[i].Imports); waits[i] == 0 {
+			ready = append(ready, i)
+		}
+	}
+	processors, running := runtime.GOMAXPROCS(0), 0
+	done := make(chan result)
+	var failed error
+	for left > 0 && (failed == nil || running > 0) {
+		slices.SortFunc(ready, func(a, b int) int { return cmp.Or(cmp.Compare(rank[b], rank[a]), cmp.Compare(a, b)) })
+		for failed == nil && len(ready) > 0 && running < processors {
+			width := max(2, processors/(running+len(ready)))
+			i := ready[0]
+			ready = ready[1:]
+			running++
+			go func() { done <- result{i, compile(i, width)} }()
+		}
+		r := <-done
+		running--
+		left--
+		failed = cmp.Or(failed, r.err)
+		for _, i := range importers[r.i] {
+			if waits[i]--; waits[i] == 0 {
+				ready = append(ready, i)
+			}
+		}
+	}
+	return failed
+}
+
+// compile compiles one package or takes it from the cache.
+func (o *object) compile(p *pack.Pack, config []byte, cache *cache, objects []*object, base string, width int) error {
 	key := sha256.New()
-	fmt.Fprintf(key, "%s\n", runtime.Version())
-	write := func(name string, data []byte) error {
-		fmt.Fprintf(key, "%s %d\n", name, len(data))
-		key.Write(data)
-		path := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	fmt.Fprintf(key, "%s\n%s\n%q\n%s\n", p.Runtime, p.Compiler, p.CompileFlags, o.Path)
+	for _, j := range o.Imports {
+		fmt.Fprintln(key, objects[j].digest)
+	}
+	key.Write(o.Source)
+	name := hex.EncodeToString(key.Sum(nil))
+	o.export, o.code = cache.object(name+".x"), cache.object(name+".o")
+	if o.export == "" || !exists(o.code) || !exists(o.export) {
+		source, importcfg := base+".go", base+".cfg"
+		var imports bytes.Buffer
+		imports.Write(config)
+		for path, export := range o.imports {
+			fmt.Fprintf(&imports, "packagefile %s=%s\n", path, export)
+		}
+		if err := errors.Join(os.WriteFile(source, o.Source, 0o644), os.WriteFile(importcfg, imports.Bytes(), 0o644)); err != nil {
 			return err
 		}
-		return os.WriteFile(path, data, 0o644)
-	}
-	err = fs.WalkDir(ritchie.RLRSources, ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
+		export, code := base+".x", base+".o"
+		args := []string{"-o", export, "-linkobj", code, "-trimpath", filepath.Dir(base) + "=>ritchie.dev", "-p", o.Path, "-importcfg", importcfg, "-c=" + strconv.Itoa(width)}
+		cmd := exec.Command(p.Tool("compile"), append(append(args, p.CompileFlags...), source)...)
+		cmd.Dir = p.Dir
+		cmd.Env = append(os.Environ(), "GOGC=800")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return rejected(err, out)
 		}
-		if strings.HasPrefix(path, "monolith/") && len(set.target) == 0 {
-			return nil
+		if o.export == "" || os.Rename(code, o.code) != nil || os.Rename(export, o.export) != nil {
+			o.export, o.code = export, code
 		}
-		data, err := ritchie.RLRSources.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return write(path, data)
-	})
-	if err == nil && len(set.providers) > 0 {
-		err = write("rlr/providers.go", set.providers)
 	}
-	if err == nil && len(set.target) > 0 {
-		err = write("target.go", set.target)
+	if len(objects) == 1 {
+		return nil
 	}
-	if err == nil {
-		err = write("go.mod", ritchie.ModuleFile)
-	}
-	if err == nil {
-		err = write("go.sum", ritchie.ModuleSums)
-	}
-	if err == nil {
-		err = write("main.go", set.gosrc)
-	}
+	data, err := os.ReadFile(o.export)
 	if err != nil {
-		os.RemoveAll(dir)
-		return "", "", err
+		return err
 	}
-	exe := filepath.Join(dir, "program")
-	cached := ""
-	if cache != "" {
-		cached = filepath.Join(cache, "bin", hex.EncodeToString(key.Sum(nil)))
-		if copyFile(cached, exe, 0o755) == nil {
-			now := time.Now()
-			os.Chtimes(cached, now, now)
-			return dir, exe, nil
-		}
-	}
-	if packed(set, dir, exe) {
-		if cached != "" {
-			remember(exe, cached)
-		}
-		return dir, exe, nil
-	}
-	cmd := exec.Command("go", "build", "-trimpath", "-o", exe, ".")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOPROXY=off", "CGO_ENABLED=0")
-	if os.Getenv("GOCACHE") == "" && cache != "" {
-		cmd.Env = append(cmd.Env, "GOCACHE="+filepath.Join(cache, "go-build"))
-	}
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Run(); err != nil {
-		os.RemoveAll(dir)
-		return "", "", fmt.Errorf("internal error: the generated Go does not build: %v\n%s", err, strings.TrimSpace(out.String()))
-	}
-	if cached != "" {
-		remember(exe, cached)
-	}
-	return dir, exe, nil
+	sum := sha256.Sum256(data)
+	o.digest = hex.EncodeToString(sum[:])
+	o.imports[o.Path] = o.export
+	return nil
 }
 
-// copyFile copies the file at src to dst with the mode, so that an executable is complete at dst or absent, and holds the read side of syscall.ForkLock while the staged file is open for writing, so that no child process that another goroutine forks inherits the descriptor, because an inherited writable descriptor makes a concurrent exec of the executable fail with ETXTBSY.
+// install builds a compiled source set and replaces its artifact in a directory only once the build is complete.
+func install(set *sourceSet, dir string) error {
+	exe, release, err := executable(set)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if set.units {
+		return installBundle(exe, filepath.Join(dir, set.name+BundleSuffix))
+	}
+	return copyFile(exe, filepath.Join(dir, set.name), 0o755)
+}
+
+// run builds a compiled source set and runs it with the program arguments, returning its exit status.
+func run(set *sourceSet, h Host, args []string) (int, error) {
+	exe, release, err := executable(set)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	return start(exe, args, h)
+}
+
+// executable returns the executable that the cache recorded for the source set, or builds it.
+func executable(set *sourceSet) (string, func(), error) {
+	if set.exe != "" {
+		return set.exe, func() {}, nil
+	}
+	return build(set)
+}
+
+// copyFile copies the file at src to dst with the mode.
 func copyFile(src, dst string, mode os.FileMode) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -157,72 +308,7 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	return err
 }
 
-// remember stores a built executable under its key in the executable cache, whose least recently used executables it removes beyond the limit of executableCacheLimit bytes, and a failure to store costs only the next build.
-func remember(exe, cached string) {
-	dir := filepath.Dir(cached)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
-	}
-	if err := copyFile(exe, cached, 0o755); err != nil {
-		return
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	type entry struct {
-		path string
-		info fs.FileInfo
-	}
-	var kept []entry
-	var total int64
-	for _, e := range entries {
-		info, err := e.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		kept = append(kept, entry{filepath.Join(dir, e.Name()), info})
-		total += info.Size()
-	}
-	sort.Slice(kept, func(i, j int) bool { return kept[i].info.ModTime().Before(kept[j].info.ModTime()) })
-	for _, e := range kept {
-		if total <= executableCacheLimit {
-			break
-		}
-		if os.Remove(e.path) == nil {
-			total -= e.info.Size()
-		}
-	}
-}
-
-// install builds a compiled source set and replaces its artifact in a directory only once the build is complete.
-func install(set *sourceSet, dir string) error {
-	tree, exe, err := build(set)
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tree)
-	if set.units {
-		return installBundle(exe, filepath.Join(dir, set.name+BundleSuffix))
-	}
-	target := filepath.Join(dir, set.name)
-	if err := os.Rename(exe, target); err == nil {
-		return nil
-	}
-	return copyFile(exe, target, 0o755)
-}
-
-// run builds a compiled source set and runs it with the program arguments, returning its exit status, or 128 plus the signal that ended it.
-func run(set *sourceSet, h Host, args []string) (int, error) {
-	tree, exe, err := build(set)
-	if err != nil {
-		return 0, err
-	}
-	defer os.RemoveAll(tree)
-	return start(exe, args, h)
-}
-
-// start runs an executable with the streams of the host, forwarding an interrupt or termination signal that the command receives, and returns its exit status, or 128 plus the signal that ended it.
+// start runs an executable with the streams of the host.
 func start(exe string, args []string, h Host) (int, error) {
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = h.Dir

@@ -1,0 +1,8 @@
+Write a small ledger program.
+
+- Define an enumeration `Kind` with the values DEPOSIT, WITHDRAW, and TRANSFER, and a record type `Tx` with fields `kind`, `from` (account name), `to` (account name, empty when unused), and `amount` (an integer).
+- Define two failure types: `NoAccount` carrying the account name, and `Insufficient` carrying the account name and the shortfall. Signal them the way the language does for typed, recoverable failures (a typed error value, exception, or result variant with those fields), and recover from them in the caller. Do not signal failure with sentinel values or booleans.
+- The ledger maps account names to integer balances. Write functions that apply a deposit (adds to `from`), a withdrawal (subtracts from `from`, failing with `Insufficient` when the amount exceeds the balance), and a transfer (a withdrawal from `from` followed by a deposit into `to`), each failing with `NoAccount` for an unknown account. Dispatch on the kind with the language's switch or match construct.
+- A failed transaction must leave the ledger exactly as it was, including a transfer whose deposit fails after its withdrawal succeeded.
+- In `solve`, start with ada 100, bo 20, cy 0, and process these transactions in order, numbered from 0: deposit 15 to cy; withdraw 25 from bo; transfer 40 from ada to bo; transfer 1 from ada to zed; withdraw 5 from dan; transfer 15 from cy to ada.
+- For a failed transaction with index i, output `tx i: no account NAME` or `tx i: NAME short by SHORT`. After all transactions, output `NAME BALANCE` for each account in ascending name order, then `missing M, short S` with the counts of each kind of failure.

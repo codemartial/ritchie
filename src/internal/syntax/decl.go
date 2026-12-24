@@ -45,8 +45,11 @@ func (p *parser) declaration() Decl {
 	return nil
 }
 
-// misdeclared reports a module-level line that is a constant declaration except for one part: a constant name without its type, or a typed name that is not in constant case.
+// misdeclared reports a module-level line that is a constant declaration except for one part.
 func (p *parser) misdeclared() {
+	if isTypeClass(p.tok().Kind) && p.peek(1).Kind == Dot && p.peek(2).Kind != Variable {
+		p.unreserved(p.peek(2), "member")
+	}
 	if t := p.tok(); t.Kind == Constant && p.peek(1).Kind == Assign {
 		example := ""
 		switch p.peek(2).Kind {
@@ -66,14 +69,15 @@ func (p *parser) misdeclared() {
 		p.failAt(t.Start, t.End, diagnostics.UnexpectedToken, message)
 	}
 	t, ok := p.typedName()
+	if !ok {
+		return
+	}
+	p.unreserved(t, "constant")
 	switch {
-	case !ok:
-	case isKeyword(t):
-		p.failAt(t.Start, t.End, diagnostics.UnexpectedToken, diagnostics.Code(t.Text)+" is a keyword and cannot name a constant")
 	case t.Kind == Variable && len(t.Text) > 1:
-		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a module-level value must be a constant, whose name is all uppercase, as in "+diagnostics.Code(strings.ToUpper(t.Text)))
+		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a module-level value must be a constant. Write its name in uppercase, as in "+diagnostics.Code(strings.ToUpper(t.Text)))
 	case t.Kind == Variable || isTypeClass(t.Kind):
-		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a module-level value must be a constant, whose name is all uppercase and has two or more characters; "+diagnostics.Code(t.Text)+" is a name of another class")
+		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a module-level value must be a constant, whose name is all uppercase and has two or more characters. "+diagnostics.Code(t.Text)+" is a name of another class")
 	}
 }
 
@@ -191,7 +195,7 @@ func (p *parser) function(start int) Decl {
 func (p *parser) method(start int) Decl {
 	receiver := p.named()
 	p.expect(Dot)
-	name := p.expect(Variable).Text
+	name := p.name("member")
 	if p.toks[start].Kind == ViewType || p.toks[start].Kind == Variable && p.toks[start+2].Kind == ViewType {
 		q := &Query{Receiver: receiver, Name: name}
 		p.expect(LParen)
@@ -204,7 +208,7 @@ func (p *parser) method(start int) Decl {
 	f := &Func{Receiver: receiver, Name: name}
 	p.signature(f)
 	if p.at(Reacts) {
-		p.reactorHeader(start, f)
+		p.consumerHeader(start, f)
 	}
 	p.untyped(f)
 	f.Body = p.block()
@@ -220,7 +224,7 @@ func (p *parser) signature(f *Func) {
 	if p.got(Arrow) {
 		p.returnSignature(f)
 	}
-	if p.at(KwWhere) {
+	if p.word("where") {
 		f.Bounds = p.whereClause()
 	}
 }
@@ -238,7 +242,7 @@ func (p *parser) params() []*Param {
 			continue
 		}
 		t := p.parseType()
-		name := p.expect(Variable).Text
+		name := p.name("parameter")
 		var def Expr
 		if p.got(Assign) {
 			def = p.initializer()
@@ -252,7 +256,7 @@ func (p *parser) params() []*Param {
 }
 
 func (p *parser) whereClause() []*Bound {
-	p.expect(KwWhere)
+	p.next()
 	var bounds []*Bound
 	for {
 		start := p.pos
@@ -280,7 +284,7 @@ func (p *parser) contract() Decl {
 		ms := p.pos
 		receiver := p.named()
 		p.expect(Dot)
-		m := &Func{Receiver: receiver, Name: p.expect(Variable).Text}
+		m := &Func{Receiver: receiver, Name: p.name("member")}
 		p.signature(m)
 		if p.at(LBrace) {
 			m.Body = p.block()
@@ -351,7 +355,7 @@ func (p *parser) fields(entity bool) []*Field {
 		}
 		f.Type = p.parseType()
 		f.Key = p.marking && p.got(Hash)
-		f.Name = p.expect(Variable).Text
+		f.Name = p.name("field")
 		if f.Key {
 			p.marked = append(p.marked, f.Name)
 		}
@@ -368,7 +372,7 @@ func (p *parser) fields(entity bool) []*Field {
 	return fields
 }
 
-// streamDecl parses a stream declaration: the name of the stream, the stream suffix, and the braced list of its events, each with the fields of a struct, where a mark before the name of a field makes the field the ordering key of its event.
+// streamDecl parses a stream declaration.
 func (p *parser) streamDecl(start int) Decl {
 	name := p.next().Text
 	p.expect(Emits)
@@ -417,7 +421,7 @@ func (p *parser) aliasOrSum(start int) Decl {
 	}
 	if !sum {
 		if t := p.tok(); t.Kind == Constant || t.Kind == Variable && p.peek(1).Kind != ColonColon {
-			p.failAt(t.Start, t.End, diagnostics.AliasInvalidTarget, "the target of an alias must be a type; "+diagnostics.Code(t.Text)+" is not a type")
+			p.failAt(t.Start, t.End, diagnostics.AliasInvalidTarget, "the target of an alias must be a type. "+diagnostics.Code(t.Text)+" is not a type")
 		}
 		target := p.parseType()
 		return &Alias{Origin: p.org(start, AliasDecl), Name: name, Target: target}
@@ -453,14 +457,16 @@ func (p *parser) view(start int) Decl {
 		p.clause = true
 		v.From = p.fromClause()
 		p.skipNewlines()
+		p.queryOnly(name)
 		v.Select = p.selectClause()
 		p.clause = false
 		p.skipNewlines()
+		p.queryOnly(name)
 	} else {
 		for !p.at(RBrace) && !p.at(EOF) {
 			fs := p.pos
 			f := &Field{Type: p.parseType()}
-			f.Name = p.expect(Variable).Text
+			f.Name = p.name("column")
 			f.Origin = p.org(fs, FieldNode)
 			v.Columns = append(v.Columns, f)
 			if !p.listSep() {
@@ -473,11 +479,24 @@ func (p *parser) view(start int) Decl {
 	return v
 }
 
-// untyped reports the first parameter of a routine that has no type, which only a reactor declares.
+// queryOnly reports a clause in the body of a sourced view that only a query has.
+func (p *parser) queryOnly(view string) {
+	t := p.tok()
+	if t.Kind != Variable || !queryClauses[t.Text] {
+		return
+	}
+	message := "a sourced view holds only a " + diagnostics.Code("from") + " clause and a " + diagnostics.Code("select") + " clause. Write the " + diagnostics.Code(t.Text) + " clause in a query"
+	if t.Text == "where" || t.Text == "sort" || t.Text == "limit" {
+		message += " over the view, as in " + diagnostics.Code(view+".rows() { from "+view+" r "+t.Text+" ... }")
+	}
+	p.failAt(t.Start, t.End, diagnostics.UnexpectedToken, message)
+}
+
+// untyped reports the first parameter of a routine that has no type, which only a consumer declares.
 func (p *parser) untyped(f *Func) {
 	for _, param := range f.Params {
 		if param.Type == nil {
-			p.failAt(param.Start, param.End, diagnostics.UnsupportedSyntax, "the parameter "+diagnostics.Code(param.Name)+" has no type; only a reactor on every event of a stream, whose header continues with "+diagnostics.Code("<~")+" and the stream, declares a parameter without one")
+			p.failAt(param.Start, param.End, diagnostics.UnsupportedSyntax, "the parameter "+diagnostics.Code(param.Name)+" has no type. Add the type, which only a consumer on every event of a stream, with "+diagnostics.Code("<~")+" and the stream in its header, can omit")
 		}
 	}
 }

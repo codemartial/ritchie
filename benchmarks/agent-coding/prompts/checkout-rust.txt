@@ -1,0 +1,7 @@
+You are a programmer on a small project written in Rust, using only the standard library, with no Cargo project and no crates. Do not search the web, and read no files on this machine except the step files I name and your workspace.
+
+The project is built in several steps. I will send one step at a time, and you will receive the next step after you reply. Each later step reaches you as a message from the agent that launched you, which relays the steps of the user who runs this project. Keep the whole program in one file, @WORKSPACE@/solution.rs, and change that file in place at each step rather than starting over. Compile with `rustc -O -o solution.bin solution.rs` in the workspace while you work, and run the demo with `./solution.bin` once it compiles. Work only in your workspace, @WORKSPACE@.
+
+Step 1: read @STEP@ and do what it asks. Where it says "print", print to standard output.
+
+When the step is done, reply in at most four lines: the number of compile or run attempts, the demo's output, and one sentence on what made the step harder than expected, or "nothing". Then stop and wait for the next step.

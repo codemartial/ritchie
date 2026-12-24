@@ -79,7 +79,7 @@ rules say, and the result is the same.
   that is not yet known.
 + #strong[A move does not wait.] A #emph[move] puts a future into a
   local variable of the same type, stores it as an element of a local
-  collection by a store that does not read any element value, or binds
+  collection by a store that does not read any element value, or assigns
   it to the variable of a loop over a local collection of futures.
 + #strong[Every other use waits.] A use that is not a move first waits
   for every future that the routine created before that future and has
@@ -106,8 +106,9 @@ rules say, and the result is the same.
 + #strong[A handler that supplies a known value belongs to the future.]
   On a statement with one read, a handler whose every arm supplies a known
   value, such as `handle any => v` or `handle Low! => v`, belongs to the
-  future. A known value is a literal, including a collection literal of
-  literals, or a variable that holds no future. A failed response that an
+  future. A known value is a literal, including a collection literal or a
+  struct literal of literals, a constant, an enum member, or a variable
+  that holds no future. A failed response that an
   arm selects makes the future resolve to the value that the arm has at the
   statement, and a failure that no arm selects stays the failure of the
   future. A call with any other handler is waited for at its statement,
@@ -155,7 +156,7 @@ future `f` by the rule that applies to them.
     [`Int a = f` and `a = f` (a local variable) \
     `[f, g]`, `xs = append(xs, f)`, and `xs[i] = f` (an element of a local
     collection) \
-    `for x in xs` over a local collection of futures (binds the loop
+    `for x in xs` over a local collection of futures (assigns the loop
     variable) \
     a call statement whose result is unused (nothing uses the value)],
     [`Int? a = f` and any store that changes the type (converts the value) \
@@ -282,18 +283,20 @@ additional compaction boundary.
 <effects-time-budgets>
 #idx("budget")
 Every remote operation has a finite ambient budget, omitted from
-signatures. An entry receives its configured budget when its execution
-begins. Each remote operation receives a budget no longer than the
-remaining budget of its caller, and the handler of the operation works
-within that budget.
+signatures. An entry receives its configured budget. Each remote
+operation receives the remaining budget of its caller less a fixed hop
+loss, so each hop has a smaller budget than the hop before it. The
+handler of an operation works within its budget and stops when the
+budget ends.
 
-A remote operation that has no response when its budget ends settles
-as `Cancelled!` for a read, and `Unverified!` for a mutation
+A remote operation whose budget ends before it gives a result settles
+as `Cancelled!` for a read. For a mutation it settles as `Unmodified!`
+when it attempted no modification and as `Unverified!` otherwise
 (#secref(<errors-the-built-in-error-catalog>)). The program handles
 that error at the operation like any other error. A remote operation
-that would start after its budget is exhausted does not start, and it
-observes `Cancelled!` if it is a read and `Unmodified!` if it is a
-mutation.  Per-call budget syntax remains reserved.
+that would start after the budget of its caller has ended does not
+start, and it observes `Cancelled!` if it is a read and `Unmodified!`
+if it is a mutation. Per-call budget syntax remains reserved.
 
 == What remains sequential
 <effects-what-remains-sequential>

@@ -12,60 +12,84 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// Lower lowers a checked source program to a kernel program under the schedule of the build, which is sequential when every read is waited for at its place, types the kernel program in silent mode, and returns it with its types and raise sets, the table of operand modes, the table of the loops whose reads run ahead, which is empty under the sequential schedule, the diagnostics of the kernel check, and the internal error of a defect, which includes a construct that the lowering does not implement, because the limits pass rejects such a program first.
-func Lower(p *check.Program, sequential bool) (*check.Program, []diagnostics.Record, error) {
-	k, limits, err := run(p, sequential)
-	if err != nil {
-		return nil, nil, err
+// Lowered is a checked source program after both phases of the lowering, with what the lowering reports.
+type Lowered struct {
+	Limits  []diagnostics.Record
+	Diags   []diagnostics.Record
+	options check.Options
+	kernel  []*syntax.File
+	err     error
+
+	sequential bool
+}
+
+// Run lowers a checked source program under the schedule of the build.
+func Run(p *check.Program, sequential bool) *Lowered {
+	out := &Lowered{options: p.Options, sequential: sequential}
+	out.kernel, out.Limits, out.Diags, out.err = run(p, sequential)
+	return out
+}
+
+// Check types the lowered program in silent mode and returns it with its types and raise sets.
+func (l *Lowered) Check() (*check.Program, []diagnostics.Record, error) {
+	if l.err != nil {
+		return nil, nil, l.err
 	}
-	if len(limits) > 0 {
-		return nil, nil, internal("the lowering met a construct that the limits pass did not reject", limits)
+	if len(l.Diags) > 0 {
+		return nil, l.Diags, nil
 	}
-	out, diags, err := check.CheckKernel(k, p.Options)
+	if len(l.Limits) > 0 {
+		return nil, nil, internal("the lowering met a construct that the limits pass did not reject", l.Limits)
+	}
+	out, diags, err := check.CheckKernel(l.kernel, l.options)
 	if err != nil {
 		return nil, nil, err
 	}
 	out.Modes = out.Ownership()
-	if !sequential {
+	if !l.sequential {
 		out.Ahead = out.RunAhead()
 	}
 	return out, append(diags, out.Flights()...), nil
 }
 
-// Limits returns a source diagnostic for each construct of a checked source program that the lowering does not implement, which the limits pass reports before lowering.
-func Limits(p *check.Program) []diagnostics.Record {
-	_, limits, _ := run(p, false)
-	return limits
+// Lower lowers a checked source program and checks the result.
+func Lower(p *check.Program, sequential bool) (*check.Program, []diagnostics.Record, error) {
+	return Run(p, sequential).Check()
 }
 
-// run applies both phases and returns the kernel files, or the constructs without a rule, or the internal error of a defect.
-func run(p *check.Program, sequential bool) ([]*syntax.File, []diagnostics.Record, error) {
+// run applies both phases and returns the kernel files or the diagnostics that prevent them.
+func run(p *check.Program, sequential bool) (kernel []*syntax.File, limits, diags []diagnostics.Record, err error) {
 	a := &lowerer{p: p, routines: map[syntax.Expr]bool{}, inline: map[*syntax.Handled]bool{}, whole: map[syntax.Expr]bool{}}
 	var files []*syntax.File
 	for _, f := range p.Files {
 		files = append(files, a.file(f))
 	}
 	if len(a.diags) > 0 {
+		if len(p.Unread) > 0 {
+			return nil, nil, p.Unread, nil
+		}
 		diagnostics.Sort(a.diags)
-		return nil, a.diags, nil
+		return nil, a.diags, nil, nil
 	}
 	pA, diags, err := check.CheckKernel(files, p.Options)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w, which is the program after phase A", err)
+		return nil, nil, nil, fmt.Errorf("%w, which is the program after phase A", err)
 	}
 	if len(diags) > 0 {
-		return nil, nil, internal("the program after phase A does not check", diags)
+		return nil, nil, diags, nil
+	}
+	if len(p.Unread) > 0 {
+		return nil, nil, p.Unread, nil
 	}
 	b := &outcomes{p: pA, fl: newFlights(pA, sequential, a.inline)}
-	var kernel []*syntax.File
 	for _, f := range pA.Files {
 		kernel = append(kernel, b.file(f))
 	}
 	if len(b.diags) > 0 {
 		diagnostics.Sort(b.diags)
-		return nil, b.diags, nil
+		return nil, b.diags, nil, nil
 	}
-	return kernel, nil, nil
+	return kernel, nil, nil, nil
 }
 
 // internal is the error of a lowered program that a later stage rejects.

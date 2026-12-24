@@ -10,10 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"strconv"
+	"sync/atomic"
 
 	"ritchie.dev/rlr"
-	"ritchie.dev/rlr/mesh"
 	"ritchie.dev/rlr/store"
 )
 
@@ -26,7 +25,7 @@ const (
 	LagOperation     = "lag_"
 )
 
-// Event describes one event of a stream to the runtime, where Key is the field of the payload that holds the ordering key and is empty for an event without one, Decode reads the value of the event from its payload, and Whole returns the value of the stream that holds a value of the event, which a reactor on every event receives, and is nil for a stream with one event.
+// Event describes one event of a stream to the runtime.
 type Event struct {
 	Name   string
 	Key    string
@@ -48,6 +47,8 @@ type Unit struct {
 }
 
 // New returns the unit of a stream.
+//
+//go:noinline
 func New(s Spec) *Unit {
 	u := &Unit{name: s.Name, events: map[string]Event{}}
 	for _, e := range s.Events {
@@ -57,9 +58,11 @@ func New(s Spec) *Unit {
 }
 
 // Open binds the unit to the event log of the program.
+//
+//go:noinline
 func (u *Unit) Open(l *Log) { u.log = l }
 
-// envelope returns the publication of a value of an event: its payload as JSON and its ordering key from the field that holds it.
+// envelope returns the publication of a value of an event.
 func (u *Unit) envelope(event string, value any) (store.Publication, error) {
 	e, declared := u.events[event]
 	if !declared {
@@ -70,10 +73,10 @@ func (u *Unit) envelope(event string, value any) (store.Publication, error) {
 		return store.Publication{}, err
 	}
 	key, err := Key(payload, e.Key)
-	return store.Publication{Stream: u.name, Event: event, Key: key, Payload: json.RawMessage(payload)}, err
+	return store.Publication{Stream: u.name, Event: event, Key: key, Keyed: e.Key != "", Payload: json.RawMessage(payload)}, err
 }
 
-// cancellation returns the cancellation of the pending events of an event with an ordering key, whose text is the text of that key in the payload of an event.
+// cancellation returns the cancellation of the pending events of an event with an ordering key.
 func (u *Unit) cancellation(event string, key any) (store.Publication, error) {
 	raw, err := rlr.JSON(key)
 	if err != nil {
@@ -83,12 +86,15 @@ func (u *Unit) cancellation(event string, key any) (store.Publication, error) {
 	if json.Unmarshal(raw, &text) != nil {
 		text = string(raw)
 	}
-	return store.Publication{Stream: u.name, Event: event, Key: text, Cancel: true, Payload: json.RawMessage("null")}, nil
+	return store.Publication{Stream: u.name, Event: event, Key: text, Keyed: true, Cancel: true, Payload: json.RawMessage("null")}, nil
 }
 
-// text returns the text of a publication or of a cancellation, which an entity method adds to the events of its instance and the commit of the method applies with the state, and returns a text that the commit refuses, after a report on the diagnostic output, for a publication that has a fault.
+var turns atomic.Int64
+
+// text returns the text of a publication or of a cancellation with its turn among those of this process.
 func text(e store.Publication, err error) string {
 	if err == nil {
+		e.Turn = turns.Add(1)
 		var out []byte
 		if out, err = json.Marshal(e); err == nil {
 			return string(out)
@@ -103,30 +109,29 @@ func (u *Unit) Encode(event string, value any) string {
 	return text(u.envelope(event, value))
 }
 
-// EncodeAfter returns the text of the publication of a value of an event in an entity method, which the log accepts after a delay.
+// EncodeAfter returns the text of the publication of a value of an event in an entity method.
 func (u *Unit) EncodeAfter(event string, value any, after rlr.Duration) string {
 	e, err := u.envelope(event, value)
 	e.After = delay(after)
 	return text(e, err)
 }
 
-// EncodeEvery returns the text of the publication of a value of an event in an entity method, which the log accepts once per period.
+// EncodeEvery returns the text of the publication of a value of an event in an entity method.
 func (u *Unit) EncodeEvery(event string, value any, every rlr.Duration) string {
 	e, err := u.envelope(event, value)
 	e.Every = delay(every)
 	return text(e, err)
 }
 
-// EncodeCancel returns the text of the cancellation of the pending events of an event with an ordering key in an entity method.
+// EncodeCancel returns the text of the cancellation of the pending events of an event with an ordering key.
 func (u *Unit) EncodeCancel(event string, key any) string {
 	return text(u.cancellation(event, key))
 }
 
-// publish returns the operation that publishes a value of an event with the identity of the invocation and returns when the publication is durable, where later sets the delay or the period of the publication from the third argument and is nil for an event that the log accepts at once.
+// publish returns the operation that publishes a value of an event.
 func (u *Unit) publish(name string, later func(e *store.Publication, span int64)) rlr.Method {
-	return rlr.Method{Name: name, Mutates: true, Private: true, Invoke: func(inv rlr.Invocation, args []any) ([]any, error) {
+	return rlr.Method{Name: name, Mutates: true, Private: true, Invoke: func(_ rlr.Invocation, args []any) ([]any, error) {
 		e, err := u.envelope(args[0].(string), args[1])
-		e.Identity = inv.Identity()
 		if later != nil {
 			later(&e, delay(args[2]))
 		}
@@ -140,7 +145,7 @@ func (u *Unit) publish(name string, later func(e *store.Publication, span int64)
 	}}
 }
 
-// Operations returns the methods of the unit of the stream, where a publication returns when the event or its pending timer is durable.
+// Operations returns the methods of the unit of the stream.
 func (u *Unit) Operations() []rlr.Method {
 	return []rlr.Method{
 		u.publish(PublishOperation, nil),
@@ -172,7 +177,7 @@ func (u *Unit) Operations() []rlr.Method {
 	}
 }
 
-// Consumer is one reactor of a program, where Name is stable across runs, the log activates Method on the unit at Locator, and Event is empty for a reactor on every event of the stream.
+// Consumer is one service method of a program that the runtime activates with the events of a stream.
 type Consumer struct {
 	Name    string
 	Locator rlr.Locator
@@ -182,7 +187,7 @@ type Consumer struct {
 	Event   string
 }
 
-// React arranges that the application starts the consumers of a program after its units are constructed and after the consumers that it started before, and records the streams that they consume, where an activation decodes the payload of the event into the value that the reactor receives and invokes the method through the mesh under the deadline of an attempt, with an identity that the consumer, the event, and the generation of the consumer give.
+// React arranges that the application starts the consumers of a program after its units are constructed.
 func (l *Log) React(app *rlr.Application, consumers []Consumer) {
 	for _, c := range consumers {
 		l.consumed[c.Stream.name] = true
@@ -205,7 +210,7 @@ func (l *Log) React(app *rlr.Application, consumers []Consumer) {
 				if c.Event == "" && event.Whole != nil {
 					value = event.Whole(value)
 				}
-				failure, category := activate(c.Locator, c.Method, c.Mutates, []any{value}, l.Deadline, mesh.Derive(c.Name, e.Identity, strconv.FormatInt(e.Generation, 10)))
+				failure, category := activate(c.Locator, c.Method, c.Mutates, []any{value}, l.Deadline)
 				return failure, failure != "" && category != rlr.Verdict
 			}
 			if err := l.Consume(c.Name, c.Stream.name, c.Event, run); err != nil {

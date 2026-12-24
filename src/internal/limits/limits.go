@@ -1,6 +1,6 @@
 // Package limits decides, right after the source check, whether the compiler
-// implements every construct of a program, from one table of the lowering's and
-// the backend's limits.
+// implements every construct of a program, from the limits of the lowering and of the
+// backend.
 package limits
 
 import (
@@ -10,23 +10,10 @@ import (
 	"ritchie.dev/internal/lower"
 )
 
-// stage is one entry of the table: the stage whose limits it finds, by that stage's own predicates.
-type stage struct {
-	name string
-	find func(*check.Program) []diagnostics.Record
-}
-
-var table = []stage{
-	{"lowering", lower.Limits},
-	{"backend", gen.Limits},
-}
-
-// Check returns a limit.unsupported-syntax diagnostic at each construct of a checked source program that a later stage does not implement, from the first stage of the table that finds one, so that no later stage meets a construct it cannot translate.
-func Check(p *check.Program) []diagnostics.Record {
-	for _, s := range table {
-		if diags := s.find(p); len(diags) > 0 {
-			return diags
-		}
+// Check returns a limit.unsupported-syntax diagnostic at each construct that a later stage does not implement.
+func Check(p *check.Program, lowered *lower.Lowered) []diagnostics.Record {
+	if len(lowered.Limits) > 0 {
+		return lowered.Limits
 	}
-	return nil
+	return gen.Limits(p)
 }

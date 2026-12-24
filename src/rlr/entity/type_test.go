@@ -10,14 +10,55 @@ import (
 	"ritchie.dev/rlr/store"
 )
 
-// counter is the state of an instance of the entity type of these tests, whose invariant holds while the count is not negative.
+// counter is the state of an instance of the entity type of these tests.
 type counter struct {
+	Header
 	Name  string
 	Count int64
-	Life  int64
 }
 
-// quiet is an event log that no reactor consumes.
+var counted = rlr.FieldsOf(0)
+
+var counterNames = []string{`"count":`, `"life_":`, `"name":`}
+
+// AppendState appends the stored state of a counter.
+func (c *counter) AppendState(b []byte, spans []rlr.Span) ([]byte, error) {
+	b = append(b, `{"count":`...)
+	at := len(b)
+	b = rlr.AppendInt(b, c.Count)
+	spans[0] = rlr.Span{Start: at, End: len(b)}
+	spans[1] = rlr.Span{}
+	if c.Life != 0 {
+		b = append(b, `,"life_":`...)
+		at = len(b)
+		b = rlr.AppendInt(b, c.Life)
+		spans[1] = rlr.Span{Start: at, End: len(b)}
+	}
+	b = append(b, `,"name":`...)
+	at = len(b)
+	b, err := rlr.AppendString(b, c.Name)
+	spans[2] = rlr.Span{Start: at, End: len(b)}
+	return append(b, '}'), err
+}
+
+// ReadState reads the stored state of a counter.
+func (c *counter) ReadState(r *rlr.Reader) {
+	var seen rlr.Fields
+	r.Begin('{')
+	for n := 0; r.NextField(n); n++ {
+		switch r.Field(counterNames, n, &seen) {
+		case 0:
+			c.Count = r.Int()
+		case 1:
+			c.Life = r.Int()
+		case 2:
+			c.Name = r.String()
+		}
+	}
+	r.Complete(&seen, counterNames, 1)
+}
+
+// quiet is an event log that no consumer consumes.
 type quiet struct{}
 
 func (quiet) Consumed(string) bool                               { return false }
@@ -33,29 +74,14 @@ func counters(t *testing.T) *Type {
 	}
 	t.Cleanup(func() { st.Close() })
 	typ := New(Spec{
-		Table:  "Counter",
-		Unique: []string{"name"},
-		Form: func(state any) any {
-			c := state.(*counter)
-			return rlr.StructValue{Name: "$Counter", Fields: []rlr.Field{{Name: "name", Value: c.Name}, {Name: "count", Value: c.Count}, {Name: "life_", Value: c.Life}}}
-		},
-		Decode: func(in *rlr.Tokens) (any, error) {
-			c := &counter{}
-			err := rlr.DecodeObject(in, []string{"name", "count", "life_"}, []bool{false, false, true}, func(i int) (err error) {
-				switch i {
-				case 0:
-					c.Name, err = rlr.DecodeString(in)
-				case 1:
-					c.Count, err = rlr.DecodeInt[int64](in)
-				case 2:
-					c.Life, err = rlr.DecodeInt[int64](in)
-				}
-				return err
-			})
-			return c, err
-		},
-		Holds:     func(_ rlr.Invocation, _ rlr.UUId, state any) (bool, error) { return state.(*counter).Count >= 0, nil },
-		Invariant: []string{"count"},
+		Table:     "Counter",
+		Unique:    []string{"name"},
+		Keys:      []string{"s"},
+		Names:     counterNames,
+		Widths:    []uint8{64, 0, 0},
+		New:       func() State { return &counter{} },
+		Holds:     func(_ rlr.Invocation, _ rlr.UUId, state State) (bool, error) { return state.(*counter).Count >= 0, nil },
+		Invariant: rlr.FieldsOf(0),
 	})
 	if err := typ.Open(st, quiet{}); err != nil {
 		t.Fatal(err)
@@ -72,7 +98,7 @@ func raised(err error, id rlr.ErrorTypeID) bool {
 // count returns the committed count of a counter.
 func count(t *testing.T, typ *Type, id rlr.UUId) int64 {
 	t.Helper()
-	out, err := typ.Read(id, func(state any) ([]any, error) { return []any{state.(*counter).Count}, nil })
+	out, err := typ.Read(nil, []rlr.UUId{id}, func(states []State) ([]any, error) { return []any{states[0].(*counter).Count}, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,16 +114,16 @@ func TestInstanceFoundByIDAndUniqueField(t *testing.T) {
 	if got := count(t, typ, id); got != 3 {
 		t.Errorf("the count of the created instance = %d, want 3", got)
 	}
-	if found, err := typ.find("name", "a"); err != nil || found != id {
+	if found, err := typ.find(nil, "name", "a"); err != nil || found != id {
 		t.Errorf("find by the name a = %v, %v, want %v", found, err, id)
 	}
-	if _, err := typ.find("name", "b"); !raised(err, rlr.NotFound.TypeID()) {
+	if _, err := typ.find(nil, "name", "b"); !raised(err, rlr.NotFound.TypeID()) {
 		t.Errorf("find by a name that no instance holds = %v, want NotFound!", err)
 	}
 	if _, err := typ.create(nil, &counter{Name: "a"}); !raised(err, rlr.Duplicate.TypeID()) {
 		t.Errorf("a creation with a unique value that an instance holds = %v, want Duplicate!", err)
 	}
-	if _, err := typ.Read(rlr.NewUUId(), func(any) ([]any, error) { return nil, nil }); !raised(err, rlr.NotFound.TypeID()) {
+	if _, err := typ.Read(nil, []rlr.UUId{rlr.NewUUId()}, func([]State) ([]any, error) { return nil, nil }); !raised(err, rlr.NotFound.TypeID()) {
 		t.Errorf("a read of an identifier that no instance has = %v, want NotFound!", err)
 	}
 }
@@ -123,19 +149,21 @@ func TestTransactionCommitsBodyStateOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := typ.Transact(nil, "add", []rlr.UUId{id}, []string{every}, Results{}, func(states []any) ([]any, error) {
+	out, err := typ.Transact(nil, []rlr.UUId{id}, counted, rlr.Fields{}, func(states []State) ([]any, error) {
 		state := states[0]
 		c := state.(*counter)
 		c.Count += 2
+		c.Dirty.Set(0)
 		return []any{c.Count}, nil
 	})
 	if err != nil || len(out) != 1 || out[0].(int64) != 2 {
 		t.Fatalf("the transaction = %v, %v, want the result 2", out, err)
 	}
 	failed := rlr.NewError(rlr.Rejected.TypeID(), nil)
-	_, err = typ.Transact(nil, "add", []rlr.UUId{id}, []string{every}, Results{}, func(states []any) ([]any, error) {
+	_, err = typ.Transact(nil, []rlr.UUId{id}, counted, rlr.Fields{}, func(states []State) ([]any, error) {
 		state := states[0]
 		state.(*counter).Count = 100
+		state.Head().Dirty.Set(0)
 		return nil, failed
 	})
 	if !raised(err, rlr.Rejected.TypeID()) {
@@ -158,9 +186,10 @@ func TestConcurrentTransactionsCommitOnce(t *testing.T) {
 	for range writers {
 		wg.Go(func() {
 			for range rounds {
-				_, err := typ.Transact(nil, "add", []rlr.UUId{id}, []string{every}, Results{}, func(states []any) ([]any, error) {
+				_, err := typ.Transact(nil, []rlr.UUId{id}, counted, rlr.Fields{}, func(states []State) ([]any, error) {
 					state := states[0]
 					state.(*counter).Count++
+					state.Head().Dirty.Set(0)
 					return nil, nil
 				})
 				if err != nil {
@@ -190,10 +219,12 @@ func made(t *testing.T, typ *Type, name string, n int64) rlr.UUId {
 }
 
 // move takes n from the first counter of a transaction and adds it to the second.
-func move(n int64) func(states []any) ([]any, error) {
-	return func(states []any) ([]any, error) {
+func move(n int64) func(states []State) ([]any, error) {
+	return func(states []State) ([]any, error) {
 		states[0].(*counter).Count -= n
 		states[1].(*counter).Count += n
+		states[0].Head().Dirty.Set(0)
+		states[1].Head().Dirty.Set(0)
 		return nil, nil
 	}
 }
@@ -201,20 +232,20 @@ func move(n int64) func(states []any) ([]any, error) {
 func TestTwoInstanceCommitIsAtomic(t *testing.T) {
 	typ := counters(t)
 	a, b := made(t, typ, "a", 5), made(t, typ, "b", 0)
-	reads := []string{"count"}
-	if _, err := typ.Transact(nil, "move", []rlr.UUId{a, b}, reads, Results{}, move(3)); err != nil {
+	reads := counted
+	if _, err := typ.Transact(nil, []rlr.UUId{a, b}, reads, rlr.Fields{}, move(3)); err != nil {
 		t.Fatal(err)
 	}
 	if x, y := count(t, typ, a), count(t, typ, b); x != 2 || y != 3 {
 		t.Errorf("the counts after a move of 3 = %d and %d, want 2 and 3", x, y)
 	}
-	if _, err := typ.Transact(nil, "move", []rlr.UUId{a, b}, reads, Results{}, move(9)); !rlr.Broken(err) {
+	if _, err := typ.Transact(nil, []rlr.UUId{a, b}, reads, rlr.Fields{}, move(9)); !rlr.Broken(err) {
 		t.Errorf("a move that leaves the first counter negative = %v, want the Rejected! of the invariant", err)
 	}
 	if x, y := count(t, typ, a), count(t, typ, b); x != 2 || y != 3 {
 		t.Errorf("the counts after a move that the invariant refused = %d and %d, want 2 and 3", x, y)
 	}
-	if _, err := typ.Transact(nil, "move", []rlr.UUId{a, rlr.NewUUId()}, reads, Results{}, move(1)); !raised(err, rlr.NotFound.TypeID()) {
+	if _, err := typ.Transact(nil, []rlr.UUId{a, rlr.NewUUId()}, reads, rlr.Fields{}, move(1)); !raised(err, rlr.NotFound.TypeID()) {
 		t.Errorf("a move to an identifier that no instance has = %v, want NotFound!", err)
 	}
 }
@@ -223,7 +254,7 @@ func TestRepeatedIDHasOneState(t *testing.T) {
 	typ := counters(t)
 	a := made(t, typ, "a", 5)
 	same := false
-	_, err := typ.Transact(nil, "move", []rlr.UUId{a, a}, []string{"count"}, Results{}, func(states []any) ([]any, error) {
+	_, err := typ.Transact(nil, []rlr.UUId{a, a}, counted, rlr.Fields{}, func(states []State) ([]any, error) {
 		same = states[0] == states[1]
 		return move(2)(states)
 	})
@@ -247,7 +278,7 @@ func TestConcurrentMovesKeepSum(t *testing.T) {
 				ids = []rlr.UUId{b, a}
 			}
 			for range 25 {
-				if _, err := typ.Transact(nil, "move", ids, []string{"count"}, Results{}, move(1)); err != nil {
+				if _, err := typ.Transact(nil, ids, counted, rlr.Fields{}, move(1)); err != nil {
 					errs <- err
 				}
 			}
@@ -267,23 +298,25 @@ func TestFrozenRefusesChangeArchivedHidden(t *testing.T) {
 	typ := counters(t)
 	a := made(t, typ, "a", 1)
 	one := []rlr.UUId{a}
-	transition := func(life int64) func(states []any) ([]any, error) {
-		return func(states []any) ([]any, error) {
+	transition := func(life int64) func(states []State) ([]any, error) {
+		return func(states []State) ([]any, error) {
 			states[0].(*counter).Life = life
+			states[0].Head().Dirty.Set(1)
 			return nil, nil
 		}
 	}
-	add := func(states []any) ([]any, error) {
+	add := func(states []State) ([]any, error) {
 		states[0].(*counter).Count++
+		states[0].Head().Dirty.Set(0)
 		return nil, nil
 	}
-	if _, err := typ.Transact(nil, "freeze", one, nil, Results{}, transition(frozen)); err != nil {
+	if _, err := typ.Transact(nil, one, rlr.Fields{}, rlr.Fields{}, transition(frozen)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := typ.Transact(nil, "add", one, []string{"count"}, Results{}, add); !raised(err, rlr.Frozen.TypeID()) {
+	if _, err := typ.Transact(nil, one, counted, rlr.Fields{}, add); !raised(err, rlr.Frozen.TypeID()) {
 		t.Errorf("a change of a frozen instance = %v, want Frozen!", err)
 	}
-	if _, err := typ.Transact(nil, "idle", one, nil, Results{}, func([]any) ([]any, error) { return nil, nil }); err != nil {
+	if _, err := typ.Transact(nil, one, rlr.Fields{}, rlr.Fields{}, func([]State) ([]any, error) { return nil, nil }); err != nil {
 		t.Errorf("a transaction that changes no field of a frozen instance = %v, want no error", err)
 	}
 	if got := count(t, typ, a); got != 1 {
@@ -292,10 +325,10 @@ func TestFrozenRefusesChangeArchivedHidden(t *testing.T) {
 	if _, err := typ.create(nil, &counter{Name: "a"}); !raised(err, rlr.Duplicate.TypeID()) {
 		t.Errorf("a creation with the unique value of a frozen instance = %v, want Duplicate!", err)
 	}
-	if _, err := typ.Transact(nil, "archive", one, nil, Results{}, transition(archived)); err != nil {
+	if _, err := typ.Transact(nil, one, rlr.Fields{}, rlr.Fields{}, transition(archived)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := typ.Read(a, func(any) ([]any, error) { return nil, nil }); !raised(err, rlr.NotFound.TypeID()) {
+	if _, err := typ.Read(nil, []rlr.UUId{a}, func([]State) ([]any, error) { return nil, nil }); !raised(err, rlr.NotFound.TypeID()) {
 		t.Errorf("a read of an archived instance = %v, want NotFound!", err)
 	}
 	if _, err := typ.create(nil, &counter{Name: "a"}); err != nil {
@@ -308,7 +341,7 @@ func TestRefusedCreationStoresNothing(t *testing.T) {
 	if _, err := typ.create(nil, &counter{Name: "a", Count: -1}); !rlr.Broken(err) {
 		t.Errorf("a creation with a negative count = %v, want the Rejected! of the invariant", err)
 	}
-	if _, err := typ.find("name", "a"); !raised(err, rlr.NotFound.TypeID()) {
+	if _, err := typ.find(nil, "name", "a"); !raised(err, rlr.NotFound.TypeID()) {
 		t.Errorf("find after a creation that the invariant refused = %v, want NotFound!", err)
 	}
 }

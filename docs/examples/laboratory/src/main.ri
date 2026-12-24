@@ -1,0 +1,371 @@
+// Demonstration and test of the laboratory system. Run with an empty store.
+
+seed() {
+    @Lab.define("HB", "Haemoglobin", Kind.BLOOD, 500, 130.0, 170.0, "g/L")
+    @Lab.define("K", "Potassium", Kind.BLOOD, 300, 3.5, 5.1, "mmol/L")
+    @Lab.define("NA", "Sodium", Kind.BLOOD, 300, 135, 145, "mmol/L")
+    @Lab.define("GLU", "Glucose", Kind.BLOOD, 200, 3.9, 7.8, "mmol/L")
+    @Lab.define("UPROT", "Urine protein", Kind.URINE, 1000, 0.00, 0.15, "g/L")
+    @Lab.setAlarm("K", 2.5, 6.5)
+    @Lab.define("FBC", "Full blood count (white cells)", Kind.BLOOD, 200, 4.0, 11.0, "x10^9/L")
+    @Lab.setTurnaround("FBC", 0s, 40m)
+    @Lab.defineWork("CXW", "Wound swab culture", Kind.SWAB, Method.CULTURE)
+    @Lab.setTurnaround("CXW", 72h, 4d)
+    @Lab.defineWork("BX", "Skin biopsy histology", Kind.TISSUE, Method.HISTOLOGY)
+    @Lab.setTurnaround("BX", 3d, 10d)
+    @Lab.defineWork("AMX", "Amoxicillin sensitivity", Kind.SWAB, Method.SENSITIVITY)
+    @Lab.defineWork("FLU", "Flucloxacillin sensitivity", Kind.SWAB, Method.SENSITIVITY)
+    @Lab.defineWork("VAN", "Vancomycin sensitivity", Kind.SWAB, Method.SENSITIVITY)
+    @Lab.setReflex("CXW", ["AMX", "FLU", "VAN"])
+    @Lab.defineWork("WGS", "Whole genome sequencing (partner institute)", Kind.BLOOD, Method.GENETIC)
+    @Lab.setTurnaround("WGS", 21d, 42d)
+    @Lab.define("HBA1C", "Glycated haemoglobin", Kind.BLOOD, 200, 20.0, 42.0, "mmol/mol")
+    for i in range(287) {
+        String code = f"X{i}"
+        @Lab.define(code, f"Catalogue test {i}", Kind.BLOOD, 100, 0.0, 10.0, "U")
+    }
+}
+
+show(String[] xs) {
+    String s = join(xs, " ")
+    print(f"pending: {s}")
+}
+
+// A courier run: 9,000 tubes from the practices and hospitals, one request
+// each, scanned on arrival and registered in batches.
+courierRun(DateTime now) {
+    Int tubes = 9000
+    for i in range(tubes) {
+        Int n = 100000 + i
+        String label = f"C{n}-B"
+        @Lab.order(n, "GP practice", f"MRN-{n}", "Dr Smith", ["GLU"])
+        @Lab.collect(n, label, Kind.BLOOD, 1000)
+    }
+    String[] labels = []
+    for i in range(tubes) {
+        String label = f"C{100000 + i}-B"
+        labels = append(labels, label)
+    }
+    labels = append(labels, "NO-SUCH-TUBE")
+    DateTime start = r::Clock.time()
+    String[] rejected = []
+    for b in range(0, count(labels), 500) {
+        rejected = concat(rejected, @Lab.receiveRun(labels[b:min(b + 500, count(labels))], now))
+    }
+    Duration took = r::Clock.time() - start
+    log(f"courier run registered in {took}")
+    Int registered = count(labels) - count(rejected)
+    String bad = join(rejected, " ")
+    print(f"courier run: {registered} tubes registered, rejected: {bad}")
+    print(f"registered within 30 minutes: {took < 30m}")
+    print(@Lab.tubeState(108999, "C108999-B"))
+}
+
+received(Int number, String code) {
+    for not @Lab.released(number, code) { r::Clock.sleep(5ms) }
+    print(f"clinician has {number}/{code}:")
+    for x in @Lab.results(number) { print(f"  {x}") }
+}
+
+// The report follows the last review by a moment.
+reported(Int number) -> String {
+    for not @Lab.reported(number) { r::Clock.sleep(5ms) }
+    return @Lab.report(number).text()
+}
+
+wrong(String why) { print(f"rejected: {why}") }
+
+// Request 5 combines a blood count (40 minutes), a wound culture (72 hours),
+// and a skin biopsy (3 to 10 days); each result reaches the clinician when it
+// is final. The swab and the tissue arrived 3 and 4 days ago.
+combined(DateTime now) {
+    @Lab.order(5, "St Mary's ED", "MRN-5005", "Dr Ahmed", ["FBC", "CXW", "BX"])
+    @Lab.collect(5, "R5-B", Kind.BLOOD, 1000)
+    @Lab.collect(5, "R5-S", Kind.SWAB, 1)
+    @Lab.collect(5, "R5-T", Kind.TISSUE, 1)
+    @Lab.receiveTube("R5-B", now)
+    @Lab.receiveTube("R5-S", now - 73h)
+    @Lab.receiveTube("R5-T", now - 4d)
+    print(@Lab.status(5))
+    @Lab.result(5, "CXW", 1.0) handle WrongStep! e => wrong(f"{e.code} {e.why}")
+
+    // The blood count is final after technician review and is released alone.
+    @Lab.result(5, "FBC", 7.2)
+    @Lab.techReview(5, "FBC", "tech Lee")
+    received(5, "FBC")
+
+    // Culture readings: each is a preliminary finding on the status.
+    @Lab.read(5, "CXW", 48, "no growth", "", "tech Ruiz") handle WrongStep! e => wrong(f"{e.code} {e.why}")
+    @Lab.read(5, "CXW", 24, "no growth", "", "tech Ruiz")
+    print(@Lab.status(5))
+    @Lab.read(5, "CXW", 48, "heavy growth", "Staphylococcus aureus", "tech Ruiz")
+    print(@Lab.status(5))
+    @Lab.read(5, "CXW", 72, "heavy growth", "Staphylococcus aureus", "tech Ruiz")
+    received(5, "CXW")
+    @Lab.sensitivity(5, "AMX", "X") handle WrongStep! e => wrong(f"{e.code} {e.why}")
+    @Lab.sensitivity(5, "AMX", "R")
+    @Lab.sensitivity(5, "FLU", "S")
+    @Lab.sensitivity(5, "VAN", "S")
+    @Lab.techReview(5, "AMX", "tech Ruiz")
+    @Lab.techReview(5, "FLU", "tech Ruiz")
+    @Lab.techReview(5, "VAN", "tech Ruiz")
+    received(5, "VAN")
+
+    // Histology: block, slides, stain, examination, further stain, sign-out.
+    @Lab.cut(5, "BX", 4, "tech Kaur") handle WrongStep! e => wrong(f"{e.code} {e.why}")
+    @Lab.embedBlocks(5, "BX", 2, "tech Kaur")
+    @Lab.cut(5, "BX", 4, "tech Kaur")
+    @Lab.stain(5, "BX", "H&E", "tech Kaur")
+    @Lab.examine(5, "BX", "Dr Patel", ["PAS", "CK5/6"])
+    @Lab.signOut(5, "BX", "Dr Patel", "too early") handle WrongStep! e => wrong(f"{e.code} {e.why}")
+    @Lab.stain(5, "BX", "PAS", "tech Kaur")
+    print(@Lab.status(5))
+    @Lab.stain(5, "BX", "CK5/6", "tech Kaur")
+    @Lab.signOut(5, "BX", "Dr Patel", "basal cell carcinoma, margins clear")
+    received(5, "BX")
+    print(reported(5))
+
+    // Request 6: a culture cannot be read before 24 hours, and a blood count
+    // received 41 minutes ago and not final is marked late.
+    @Lab.order(6, "Hospital B ED", "MRN-6006", "Dr Ito", ["FBC", "CXW"])
+    @Lab.collect(6, "R6-B", Kind.BLOOD, 500)
+    @Lab.collect(6, "R6-S", Kind.SWAB, 1)
+    @Lab.receiveTube("R6-B", now - 41m)
+    @Lab.receiveTube("R6-S", now - 41m)
+    @Lab.read(6, "CXW", 24, "no growth", "", "tech Ruiz") handle TooEarly! e => \
+        print(f"rejected: {e.code} cannot be read at {e.hour} hours yet")
+    for not contains(@Lab.status(6), "LATE") { r::Clock.sleep(5ms) }
+    print(@Lab.status(6))
+}
+
+// A private clinic sends a biopsy directly to the histology unit; it has no
+// laboratory request, site, or tubes.
+clinicCase() {
+    DateTime work = DateTime.fromUnix(1798797600)
+    histology::@Histology.submit("Unknown Clinic", "A1", "P-1", "skin") handle histology::UnknownClinic! e => \
+        wrong(f"{e.clinic} is not a registered clinic")
+    histology::@Histology.registerClinic("Harley Skin Clinic")
+    String ref = histology::@Histology.submit("Harley Skin Clinic", "HSC-77", "Jane Roe", "shave biopsy, left cheek")
+    print(histology::@Histology.status(ref).text())
+    histology::@Histology.embedBlocks(ref, 1, "tech Kaur") handle histology::CaseNotReceived! e => \
+        wrong(f"{e.ref} not received")
+    histology::@Histology.receive(ref, work)
+    histology::@Histology.embedBlocks(ref, 1, "tech Kaur")
+    histology::@Histology.cut(ref, 3, "tech Kaur")
+    histology::@Histology.stain(ref, "H&E", "tech Kaur")
+    histology::@Histology.signOut(ref, "Dr Patel", "benign compound naevus, completely excised")
+    print(histology::@Histology.status(ref).text())
+    for not histology::@Histology.reported(ref) { r::Clock.sleep(5ms) }
+    for r in histology::@Histology.reports("Harley Skin Clinic") { print(r) }
+}
+
+manifest(String week, String[] items) {
+    print(f"shipment {week}: {count(items)} specimens")
+    for x in items { print(f"  {x}") }
+}
+
+// Genetic tests go to the partner institute abroad in one shipment per week.
+geneticTests(DateTime now) {
+    DateTime week1 = DateTime.fromUnix(1798797600)
+    DateTime week2 = week1 + 7d
+    @Lab.order(7, "Clinical genetics clinic", "MRN-7007", "Dr Haddad", ["WGS"])
+    @Lab.collect(7, "R7-B", Kind.BLOOD, 1000)
+    @Lab.receiveTube("R7-B", now)
+    @Lab.order(8, "Clinical genetics clinic", "MRN-8008", "Dr Haddad", ["WGS"])
+    @Lab.collect(8, "R8-B", Kind.BLOOD, 1000)
+    @Lab.receiveTube("R8-B", now)
+    @Lab.consent(7, "WGS", "Dr Haddad")
+    print(@Lab.status(7))
+    print(@Lab.status(8))
+
+    // Week 1: only the test with recorded consent is shipped.
+    manifest("week 1", @Lab.ship(week1))
+    @Lab.ship(week1 + 2d) handle AlreadyShipped! e => wrong(f"week {e.week} already shipped")
+    print(@Lab.status(8))
+    @Lab.partnerAccepts(7, "WGS", "DE-GX-4411")
+    print(@Lab.status(7))
+
+    // The partner asks for a fresh specimen; its old identifier is retired.
+    @Lab.partnerResample("DE-GX-4411", "insufficient DNA yield")
+    print(@Lab.status(7))
+    @Lab.partnerSequencing("DE-GX-4411") handle UnknownPartnerId! e => wrong(f"{e.partnerId} is not current")
+    @Lab.collect(7, "R7-B2", Kind.BLOOD, 1000)
+    @Lab.receiveTube("R7-B2", now)
+    print(@Lab.status(7))
+
+    // Week 2: the fresh specimen and request 8, consented meanwhile.
+    @Lab.consent(8, "WGS", "Nurse Bello")
+    manifest("week 2", @Lab.ship(week2))
+    @Lab.partnerAccepts(7, "WGS", "DE-GX-4502")
+    @Lab.partnerAccepts(8, "WGS", "DE-GX-4503")
+
+    // Request 8's patient withdraws before sequencing: the test is closed.
+    @Lab.withdrawConsent(8, "WGS", "Nurse Bello")
+    received(8, "WGS")
+    @Lab.partnerSequencing("DE-GX-4503") handle UnknownPartnerId! e => wrong(f"{e.partnerId} is not current")
+
+    // Sequencing begins for request 7: consent can no longer be withdrawn.
+    @Lab.partnerSequencing("DE-GX-4502")
+    print(@Lab.status(7))
+    @Lab.withdrawConsent(7, "WGS", "Dr Haddad") handle ConsentLocked! e => wrong(f"{e.code} consent locked: {e.why}")
+    @Lab.partnerResult("DE-GX-4502", "pathogenic BRCA2 variant c.5946delT, heterozygous")
+    @Lab.techReview(7, "WGS", "tech Lee")
+    received(7, "WGS")
+
+    // Request 10 was shipped more than 6 weeks ago (a past week, 2023-11-14)
+    // and has no result: it is marked late.
+    @Lab.order(10, "Clinical genetics clinic", "MRN-1010", "Dr Haddad", ["WGS"])
+    @Lab.collect(10, "R10-B", Kind.BLOOD, 1000)
+    @Lab.receiveTube("R10-B", now)
+    @Lab.consent(10, "WGS", "Dr Haddad")
+    manifest("of 2023-11-14", @Lab.ship(DateTime.fromUnix(1700000000)))
+    for not contains(@Lab.status(10), "LATE") { r::Clock.sleep(5ms) }
+    print(@Lab.status(10))
+}
+
+// A submission of two tubes: a test added to a complete tube opens it again,
+// and a completion that stopped halfway is repeated.
+sampleTests(DateTime now) {
+    @Lab.order(30, "Ward 4", "MRN-3030", "Dr Okafor", ["K", "UPROT"])
+    @Lab.collect(30, "R30-B", Kind.BLOOD, 1000)
+    @Lab.collect(30, "R30-U", Kind.URINE, 5000)
+    @Lab.collect(31, "R30-B", Kind.BLOOD, 1000) handle LabelTaken! e => wrong(f"{e.label} belongs to request {e.number}")
+    @Lab.receiveTube("R30-B", now)
+    @Lab.receiveTube("R30-U", now)
+    @Lab.result(30, "K", 4.0)
+    @Lab.techReview(30, "K", "tech Lee")
+    for @Lab.tubeState(30, "R30-B") != "complete" { r::Clock.sleep(5ms) }
+    String urine = @Lab.tubeState(30, "R30-U")
+    print(f"R30-B complete, R30-U {urine}")
+    @Lab.addTest(30, "GLU")
+    String blood = @Lab.tubeState(30, "R30-B")
+    print(f"added GLU: R30-B {blood}")
+    @Lab.result(30, "UPROT", 0.05)
+    @Lab.techReview(30, "UPROT", "tech Ruiz")
+    for @Lab.tubeState(30, "R30-U") != "complete" { r::Clock.sleep(5ms) }
+    @Lab.report(30) handle NotReady! e => print(f"no report yet for {e.number}")
+    @Lab.result(30, "GLU", 5.0)
+    @Lab.techReview(30, "GLU", "tech Lee")
+    print(reported(30))
+
+    // The last review is stored, but its event did not complete the tube.
+    Line l = testLine("K")
+    l.tube = "R32-B"
+    l.value = 4.2
+    l.technician = "tech Lee"
+    l.step = Step.REVIEWED
+    $Request q = create $Request { number: 32, site: "Ward 4", patient: "MRN-3232", clinician: "Dr Okafor" }
+    $Tube t = create $Tube { label: "R32-B", request: q.id, kind: Kind.BLOOD, volume: 500, used: 300, status: TubeStatus.RECEIVED, receivedAt: now }
+    create $Samples { request: q.id, asked: ["K"], waiting: [], tubes: [Entry { label: "R32-B", lines: [l], open: true }] }
+    create $Result { tube: t.id, request: q.id, lines: [l] }
+    @Lab.report(32) handle NotReady! e => print(f"no report yet for {e.number}")
+    @Lab.recheck(32)
+    print(reported(32))
+    @Lab.recheck(32)
+    print(f"reports for request 32: {count(%reportsFor(q.id))}")
+}
+
+calls(String[] xs) {
+    if count(xs) == 0 { print("calls to make: none") }
+    for x in xs { print(f"call to make: {x}") }
+}
+
+main() {
+    seed()
+    billingSeed()
+    print(f"catalogue: {count(%tests())} tests")
+
+    // Request size: one to twelve tests from the catalogue.
+    @Lab.order(9, "Ward 4", "MRN-9", "Dr Okafor", []) handle TestCount! e => print(f"rejected: {e.tests} tests")
+    TestCode[] many = ["HB", "K", "NA", "GLU", "X1", "X2", "X3", "X4", "X5", "X6", "X7", "X8", "X9"]
+    @Lab.order(9, "Ward 4", "MRN-9", "Dr Okafor", many) handle TestCount! e => print(f"rejected: {e.tests} tests")
+    @Lab.order(9, "Ward 4", "MRN-9", "Dr Okafor", ["HB", "NOPE"]) handle UnknownTest! e => print(f"rejected: unknown test {e.code}")
+
+    // Request 1: blood and urine tests.
+    @Lab.order(1, "Ward 4", "MRN-1001", "Dr Okafor", ["HB", "K", "UPROT"])
+    @Lab.collect(1, "R1-B", Kind.BLOOD, 1000)
+    @Lab.collect(1, "R1-U", Kind.URINE, 5000)
+    print(@Lab.tubeState(1, "R1-B"))
+    @Lab.result(1, "HB", 140.0) handle NotReceived! e => print(f"rejected: {e.label} not received")
+    DateTime now = r::Clock.time()
+    @Lab.receive(1, "R1-B", now)
+    @Lab.receive(1, "R1-U", now)
+    print(@Lab.tubeState(1, "R1-B"))
+
+    // Adding tests while the specimen has volume: 800 of 1000 uL are used.
+    @Lab.addTest(1, "NA") handle InsufficientVolume! e => print(f"rejected: {e.label} has {e.left} uL, {e.needed} needed")
+    @Lab.addTest(1, "GLU")
+    print("added GLU")
+
+    @Lab.techReview(1, "HB", "tech Lee") handle WrongStep! e => print(f"rejected: {e.code} {e.why}")
+    @Lab.result(1, "HB", 142.0)
+    @Lab.result(1, "K", 6.2)
+    @Lab.result(1, "UPROT", 0.05)
+    @Lab.result(1, "GLU", 5.4)
+    @Lab.techReview(1, "HB", "tech Lee")
+    @Lab.techReview(1, "K", "tech Lee")
+    @Lab.techReview(1, "UPROT", "tech Ruiz")
+    @Lab.techReview(1, "GLU", "tech Ruiz")
+    show(@Lab.pending(1))
+    @Lab.report(1) handle NotReady! e => print(f"no report yet for {e.number}")
+    @Lab.pathReview(1, "HB", "Dr Patel") handle WrongStep! e => print(f"rejected: {e.code} {e.why}")
+    @Lab.pathReview(1, "K", "Dr Patel")
+    show(@Lab.pending(1))
+    print(reported(1))
+    print(f"reports for request 1: {count(%reportsFor(request(1).id))}")
+    @Lab.addTest(1, "X7") handle Closed! e => print(f"rejected: request {e.number} is complete")
+
+    // Request 2: the specimen was received 8 days ago, so it is discarded.
+    @Lab.order(2, "Ward 4", "MRN-1002", "Dr Ng", ["NA"])
+    @Lab.collect(2, "R2-B", Kind.BLOOD, 2000)
+    @Lab.receive(2, "R2-B", now - 8d)
+    @Lab.addTest(2, "K") handle SpecimenDiscarded! e => print(f"rejected: {e.label} discarded")
+    for @Lab.tubeState(2, "R2-B") != "discarded" { r::Clock.sleep(5ms) }
+    print(@Lab.tubeState(2, "R2-B"))
+
+    // Several sites: a number already used by another site is refused.
+    @Lab.order(3, "St Mary's ED", "MRN-3003", "Dr Ahmed", ["K", "NA", "HB"])
+    @Lab.order(3, "GP Elm Street", "MRN-7", "Dr Brown", ["HB"]) handle NumberTaken! e => \
+        print(f"rejected: request {e.number} from {e.site} already used")
+
+    // Request 3 from an emergency department: the clinician consults it while
+    // its results arrive, and the critical potassium is phoned while the
+    // other tests are outstanding.
+    @Lab.collect(3, "R3-B", Kind.BLOOD, 2000)
+    @Lab.receiveTube("R3-B", now)
+    print(@Lab.status(3))
+    @Lab.result(3, "K", 7.1)
+    print(@Lab.status(3))
+    calls(@Lab.callList())
+    Bool inTime = @Lab.phoned(3, "K", "tech Lee", "Dr Ahmed")
+    print(f"phoned in time: {inTime}")
+    calls(@Lab.callList())
+    @Lab.result(3, "NA", 140)
+    @Lab.techReview(3, "NA", "tech Lee")
+    print(@Lab.status(3))
+    @Lab.phoned(3, "NA", "tech Lee", "Dr Ahmed") handle NotCritical! e => print(f"rejected: {e.code} is not critical")
+    @Lab.result(3, "HB", 150.0)
+    @Lab.techReview(3, "HB", "tech Lee")
+    @Lab.techReview(3, "K", "tech Lee")
+    @Lab.pathReview(3, "K", "Dr Patel")
+    print(reported(3))
+
+    // Request 4: a critical result from 20 minutes ago that nobody phoned is
+    // escalated as overdue.
+    @Lab.order(4, "Hospital B ED", "MRN-4004", "Dr Ito", ["K"])
+    @Lab.collect(4, "R4-B", Kind.BLOOD, 500)
+    @Lab.receiveTube("R4-B", now)
+    @Lab.resultAt(4, "K", 1.9, r::Clock.time() - 20m)
+    for not contains(join(@Lab.callList(), " "), "OVERDUE") { r::Clock.sleep(5ms) }
+    calls(@Lab.callList())
+    Bool late = @Lab.phoned(4, "K", "tech Ruiz", "Dr Ito")
+    print(f"phoned in time: {late}")
+
+    combined(now)
+    clinicCase()
+    geneticTests(now)
+    billingTests()
+    monitoringTests(now)
+    sampleTests(now)
+    courierRun(now)
+}

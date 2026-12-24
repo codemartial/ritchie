@@ -18,7 +18,7 @@ func runWith(t *testing.T, program string, options ...string) (string, int) {
 	return stdout.String() + report(stderr.String()), status
 }
 
-// report returns the diagnostic stream without the indented location and history lines of error reports, which the tests do not state.
+// report returns the diagnostic stream without the indented location and history lines of error reports.
 func report(stderr string) string {
 	var out strings.Builder
 	for _, line := range strings.SplitAfter(stderr, "\n") {

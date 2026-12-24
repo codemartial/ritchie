@@ -409,7 +409,7 @@ func finishExact(neg bool, c u128, n int, e int32) (Decimal, Fault) {
 	return pack(neg, c, e), NoFault
 }
 
-// ParseDecimal reads a fractional Decimal literal: no sign, because unary minus is an operator, and underscore separators between digits.
+// ParseDecimal reads a fractional Decimal literal.
 func ParseDecimal(text string) (Decimal, Fault) {
 	c, e, sticky, ok := decimalDigits(text, true)
 	if !ok {
@@ -418,7 +418,7 @@ func ParseDecimal(text string) (Decimal, Fault) {
 	return finish128(false, c, e, sticky)
 }
 
-// ReadDecimal reads a numeric string by the General Decimal Arithmetic to-number grammar for finite values, an optional sign, digits with an optional decimal point, and an optional exponent without separators, converts it by the Decimal literal rule, and reads -0 as zero because Decimal has one zero sign.
+// ReadDecimal reads a numeric string by the General Decimal Arithmetic to-number grammar for finite values.
 func ReadDecimal(text string) (Decimal, Fault) {
 	neg := false
 	if text != "" && (text[0] == '+' || text[0] == '-') {
@@ -432,7 +432,7 @@ func ReadDecimal(text string) (Decimal, Fault) {
 	return finish128(neg && !c.isZero(), c, e, sticky)
 }
 
-// decimalDigits reads an unsigned coefficient with an optional fraction and exponent, keeping up to 35 significant digits and reporting whether nonzero digits were dropped, with underscore separators between digits when separators is set, with a saturated exponent.
+// decimalDigits reads an unsigned coefficient with an optional fraction and exponent.
 func decimalDigits(text string, separators bool) (c u128, e int32, sticky, ok bool) {
 	n, dropped, frac := 0, 0, 0
 	inFrac, seenDigit := false, false

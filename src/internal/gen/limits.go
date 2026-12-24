@@ -13,9 +13,9 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// Limits returns a source diagnostic for each type without a Go type and each built-in call without an rlr function in a checked source program, at the first construct that uses it, for each declaration and each expression of a view or a query, which the lowering passes through and the backend does not emit, for each field of an entity that is reached through another expression than an instance of the transaction of its method, and for each use of such an instance that the backend does not emit.
+// Limits returns a source diagnostic for each construct of a checked program that has no Go counterpart.
 func Limits(p *check.Program) []diagnostics.Record {
-	e := &emitter{p: p, t: p.Table, decoding: map[*resolve.Entry]bool{}}
+	e := (&program{}).emitter(p, Options{EveryCopy: true}, mainHome)
 	seen := map[string]bool{}
 	var out []diagnostics.Record
 	typ := func(n syntax.Node, t syntax.Type) {
@@ -55,11 +55,15 @@ func Limits(p *check.Program) []diagnostics.Record {
 				row(n)
 			case *syntax.FieldRead:
 				if !p.Instance(n.X) && e.entityField(p.TypeOf(n.X), n.Name) {
-					report(n, "a field of an entity is supported through self and through a participant of the method alone")
+					report(n, "a field of an entity is not supported in a closure. Read it in the body of the method")
 				}
 			case *syntax.Func:
 				if en := e.t.Of(n); en != nil && en.Routine == resolve.EntityMethod && n.Body != nil {
 					e.transactionLimits(n, report)
+				}
+			case *syntax.Entity:
+				if len(n.Fields) >= fieldLimit {
+					report(n, fmt.Sprintf("an entity with more than %d fields is not supported", fieldLimit-1))
 				}
 			}
 			if x, ok := n.(syntax.Expr); ok {
@@ -81,7 +85,7 @@ func Limits(p *check.Program) []diagnostics.Record {
 	return out
 }
 
-// transactionLimits reports the parameters of an entity method and the uses of the instances of its transaction that the backend does not emit, where an array of participants is emitted as the source of a loop and as the operand of an index, of count, and of a call in the transaction.
+// transactionLimits reports the uses of the instances of an entity method that the backend does not emit.
 func (e *emitter) transactionLimits(m *syntax.Func, report func(syntax.Node, string)) {
 	p := e.p
 	for _, param := range m.Params {
@@ -91,7 +95,7 @@ func (e *emitter) transactionLimits(m *syntax.Func, report func(syntax.Node, str
 	}
 	whole := map[syntax.Expr]bool{}
 	target := func(t syntax.Expr) {
-		if p.Instance(t) || p.Instances(t) {
+		if p.Given(t) || p.Instances(t) {
 			if _, element := t.(*syntax.IndexRead); !element {
 				report(t, "an assignment to self or to a participant is not supported in a method of an entity")
 			}
@@ -110,12 +114,8 @@ func (e *emitter) transactionLimits(m *syntax.Func, report func(syntax.Node, str
 				continue
 			}
 			_, array := e.t.Type(k.Func().Params[i].Type).(*syntax.Array)
-			switch {
-			case array && p.Instances(a):
+			if array && p.Instances(a) {
 				whole[a] = true
-			case !array && p.Instance(a):
-			default:
-				report(a, "the argument of a participant of a method that executes in the transaction of its caller is self, a participant, or an array of participants that the caller received")
 			}
 		}
 	}
@@ -123,7 +123,7 @@ func (e *emitter) transactionLimits(m *syntax.Func, report func(syntax.Node, str
 		switch n := n.(type) {
 		case *syntax.Closure:
 			syntax.Inspect(n, func(inner syntax.Node) bool {
-				if x, ok := inner.(*syntax.Name); ok && (p.Instance(x) || p.Instances(x)) {
+				if x, ok := inner.(*syntax.Name); ok && (p.Given(x) || p.Instances(x)) {
 					report(x, "a participant is not supported in a closure")
 				}
 				return true
@@ -184,13 +184,13 @@ func (e *emitter) entityField(t syntax.Type, name string) bool {
 	return false
 }
 
-// service reports whether a type names a service, which a program uses only as the receiver of a remote call and which has no Go value.
+// service reports whether a type names a service.
 func (e *emitter) service(t syntax.Type) bool {
 	en := e.entry(t)
 	return en != nil && en.Kind == resolve.ServiceKind
 }
 
-// archetype reports whether a type names an entity, the identity of an entity, or a view, whose declaration is the construct that the limits report.
+// archetype reports whether a type names an entity, the identity of an entity, or a view.
 func (e *emitter) archetype(t syntax.Type) bool {
 	switch t := t.(type) {
 	case *syntax.Named:
@@ -206,7 +206,7 @@ func (e *emitter) archetype(t syntax.Type) bool {
 	return false
 }
 
-// under returns a canonical type with each distinct type replaced by its representation, which is the type that the lowering leaves for generation.
+// under returns a canonical type with each distinct type replaced by its representation.
 func (e *emitter) under(t syntax.Type) syntax.Type {
 	switch t := t.(type) {
 	case *syntax.Named:

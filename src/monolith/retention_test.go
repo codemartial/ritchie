@@ -18,21 +18,23 @@ var persistentRoots = map[string]string{
 	"rlr.now":        "the installed clock",
 	"rlr.entropy":    "the installed entropy source",
 	"rlr.host":       "the installed target",
+	"rlr.transport":  "the installed transport of the exposure",
 	"rlr.errorTypes": "the program's error-type metadata, registered once at initialization",
 	"rlr.locations":  "the program's location metadata, registered once at initialization",
 }
 
 var runtimeShared = map[string]string{
-	"rlr.scanners": "the pool of JSON decoders, each cleared of its input and pooled only after an input of at most 1 KiB",
-	"rlr.encoders": "the pool of JSON encoders, each zeroed of its output and pooled only after an output of at most 4 KiB",
-	"rlr.gateway":  "the registrations of the Gateway of the standard module, one budget per registered method, which hold no value of an invocation",
+	"rlr.scanners":  "the pool of JSON decoders, each cleared of its input and pooled only after an input of at most 1 KiB",
+	"rlr.encoders":  "the pool of JSON encoders, each zeroed of its output and pooled only after an output of at most 4 KiB",
+	"rlr.entryPool": "the pool of dictionary entry collections, each zeroed of its texts and pooled only with a buffer of at most 4 KiB",
+	"rlr.gateway":   "the registrations of the Gateway of the standard module, one budget per registered method, which hold no value of an invocation",
 }
 
 var immutableTables = map[string]bool{
 	"rlr.catalog": true, "rlr.exactPow10": true, "rlr.pow5_64": true, "rlr.pow10_64": true,
 	"rlr.pow10_128": true, "rlr.pow10_256": true, "rlr.pow10div": true,
 	"rlr.minDay": true, "rlr.maxDay": true, "rlr.minUnixSec": true, "rlr.maxUnixSec": true,
-	"rlr.durationUnits": true, "rlr.subordinateBound": true,
+	"rlr.durationUnits": true, "rlr.subordinateBound": true, "rlr.EntryNames": true,
 }
 
 // placeRoot returns the root identifier of a written place.
@@ -57,7 +59,7 @@ func placeRoot(x ast.Expr) string {
 
 func TestRuntimeKeepsNoInvocationResidue(t *testing.T) {
 	declared := map[string]bool{}
-	for _, pkg := range []string{"rlr", "rlr/mesh", "monolith"} {
+	for _, pkg := range []string{"rlr", "rlr/mesh", "rlr/exposure", "monolith"} {
 		paths, err := filepath.Glob(filepath.Join("..", pkg, "*.go"))
 		if err != nil || len(paths) == 0 {
 			t.Fatalf("no sources for %s: %v", pkg, err)

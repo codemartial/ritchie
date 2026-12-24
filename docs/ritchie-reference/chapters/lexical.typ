@@ -224,10 +224,9 @@ _Keywords_ are reserved words and thus not usable as identifiers:
 
 ```ritchie
 and        any        break      case       contract   continue
-create     else       embed      exhaustive false      for
-handle     if         in         is         match      none
-not        or         resume     return     self       then
-true       unique     where
+else       embed      exhaustive false      for        handle
+if         in         is         match      none       not
+or         resume     return     self       true       unique
 ```
 
 `true` and `false` are the boolean literals; `none` is the absent-value
@@ -258,12 +257,13 @@ program that writes no query sees no new keywords.
   , kind: table
   )
 
-`where` also appears in a clause body but stays a reserved keyword
-(above), because it serves the contract bound as well
-(#link(<chap-contracts>)[Contracts]). The grammar tells the two
-positions apart. The `in` predicate operator is likewise the reserved
-`in` keyword. The contextual words are recognised only where the grammar
-expects a clause keyword or a select entry.
+Three more words are ordinary identifiers outside their own positions.
+`where` introduces the filter of a clause body and the contract bound of
+a signature (#link(<chap-contracts>)[Contracts]). `create` before an
+entity type creates an instance, and `then` follows the creation of a
+get-or-create (#link(<chap-entities>)[Entities]). The `in` predicate
+operator is the reserved `in` keyword. The contextual words are
+recognised only where the grammar expects them.
 
 === Predefined built-in names
 The built-in functions (#link(<chap-builtins>)[Built-ins]) -- `range`,
@@ -546,14 +546,16 @@ Boolean operators are the keywords `and`, `or`, `not`, not symbols.
     (#link(<chap-types>)[Types])],
     [`|`], [separates the error types in a method's return contract
     (#link(<chap-errors>)[Errors])],
-    [`~>`], [reserved for future use (#secref(<lexical-reserved-for-future-use>, cap: true))],
+    [`~>`], [stream name suffix: a stream declaration and the publication
+    of an event, as in `Orders~>Placed { ... }`],
+    [`<~`], [the stream that a consumer consumes],
     [`;`], [optional statement separator],
   )]
   , kind: table
   )
 
 Multi-character operators and punctuation are matched greedily: `<=`, `->`,
-`=>`, `:=`, `::`, `~>`, `??`, and `??=` are each one token. `??=` is the
+`=>`, `:=`, `::`, `~>`, `<~`, `??`, and `??=` are each one token. `??=` is the
 three-character
 coalescing assignment, not `??` then `=`; `x??y` is one `??`, not `?`
 then `?`. `:` plays several pairing roles, the exact role
@@ -570,9 +572,10 @@ subtraction. There is no `<<` or `>>` token, so a nested application
 
 == Excluded forms
 <lexical-excluded-forms>
-Ritchie deliberately omits some operators common to C-family languages.
-These are recognised and rejected; the table gives the form to use
-instead.
+Ritchie deliberately omits some operators and statement forms of other
+languages. These are recognised and rejected; the table gives the form to
+use instead. The words in it are not reserved and remain ordinary
+identifiers, so `Int let = 5` is a declaration.
 
 #figure(
   align(center)[#table(
@@ -580,11 +583,28 @@ instead.
     align: (auto,auto,auto,),
     table.header([Written], [Rejected because], [Use instead],),
     table.hline(),
-    [`&` `&&`], [no symbolic boolean AND], [`and`],
+    [`&` `&&`], [no symbolic boolean AND and no bit operators], [`and` between
+    `Bool` values],
     [`||`], [no symbolic boolean OR], [`or`],
     [`!expr`], [`!` is not logical negation], [`not expr`],
     [`++` `--`], [no increment/decrement operators], [`x += 1`,
     `x -= 1`],
+    [`value!`], [no force-unwrap operator], [`if value != none { ... }`
+    (#secref(<expressions-ternary-coalescing-and-narrowing>, cap: true))],
+    [`value?.field` `value?[i]`], [no optional chaining],
+    [`if value != none { ... }`],
+    [`f()?`], [an error propagates without an operator], [`f()`
+    (#secref(<errors-raising-and-propagation>, cap: true))],
+    [`while cond { }`], [`for` is the only loop keyword], [`for cond { }`],
+    [`var x = 5` `let x = 5` `val x = 5` `x := 5`], [a declaration writes the type
+    before the name], [`Int x = 5`],
+    [`const LIMIT = 5`], [constant case marks a constant],
+    [`Int LIMIT = 5`],
+    [`defer f()`], [no deferred statements], [`f()` before each exit of the
+    block],
+    [`fn f() { }` `func f() { }`], [a function declaration has no keyword],
+    [`f() { }` at the top level, or a closure in a body
+    (#secref(<expressions-closures>, cap: true))],
   )]
   , kind: table
   )
@@ -608,10 +628,6 @@ accidentally breaking user code.
     table.hline(),
       [`~` (prefix)], [a unary operator in the complement / negate /
     approximate family.],
-      [`~>`], [directed flow: a pipeline stage, an effect or boundary
-          crossing, or a state transition. Distinct from `->` (function
-          return) and `=>` (maps-to).],
-      [`<~`], [inbound counterpart to `~>`.],
       [`<-`], [receive, assign-from],
       [`|>`], [pipe-forward: feed a value as the input of the next call.],
       [`..` `...`], [ranges (`lo..hi`) and spread / rest.],

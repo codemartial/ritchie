@@ -1,0 +1,5 @@
+line 1: no glue
+line 2: screw wants 9, has 4
+nail 0 EMPTY
+screw 2 LOW
+checksum 6900000

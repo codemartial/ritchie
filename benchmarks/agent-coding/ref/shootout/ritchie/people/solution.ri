@@ -1,0 +1,64 @@
+Person {
+    String name
+    Int age
+}
+
+Pred = (Person) -> Bool
+Key = (Person) -> Int
+
+keep(Person[] xs, Pred p) -> Person[] {
+    Person[] out = []
+    for x in xs {
+        if p(x) { out = append(out, x) }
+    }
+    return out
+}
+
+sortedBy(Person[] xs, Key key) -> Person[] {
+    Person[] out = xs
+    for i in range(1, count(out)) {
+        Int j = i
+        for j > 0 and key(out[j - 1]) > key(out[j]) {
+            Person tmp = out[j]
+            out[j] = out[j - 1]
+            out[j - 1] = tmp
+            j -= 1
+        }
+    }
+    return out
+}
+
+both(Pred a, Pred b) -> Pred {
+    return x => a(x) and b(x)
+}
+
+solve() -> String {
+    Person[] people = [
+        Person { name: "ada", age: 36 },
+        Person { name: "bo", age: 17 },
+        Person { name: "cy", age: 52 },
+        Person { name: "dee", age: 29 },
+        Person { name: "ed", age: 64 },
+    ]
+    Int limit = 60
+    Pred adult = p => p.age >= 18
+    Pred young = p => p.age < limit
+    Person[] chosen = sortedBy(keep(people, both(adult, young)), p => 0 - p.age)
+    String[] out = []
+    for p in chosen {
+        out = append(out, f"{p.name} {p.age}")
+    }
+    out = append(out, f"{count(people)}")
+    return join(out, "\n")
+}
+
+main() {
+    Int total = 0
+    String last = ""
+    for i in range(100000) {
+        last = solve()
+        total += count(last)
+    }
+    print(last)
+    print(f"checksum {total}")
+}

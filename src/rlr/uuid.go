@@ -21,7 +21,7 @@ func UUIdFromString(s string) (UUId, Fault) {
 // StringFromUUId is the canonical text of a UUId.
 func StringFromUUId(u UUId) string { return u.String() }
 
-// RandomUUId draws a version 4 UUId from a generator, so that a seeded generator yields the same identifiers on every run.
+// RandomUUId draws a version 4 UUId from a generator.
 func RandomUUId(g *Random) UUId {
 	var u UUId
 	binary.BigEndian.PutUint64(u[:8], g.state.Uint64())

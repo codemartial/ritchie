@@ -5,23 +5,32 @@ import (
 	"ritchie.dev/internal/testsrc"
 )
 
-// check parses and checks a source set in reporting mode, returning every diagnostic.
+var AfterPhaseA func(*Program) ([]diagnostics.Record, error)
+
+// check runs the source check, phase A, and the check after it, and returns the diagnostics of the first to report.
 func check(files []testsrc.File) []diagnostics.Record { return checkWith(files, Options{}) }
 
-// checkWith parses and checks a source set in reporting mode under the given options, returning every diagnostic, where an internal error fails the test through a diagnostic of its own.
+// checkWith runs the checks of check under the given options.
 func checkWith(files []testsrc.File, opts Options) []diagnostics.Record {
 	trees, diags := testsrc.Parse(files)
 	if len(diags) > 0 {
 		return diags
 	}
-	_, ds, err := Check(trees, opts)
+	p, ds, err := Check(trees, opts)
 	if err != nil {
-		ds = append(ds, diagnostics.Record{Reason: "internal", Message: err.Error()})
+		return append(ds, diagnostics.Record{Reason: "internal", Message: err.Error()})
+	}
+	if len(ds) > 0 {
+		return ds
+	}
+	ds, err = AfterPhaseA(p)
+	if err != nil {
+		return append(ds, diagnostics.Record{Reason: "internal", Message: err.Error()})
 	}
 	return ds
 }
 
-// checkKernel parses and checks a kernel program in silent mode, returning the kernel-check diagnostics, with those of the forms of a read in flight, and the internal error of a typing fault.
+// checkKernel parses and checks a kernel program in silent mode and returns its diagnostics.
 func checkKernel(files []testsrc.File) ([]diagnostics.Record, error) {
 	trees, diags := testsrc.Parse(files)
 	if len(diags) > 0 {

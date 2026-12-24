@@ -134,9 +134,7 @@ derives it.
 ```
 
 A select entry is a source-variable field path or arithmetic over numeric field
-paths (#secref(<queries-select-and-rows>)). An entity source variable itself and any other expression of
-entity-reference type are not view columns. Select `i.id` to
-publish the scalar identity instead. A sourced view has no
+paths (#secref(<queries-select-and-rows>)). A sourced view has no
 `where`, `sort`, `limit`, or parameters. Its extent is every row of the
 source, mapped. Filtering is a query's work (#secref(<queries-queries-and-clauses>)).
 
@@ -269,8 +267,8 @@ Combinators:
     table.hline(),
     [`==` `!=`], [both operands share one type, references compare by
     identity],
-    [`<` `>` `<=` `>=`], [one ordered type: the numbers, `String`, the
-    temporal types],
+    [`<` `>` `<=` `>=`], [one ordered type: the numbers, `String`,
+    `Byte[]`, the temporal types],
     [chained], [`lo <= o.total <= hi`, the rule of
     #link(<chap-expressions>)[Expressions]],
     [`in`], [left operand of type `T`, right a `T[]` parameter or
@@ -301,8 +299,10 @@ an absent field is false. No narrowing applies inside a query.
 
 A comparison operand may be arithmetic over numeric field paths,
 parameters, and literals, typed as in `select` (#secref(<queries-select-and-rows>)) -- so
-`i.paid < i.total * 0.9` is a predicate. Arithmetic that faults --
-division by zero or `Decimal` overflow -- fails the query (#secref(<queries-execution-and-failure>)).
+`i.paid < i.total * 0.9` is a predicate. Arithmetic that faults
+fails the query (#secref(<queries-execution-and-failure>)): an integer or
+`Decimal` zero divisor raises `DivisionByZero!`, and a `Decimal` overflow
+or an integer result outside the range of its type raises `OutOfRange!`.
 A predicate otherwise holds the comparisons and combinators above and nothing else:
 no function or method calls, no query calls, no ternary, and no
 `handle`. A comparand the engine cannot derive -- a clock read, a
@@ -336,10 +336,9 @@ through the receiver of a method form.
 ```
 
 A select entry is a source-variable field path, an aggregate (#secref(<queries-aggregates-and-grouping>)), or
-arithmetic over numeric field paths, parameters, and literals. An entry
-of entity-reference type is rejected as a view column. Selecting
-the reference's `id` produces its public identity value instead
-(#secref(<queries-visibility>)).
+arithmetic over numeric field paths, parameters, and literals. A field
+path stops at an entity reference and reads only its `id`, the public
+identity value (#secref(<queries-visibility>)).
 
 ```ritchie
 select { o.sku, o.price * o.quantity }
@@ -355,8 +354,9 @@ or `desc`. A sort key follows the result shape: with a `select` clause
 it names a row column (`sort total desc`), and without one it names a
 source-variable field path (`sort o.total desc`).
 
-A sort key is of an ordered type: the numbers, `String`, `Bool`, and the
-temporal types. `Bool` orders `false` before `true`. Strings order by
+A sort key is of an ordered type: the numbers, `String`, `Bool`, `Byte[]`,
+and the temporal types. `Bool` orders `false` before `true`. A `Float` key
+places every NaN before every other value. Strings order by
 Unicode code point, with no locale collation. An entity reference or
 identity is not a sort key. A nullable key places absent values after every present
 value, ascending and descending alike.
@@ -394,7 +394,8 @@ takes one argument. Aggregates appear only in `select` entries.
   )
 
 An integer average is written as `sum` over `count`, with the division
-in consuming code.
+in consuming code. A `sum` of an integer type whose result is outside the
+range of that type fails the query with `OutOfRange!`.
 
 A `group by` clause forms groups. Its keys are source-variable field paths or
 time buckets (below). A group key requires total equality, so `Float`,
@@ -521,8 +522,10 @@ author who wants an array fills one from the loop.
 
 ```ritchie
 Decimal exposure = 0.0
-for r in %Order.bigWest(100.0) {
-    exposure += r.total
+{
+    for r in %Order.bigWest(100.0) {
+        exposure += r.total
+    }
 } handle { Unavailable! => return }
 ```
 
@@ -540,10 +543,9 @@ configured outside the program.
 
 A query declares no error set. Its own runtime failures confirm
 relevant state unaltered (#secref(<errors-the-built-in-error-catalog>)). A failure
-reaches the enclosing handled block whether raised before the first row or
-partway through iteration. Nothing is silently truncated: a consumer
-sees every row or a failure, and an empty result is a value, not a
-failure.
+is a failure of the loop header, so it reaches the enclosing handled block
+(#secref(<errors-block-and-loop-handling>)) whether raised before the first
+row or partway through iteration.
 
 A row is data. The owner may look up `$T[row.id]`; another module passes
 the identity to an owner service. The acting entity method re-verifies
@@ -557,8 +559,10 @@ call.
 
 ```ritchie
 $Invoice[] due = []
-for r in %Invoice.overdue(today) {
-    due.append($Invoice[r.id])
+{
+    for r in %Invoice.overdue(today) {
+        due.append($Invoice[r.id])
+    }
 } handle { Unavailable! => return }
 $Invoice.applyLateFees(due, today)        // one transaction over the batch
 ```

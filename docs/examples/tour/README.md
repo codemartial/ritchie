@@ -83,9 +83,9 @@ bob@example.com (web): PAID
 - `Status status = Status.OPEN` gives the field a default, so `create`
   can leave it out.
 
-## 04-streams.ri: events and reactors
+## 04-streams.ri: events and consumers
 
-The program places two orders and cancels one. Two reactors record what
+The program places two orders and cancels one. Two consumers record what
 happened.
 
 ```text
@@ -101,16 +101,16 @@ placed in total: 42.50
   `$Order.place(1, 30.00)`. It creates the order and publishes `Placed`
   in one transaction, so the order and its event are stored together.
 - `@Shop {}` declares a service, and `@Shop.sum(Placed e) <~ Orders`
-  declares a reactor: a service method that the runtime calls once for
+  declares a consumer: a service method that the runtime calls once for
   each event. `sum` takes only `Placed` events. `journal` has no event
   type, so it takes every event and chooses with `match`.
-- The events of one order reach a reactor in the order they were
+- The events of one order reach a consumer in the order they were
   published, so the log of order 2 exists when `cancelled` arrives.
   Events of different orders can arrive at the same time.
-- Each reactor keeps its own position in the stream.
+- Each consumer keeps its own position in the stream.
   `Orders~>.lag(@Shop.sum)` counts the events that `sum` has not
   finished, and `main` waits until both counts are 0 before it prints.
-- A reactor finds a record by its identity or a unique field, so the one
+- A consumer finds a record by its identity or a unique field, so the one
   `$Sum` has the key `"all"`.
 
 ## 05-changes.ri: change streams
@@ -127,7 +127,7 @@ version 3: done
   stored change. No method publishes these events.
 - The event carries the `version` of the change and the fields after the
   change in `state`.
-- A run ends only after every reactor has finished its events, so `main`
+- A run ends only after every consumer has finished its events, so `main`
   does not wait.
 
 ## 06-replay.ri: rejected events and replay
@@ -144,10 +144,10 @@ copies: 2
 
 - `main` publishes directly, because the module that declares a stream
   may publish to it.
-- `@Worker.run` returns `Unsupported!` for the `shred` job. A reactor
+- `@Worker.run` returns `Unsupported!` for the `shred` job. A consumer
   that returns an error rejects its event: the runtime reports it on
   standard error, sets the event aside, and goes on with the next one.
-- `Jobs~>.rewind(@Worker.run)` moves the reactor back to the oldest
+- `Jobs~>.rewind(@Worker.run)` moves the consumer back to the oldest
   event that the stream keeps, so it receives both jobs again. The copy
   runs a second time, and the shred job is rejected again.
 
@@ -184,7 +184,7 @@ beats: 3
 - `#` before a field makes it the key of the event.
   `Timers~>Reminder.cancel(2)` withdraws the pending reminder with key 2,
   so only task 1 is reminded.
-- The beat reactor cancels the beat on its third call. `main` waits
+- The beat consumer cancels the beat on its third call. `main` waits
   three more periods, and the count stays at 3.
 
 ## 09-queries.ri: views and queries
@@ -246,5 +246,3 @@ curl -X POST -H 'Content-Type: application/json' \
 ```
 
 - An unknown owner raises `NotFound!`, which returns status 404.
-- A request with an `Idempotency-Key` header that is sent again returns
-  the first reply and changes nothing.

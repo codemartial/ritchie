@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func registerPair(t *testing.T, module string, before int) {
 			return v, err
 		}})
 	RegisterErrorTypes(metas)
-	RegisterLocations(nil)
+	setLocations(nil)
 }
 
 // optionOf is the decoder of a nullable through the decoder of its element.
@@ -77,7 +78,7 @@ func membersOf(names ...string) Decoder[map[string]string] {
 	}
 }
 
-// chainNode mirrors the Go type that the backend emits for a struct with an Int field and a nullable field of the struct's own type.
+// chainNode mirrors the Go type that the backend emits for a struct with a nullable field of its own type.
 type chainNode struct {
 	v    int64
 	next Box[chainNode]
@@ -307,6 +308,9 @@ func TestJSONFormsUnderV2Defaults(t *testing.T) {
 		{"empty bytes", []byte(nil), "[]"},
 		{"empty dict", DictValue{}, "[]"},
 		{"empty struct", StructValue{}, "{}"},
+		{"not a number", math.NaN(), `"NaN"`},
+		{"infinity", math.Inf(1), `"Infinity"`},
+		{"negative infinity", math.Inf(-1), `"-Infinity"`},
 	}
 	for _, tt := range tests {
 		data, err := JSON(tt.v)
@@ -314,7 +318,7 @@ func TestJSONFormsUnderV2Defaults(t *testing.T) {
 			t.Errorf("%s: JSON = %s (%v), want %s", tt.name, data, err, tt.want)
 		}
 	}
-	for _, v := range []any{"\xff", math.NaN(), math.Inf(1), StructValue{Fields: []Field{{Name: "x", Value: int64(1)}, {Name: "x", Value: int64(2)}}}} {
+	for _, v := range []any{"\xff", StructValue{Fields: []Field{{Name: "x", Value: int64(1)}, {Name: "x", Value: int64(2)}}}} {
 		if data, err := JSON(v); err == nil {
 			t.Errorf("JSON(%#v) = %s, want an error", v, data)
 		}
@@ -384,6 +388,12 @@ func TestDecodersFollowV2Defaults(t *testing.T) {
 	for name, in := range map[string]string{"Bool": ` false `, "String": `"s"`, "Float": `-0`, "Byte": `255`, "Int8": `-128`, "Int": `-0`} {
 		if err := scalars[name](Raw(in)); err != nil {
 			t.Errorf("%s rejected %s: %v", name, in, err)
+		}
+	}
+	for text, want := range map[string]string{`"NaN"`: "NaN", `"Infinity"`: "+Inf", `"-Infinity"`: "-Inf"} {
+		f, err := Decode(Raw(text), DecodeFloat)
+		if got := strconv.FormatFloat(f, 'g', -1, 64); err != nil || got != want {
+			t.Errorf("Float %s = %s, %v, want %s", text, got, err, want)
 		}
 	}
 	if s, err := Decode(Raw(`"<a&b>\u2028"`), DecodeString); err != nil || s != "<a&b>\u2028" {

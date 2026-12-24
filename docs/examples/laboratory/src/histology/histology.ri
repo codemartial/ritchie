@@ -1,0 +1,221 @@
+// The histology unit: a separate unit.
+// It does the histology of the laboratory's requests and also accepts cases
+// directly from private clinics, which use nothing else from the laboratory.
+
+Patient := String
+Technician := String
+Pathologist := String
+CaseRef := String          // "clinic/clinic's reference"
+
+// Histology: the tissue is embedded in blocks, cut into slides, stained, and
+// examined; the pathologist may order further stains before signing out.
+Stage { WAITING, EMBEDDED, CUT, STAINED, MORE_STAINS, SIGNED }
+
+Stage.text() -> String { return f"{self}" }
+
+OutOfOrder! { String why }
+UnknownClinic! { String clinic }
+UnknownCase! { String ref }
+CaseNotReceived! { String ref }
+
+// The histology work on one specimen. Used by a laboratory request's test
+// and by a private clinic's case alike.
+Work {
+    Stage stage = Stage.WAITING
+    Int blocks = 0
+    Int slides = 0
+    String[] stains = []
+    String[] stainsDue = []       // further stains ordered by the pathologist
+    Technician technician = ""
+    Pathologist pathologist = ""
+    String diagnosis = ""
+}
+
+Work.fresh() -> Work { return Work {} }
+
+Work.signed() -> Bool { return self.stage == Stage.SIGNED }
+Work.stageText() -> String { return self.stage.text() }
+
+Work.open() -> none | OutOfOrder! {
+    if self.stage == Stage.SIGNED { return OutOfOrder! { why: "already signed out" } }
+}
+
+Work.embedBlocks(Int blocks, String technician) -> none | OutOfOrder! {
+    self.open()
+    if self.stage != Stage.WAITING { return OutOfOrder! { why: "already embedded" } }
+    if blocks < 1 { return OutOfOrder! { why: "no blocks" } }
+    self.blocks = blocks
+    self.technician = technician
+    self.stage = Stage.EMBEDDED
+}
+
+Work.cut(Int slides, String technician) -> none | OutOfOrder! {
+    self.open()
+    if self.stage != Stage.EMBEDDED { return OutOfOrder! { why: "not embedded" } }
+    if slides < self.blocks { return OutOfOrder! { why: "every block needs a slide" } }
+    self.slides = slides
+    self.technician = technician
+    self.stage = Stage.CUT
+}
+
+// The first stain is applied to the cut slides; a further stain is applied
+// to a new slide cut from the block.
+Work.stain(String stain, String technician) -> none | OutOfOrder! {
+    self.open()
+    if self.stage == Stage.CUT {
+        self.stage = Stage.STAINED
+    } else if self.stage == Stage.MORE_STAINS {
+        Int? at = indexOf(self.stainsDue, stain)
+        if at == none { return OutOfOrder! { why: f"{stain} not ordered" } }
+        self.stainsDue = removeAt(self.stainsDue, at)
+        self.slides += 1
+        if count(self.stainsDue) == 0 { self.stage = Stage.STAINED }
+    } else {
+        return OutOfOrder! { why: "no slides to stain" }
+    }
+    self.stains = append(self.stains, stain)
+    self.technician = technician
+}
+
+// The pathologist examines the stained slides and orders further stains.
+Work.examine(String pathologist, String[] further) -> none | OutOfOrder! {
+    self.open()
+    if self.stage != Stage.STAINED { return OutOfOrder! { why: "slides not stained" } }
+    if count(further) == 0 { return OutOfOrder! { why: "no stains ordered" } }
+    self.pathologist = pathologist
+    self.stainsDue = further
+    self.stage = Stage.MORE_STAINS
+}
+
+// The pathologist examines the stained slides and reports the diagnosis.
+Work.signOut(String pathologist, String diagnosis) -> none | OutOfOrder! {
+    self.open()
+    if self.stage != Stage.STAINED { return OutOfOrder! { why: "slides not stained" } }
+    self.pathologist = pathologist
+    self.diagnosis = diagnosis
+    self.stage = Stage.SIGNED
+}
+
+// Blocks, slides, and stains done so far; empty before embedding.
+Work.text() -> String {
+    if self.blocks == 0 { return "" }
+    String st = join(self.stains, ",")
+    return f"{self.blocks} blocks, {self.slides} slides, stains {st}"
+}
+
+Work.progress() -> String {
+    String state = self.stage.text()
+    String w = self.text()
+    if w != "" { state = f"{state} ({w})" }
+    if self.stage == Stage.MORE_STAINS {
+        String due = join(self.stainsDue, ",")
+        state = f"{state} awaiting {due}"
+    }
+    return state
+}
+
+// A private clinic that sends cases directly to the unit.
+$Clinic {
+    unique String name
+}
+
+$Clinic.name() -> String { return self.name }
+
+// A case sent directly by a private clinic.
+$Case {
+    unique CaseRef ref
+    $Clinic# clinic
+    Patient patient
+    String specimen
+    Bool received = false
+    DateTime receivedAt
+    Work work
+}
+
+$Case.clinic() -> $Clinic# { return self.clinic }
+$Case.ref() -> CaseRef { return self.ref }
+$Case.patient() -> Patient { return self.patient }
+$Case.receivedAt() -> DateTime { return self.receivedAt }
+$Case.work() -> Work { return self.work }
+
+$Case.receive(DateTime at) {
+    if self.received { return }
+    self.received = true
+    self.receivedAt = at
+}
+
+$Case._ready() -> Work {
+    if not self.received { return CaseNotReceived! { ref: self.ref } }
+    return self.work
+}
+
+$Case.embedBlocks(Int blocks, Technician technician) {
+    Work w = self._ready()
+    w.embedBlocks(blocks, technician)
+    self.work = w
+}
+
+$Case.cut(Int slides, Technician technician) {
+    Work w = self._ready()
+    w.cut(slides, technician)
+    self.work = w
+}
+
+$Case.stain(String stain, Technician technician) {
+    Work w = self._ready()
+    w.stain(stain, technician)
+    self.work = w
+}
+
+$Case.examine(Pathologist pathologist, String[] further) {
+    Work w = self._ready()
+    w.examine(pathologist, further)
+    self.work = w
+}
+
+// Sign-out sends the report to the clinic.
+$Case.signOut(Pathologist pathologist, String diagnosis) {
+    Work w = self._ready()
+    w.signOut(pathologist, diagnosis)
+    self.work = w
+    Unit~>Reported { item: self.id }
+}
+
+$Case.status() -> CaseStatus {
+    return CaseStatus { ref: self.ref, patient: self.patient, specimen: self.specimen, received: self.received, work: self.work }
+}
+
+// How far the unit is with a case.
+CaseStatus {
+    CaseRef ref
+    Patient patient
+    String specimen
+    Bool received
+    Work work
+}
+
+CaseStatus.text() -> String {
+    String state = self.received ? self.work.progress() : "AWAITING SPECIMEN"
+    return f"CASE {self.ref} patient {self.patient} ({self.specimen}): {state}"
+}
+
+$Case.report(String clinic) -> String {
+    Work w = self.work
+    String text = w.text()
+    String by = f"{w.technician}, {w.pathologist}"
+    return f"HISTOLOGY REPORT {self.ref} patient {self.patient} for {clinic}: {self.specimen}: {w.diagnosis} [{text}] ({by})"
+}
+
+// The report delivered to the clinic.
+$ClinicReport {
+    unique $Case# item
+    CaseRef ref             // for the order of the reports
+    $Clinic# clinic
+    String text
+    Bool settled = false    // billed
+}
+
+$ClinicReport.settle() { self.settled = true }
+$ClinicReport.text() -> String { return self.text }
+
+Unit~> { Reported { $Case# #item } }

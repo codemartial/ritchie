@@ -14,7 +14,9 @@ newlines or semicolons. Newline significance follows the bracket kind. Inside
 `()` and `[ ]` newlines are insignificant, so a parenthesised expression or a
 collection literal may wrap across lines. Inside `{ }` a `;` is interchangeable
 with a newline, and either separates the items of a field, enum, initializer, or
-arm list as `,` does.
+arm list as `,` does. An `else` or a `handle` continues the statement before it,
+so it stands on the line where that statement or the closing brace of its block
+ends.
 
 
 ```ritchie
@@ -116,12 +118,12 @@ names together after all evaluations and required checks complete.
 Every declared variable is read by some expression in its scope. A variable
 that no expression reads is a compile error (`variable.unread`), as is the
 error variable `E! e` or `any e` of a handler arm that no expression of its
-arm reads. A loop variable, a parameter, and the binding of a typed arm
+arm reads. A loop variable, a parameter, and the variable of a typed arm
 `case T v` may stay unread. A target with the name `_` states that
 the program discards the value. It checks the type of the value and
 introduces no variable, so one scope may hold any number of such targets
 and an expression that reads `_` is a compile error
-(`name.unknown-name`). The same holds for a loop variable, a binding of a
+(`name.unknown-name`). The same holds for a loop variable, a variable of a
 results arm, and a closure parameter with this name:
 
 ```ritchie
@@ -142,8 +144,8 @@ A target written in constant case -- all uppercase, two or more
 characters (#link(<chap-lexical>)[Lexical]) -- introduces a constant
 declaration. Its mandatory initializer is a constant expression evaluated
 during compilation (#secref(<declarations-top-level-declarations>)).
-The name denotes that value throughout its scope. Assignment to the name
-is a compile error.
+The constant denotes that value throughout its scope. Assignment to the
+constant is a compile error.
 
 ```ritchie
 Decimal TAX_RATE = 0.0825
@@ -356,7 +358,7 @@ condition must always be a `Bool` expression.
 
 For an array source, the source expression is evaluated once before the
 first iteration. The array selected by that evaluation and its element
-count form the loop source. Assigning another array to a name used by
+count form the loop source. Assigning another array to a variable used by
 the expression does not redirect the loop. Iteration visits the selected
 array's indices in increasing order from zero to one less than that
 captured count.

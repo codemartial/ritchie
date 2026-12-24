@@ -1,0 +1,90 @@
+Kind { DEPOSIT, WITHDRAW, TRANSFER }
+
+Tx {
+    Kind kind
+    String from
+    String to = ""
+    Int amount
+}
+
+NoAccount! { String name }
+Insufficient! { String name
+                Int short }
+
+withdraw([String: Int] book, String name, Int amount) -> [String: Int] {
+    Int? have = book.get(name)
+    if have == none {
+        return NoAccount! { name: name }
+    }
+    Int balance = book[name]
+    if amount > balance {
+        return Insufficient! { name: name, short: amount - balance }
+    }
+    book[name] = balance - amount
+    return book
+}
+
+deposit([String: Int] book, String name, Int amount) -> [String: Int] {
+    if not has(book, name) {
+        return NoAccount! { name: name }
+    }
+    book[name] = book[name] + amount
+    return book
+}
+
+apply([String: Int] book, Tx tx) -> [String: Int] {
+    match tx.kind {
+        case Kind.DEPOSIT => { return deposit(book, tx.from, tx.amount) }
+        case Kind.WITHDRAW => { return withdraw(book, tx.from, tx.amount) }
+        any => {
+            [String: Int] after = withdraw(book, tx.from, tx.amount)
+            return deposit(after, tx.to, tx.amount)
+        }
+    }
+}
+
+solve() -> String {
+    String[] out = []
+    [String: Int] book = ["ada": 100, "bo": 20, "cy": 0]
+    Tx[] txs = [
+        Tx { kind: Kind.DEPOSIT, from: "cy", amount: 15 },
+        Tx { kind: Kind.WITHDRAW, from: "bo", amount: 25 },
+        Tx { kind: Kind.TRANSFER, from: "ada", to: "bo", amount: 40 },
+        Tx { kind: Kind.TRANSFER, from: "ada", to: "zed", amount: 1 },
+        Tx { kind: Kind.WITHDRAW, from: "dan", amount: 5 },
+        Tx { kind: Kind.TRANSFER, from: "cy", to: "ada", amount: 15 },
+    ]
+    Int missing = 0
+    Int short = 0
+    for i in range(count(txs)) {
+        book = apply(book, txs[i]) handle {
+            NoAccount! e => {
+                out = append(out, f"tx {i}: no account {e.name}")
+                missing += 1
+                continue
+            }
+            Insufficient! e => {
+                out = append(out, f"tx {i}: {e.name} short by {e.short}")
+                short += 1
+                continue
+            }
+        }
+    }
+    for name in sort(keys(book)) {
+        Int balance = book[name]
+        out = append(out, f"{name} {balance}")
+    }
+    out = append(out, f"missing {missing}, short {short}")
+    return join(out, "\n")
+}
+
+main() {
+    Int total = 0
+    String last = ""
+    for i in range(100000) {
+        last = solve()
+        total += count(last)
+    }
+    print(last)
+    print(f"checksum {total}")
+}

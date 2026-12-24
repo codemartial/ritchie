@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"ritchie.dev/internal/builtin"
 	"ritchie.dev/internal/diagnostics"
@@ -18,10 +19,11 @@ import (
 	"ritchie.dev/rlr"
 )
 
-// RaiseSet is the set of nominal error types an operation can propagate, where Opaque marks incomplete knowledge.
+// RaiseSet is the set of nominal error types an operation can propagate.
 type RaiseSet struct {
-	Types  map[string]bool
-	Opaque bool
+	Types   map[string]bool
+	Opaque  bool
+	origins []syntax.Node
 }
 
 // Names returns the error types of the set in order.
@@ -30,29 +32,9 @@ func (s RaiseSet) Names() []string { return slices.Sorted(maps.Keys(s.Types)) }
 // Empty reports whether no failure is known or possible.
 func (s RaiseSet) Empty() bool { return len(s.Types) == 0 && !s.Opaque }
 
-func (s RaiseSet) union(o RaiseSet) RaiseSet {
-	out := RaiseSet{Types: map[string]bool{}, Opaque: s.Opaque || o.Opaque}
-	for n := range s.Types {
-		out.Types[n] = true
-	}
-	for n := range o.Types {
-		out.Types[n] = true
-	}
-	return out
-}
-
-func (s RaiseSet) without(names map[string]bool) RaiseSet {
-	out := RaiseSet{Types: map[string]bool{}, Opaque: s.Opaque}
-	for n := range s.Types {
-		if !names[n] {
-			out.Types[n] = true
-		}
-	}
-	return out
-}
-
-func (s RaiseSet) equal(o RaiseSet) bool {
-	if s.Opaque != o.Opaque || len(s.Types) != len(o.Types) {
+// within reports whether o holds every error type of s.
+func (s RaiseSet) within(o RaiseSet) bool {
+	if len(s.Types) > len(o.Types) {
 		return false
 	}
 	for n := range s.Types {
@@ -63,7 +45,37 @@ func (s RaiseSet) equal(o RaiseSet) bool {
 	return true
 }
 
+func (s RaiseSet) union(o RaiseSet) RaiseSet {
+	out := RaiseSet{Types: s.Types, Opaque: s.Opaque || o.Opaque, origins: merged(s.origins, o.origins)}
+	switch {
+	case o.within(s):
+	case s.within(o):
+		out.Types = o.Types
+	default:
+		out.Types = maps.Clone(s.Types)
+		maps.Copy(out.Types, o.Types)
+	}
+	return out
+}
+
+func (s RaiseSet) without(names map[string]bool) RaiseSet {
+	out := RaiseSet{Types: map[string]bool{}, Opaque: s.Opaque, origins: s.origins}
+	for n := range s.Types {
+		if !names[n] {
+			out.Types[n] = true
+		}
+	}
+	return out
+}
+
+func (s RaiseSet) equal(o RaiseSet) bool {
+	return s.Opaque == o.Opaque && len(s.Types) == len(o.Types) && s.within(o)
+}
+
 func setOf(names ...string) RaiseSet {
+	if len(names) == 0 {
+		return RaiseSet{}
+	}
 	out := RaiseSet{Types: map[string]bool{}}
 	for _, n := range names {
 		out.Types[n] = true
@@ -71,7 +83,25 @@ func setOf(names ...string) RaiseSet {
 	return out
 }
 
-var opaque = RaiseSet{Types: map[string]bool{}, Opaque: true}
+// unknown is the set of an operation that can raise an error of an unknown type.
+func unknown(n syntax.Node) RaiseSet { return RaiseSet{Opaque: true, origins: []syntax.Node{n}} }
+
+// merged returns the operations of two lists, each once, and copies neither list where one holds the other.
+func merged(a, b []syntax.Node) []syntax.Node {
+	if len(a) < len(b) {
+		a, b = b, a
+	}
+	out := a
+	for _, n := range b {
+		if !slices.Contains(a, n) {
+			out = append(slices.Clip(out), n)
+		}
+	}
+	return out
+}
+
+// selectable reports whether a failure of the set can have an error type.
+func (s RaiseSet) selectable(name string) bool { return s.Types[name] || s.Opaque }
 
 // errorName is the canonical name of an error type: its declaring module and name.
 func errorName(t syntax.Type) string {
@@ -86,7 +116,7 @@ func errorName(t syntax.Type) string {
 }
 
 var runtimeTier = func() RaiseSet {
-	set := setOf()
+	set := RaiseSet{Types: map[string]bool{}}
 	for _, r := range builtin.Rows {
 		if r.Form == builtin.ErrorRow && r.Tier == builtin.Runtime {
 			set.Types[r.Name] = true
@@ -95,7 +125,7 @@ var runtimeTier = func() RaiseSet {
 	return set
 }()
 
-// domainErrors returns the canonical names of the error types that a program declares, which are the only errors a declared error set lists.
+// domainErrors returns the canonical names of the error types that a program declares.
 func domainErrors(t *resolve.Table) map[string]bool {
 	out := map[string]bool{}
 	for _, k := range t.Errors() {
@@ -104,53 +134,116 @@ func domainErrors(t *resolve.Table) map[string]bool {
 	return out
 }
 
-// outcome is the raise summary of a statement: what reaches an enclosing handler, what escapes the routine, and the explicit error returns among them.
+// outcome is the raise summary of a statement: offered errors, escaping failures, and escaping returned errors.
 type outcome struct {
 	avail RaiseSet
-	esc   RaiseSet
+	fails RaiseSet
 	rets  RaiseSet
 	live  bool
 }
 
 func plain(set RaiseSet, live bool) outcome {
-	return outcome{avail: set, esc: set, rets: setOf(), live: live}
+	return outcome{avail: set, fails: set, rets: setOf(), live: live}
 }
 
+// escapes returns the errors that leave the routine when no enclosing handler selects them.
+func (o outcome) escapes() RaiseSet { return o.fails.union(o.rets) }
+
 func (o outcome) then(p outcome) outcome {
-	return outcome{avail: o.avail.union(p.avail), esc: o.esc.union(p.esc), rets: o.rets.union(p.rets), live: p.live}
+	return outcome{avail: o.avail.union(p.avail), fails: o.fails.union(p.fails), rets: o.rets.union(p.rets), live: p.live}
 }
 
 // join is the summary of two paths of which one runs: the union of their sets, live when either path is live.
 func (o outcome) join(p outcome) outcome {
-	return outcome{avail: o.avail.union(p.avail), esc: o.esc.union(p.esc), rets: o.rets.union(p.rets), live: o.live || p.live}
+	return outcome{avail: o.avail.union(p.avail), fails: o.fails.union(p.fails), rets: o.rets.union(p.rets), live: o.live || p.live}
 }
 
-// raiser walks one routine for its raise sets, reporting the checks that read them when report is set.
+// raiser walks one routine for its raise sets.
 type raiser struct {
 	c      *checker
 	r      Node
 	report bool
+	reads  map[*syntax.Func]bool
+	outer  []selection
+}
+
+// selection is what the arms of an enclosing handler select.
+type selection struct {
+	types map[string]bool
+	any   bool
+}
+
+// selectionOf returns what the arms of a handler select.
+func (rs *raiser) selectionOf(arms []*syntax.Arm) selection {
+	out := selection{types: map[string]bool{}}
+	for _, arm := range arms {
+		switch arm.Kind {
+		case syntax.TypedArm:
+			if t := rs.armType(arm); t != nil && isError(t) {
+				out.types[errorName(t)] = true
+			}
+		case syntax.AnyArm:
+			out.any = true
+		}
+	}
+	return out
+}
+
+// armType returns the type that a typed arm selects, or nil when it does not resolve.
+func (rs *raiser) armType(arm *syntax.Arm) syntax.Type {
+	if t := rs.c.p.locals[arm]; t != nil {
+		return t
+	}
+	return rs.c.p.Table.Type(arm.Type)
+}
+
+// unrecovered reports whether an enclosing handler does not select some failure of a set.
+func (rs *raiser) unrecovered(set RaiseSet) bool {
+	for _, h := range rs.outer {
+		if h.any {
+			return false
+		}
+		set = set.without(h.types)
+	}
+	return !set.Empty()
 }
 
 // inferRaises computes the raise set of every routine and closure as a fixpoint over the call graph.
 func (c *checker) inferRaises() {
+	stale := map[Node]bool{}
 	for _, n := range c.nodes {
 		c.p.raises[n] = setOf()
+		stale[n] = true
 	}
-	for changed := true; changed; {
-		changed = false
+	readers := map[*syntax.Func]map[Node]bool{}
+	for len(stale) > 0 {
 		for _, n := range c.nodes {
-			rs := &raiser{c: c, r: n}
+			if !stale[n] {
+				continue
+			}
+			delete(stale, n)
+			rs := &raiser{c: c, r: n, reads: map[*syntax.Func]bool{}}
 			set := rs.node(n)
-			if !set.equal(c.p.raises[n]) {
-				c.p.raises[n] = set
-				changed = true
+			for fn := range rs.reads {
+				if readers[fn] == nil {
+					readers[fn] = map[Node]bool{}
+				}
+				readers[fn][n] = true
+			}
+			if set.equal(c.p.raises[n]) {
+				continue
+			}
+			c.p.raises[n] = set
+			if n.Func != nil {
+				for reader := range readers[n.Func] {
+					stale[reader] = true
+				}
 			}
 		}
 	}
 }
 
-// reportRaises walks every routine once more at the fixpoint, reporting dead arms, undeclared escaping errors, and fallible target operands.
+// reportRaises walks every routine once more at the fixpoint and reports the faults of its raise sets.
 func (c *checker) reportRaises() {
 	for _, n := range c.nodes {
 		rs := &raiser{c: c, r: n, report: true}
@@ -182,11 +275,15 @@ func (c *checker) reportRaises() {
 				end--
 			}
 		}
-		c.report(o, o.Start, end, reason, "no failure of the protected operations can select this arm")
+		message := "no failure of the protected operations can select this arm"
+		if c.headerArm[k] {
+			message += ". Put the loop in a block and the arm in a handler on that block, because a handler on the loop does not protect the header, which can raise the error"
+		}
+		c.report(o, o.Start, end, reason, message)
 	}
 }
 
-// declared checks the declared error set of a routine, where one is written, against its escaping set, which it lists exactly in the error types the program declares while catalog errors escape unlisted, and which has no other effect because callers see the inferred set.
+// declared checks the declared error set of a routine, where one is written, against its escaping set.
 func (c *checker) declared(fn *syntax.Func, set RaiseSet) {
 	if len(fn.Raises) == 0 {
 		return
@@ -226,11 +323,62 @@ func (c *checker) declared(fn *syntax.Func, set RaiseSet) {
 	case len(missing) > 0:
 		c.reportName(fn, from, fn.Name, diagnostics.ContractUndeclared, fmt.Sprintf("%s can raise %s, which its declared error set does not list", name, strings.Join(missing, ", ")))
 	case set.Opaque:
-		c.reportName(fn, from, fn.Name, diagnostics.ContractUndeclared, fmt.Sprintf("%s can raise an error of a type its declared error set does not list", name))
+		cause := "due to missing error handling or conversion in some of its statements"
+		if len(set.origins) > 0 {
+			cause = "via " + sources(fn, set.origins) + " due to missing error handling or conversion"
+		}
+		c.reportName(fn, from, fn.Name, diagnostics.ContractUndeclared, fmt.Sprintf("%s raises errors beyond its declared error set %s", name, cause))
 	}
 }
 
-// routineName is the name of a routine as the source writes it, which the runtime report of an escaping error also shows.
+// sources lists the operations of a routine that bring an error of an unknown type into its escaping set.
+func sources(fn *syntax.Func, origins []syntax.Node) string {
+	list := slices.Clone(origins)
+	slices.SortFunc(list, func(a, b syntax.Node) int {
+		return cmp.Or(cmp.Compare(a.Where().Start, b.Where().Start), cmp.Compare(a.Where().End, b.Where().End))
+	})
+	list = slices.CompactFunc(list, func(a, b syntax.Node) bool { return keyOf(a.Where()) == keyOf(b.Where()) })
+	o := fn.Where()
+	body := o.File.Text[o.Start:o.End]
+	out := make([]string, len(list))
+	count := map[string]int{}
+	for i, n := range list {
+		t, whole := brief(n)
+		out[i] = diagnostics.Code(t)
+		if !whole || strings.Count(body, t) > 1 {
+			out[i] += fmt.Sprintf(" at line %d", n.Where().File.Pos(n.Where().Start).Line)
+		}
+		count[out[i]]++
+	}
+	for i, n := range list {
+		if count[out[i]] > 1 {
+			t, _ := brief(n)
+			out[i] = diagnostics.Code(t) + " at " + where(n)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// brief returns the source text of an operation, and whether it is the whole text.
+func brief(n syntax.Node) (string, bool) {
+	const limit = 40
+	o := n.Where()
+	t := o.File.Text[o.Start:o.End]
+	line, _, _ := strings.Cut(t, "\n")
+	if line == t && len(t) <= limit {
+		return t, true
+	}
+	if i := strings.IndexByte(line, '('); i >= 0 && i <= limit {
+		return line[:i] + "(...)", false
+	}
+	i := min(len(line), limit)
+	for i > 0 && i < len(line) && !utf8.RuneStart(line[i]) {
+		i--
+	}
+	return strings.TrimSpace(line[:i]) + "...", false
+}
+
+// routineName is the name of a routine as the source writes it.
 func routineName(e *resolve.Entry) string {
 	owner := ""
 	if e.Owner != nil {
@@ -243,9 +391,9 @@ func routineName(e *resolve.Entry) string {
 func (rs *raiser) node(n Node) RaiseSet {
 	switch {
 	case n.Func != nil && n.Func.Body != nil:
-		return rs.stmts(n.Func.Body.Stmts, true).esc
+		return rs.stmts(n.Func.Body.Stmts, true).escapes()
 	case n.Closure != nil && n.Closure.Body != nil:
-		return rs.stmts(n.Closure.Body.Stmts, true).esc
+		return rs.stmts(n.Closure.Body.Stmts, true).escapes()
 	case n.Closure != nil && n.Closure.Expr != nil:
 		return rs.expr(n.Closure.Expr)
 	}
@@ -267,7 +415,7 @@ func (rs *raiser) stmts(list []syntax.Stmt, live bool) outcome {
 // stmt returns the raise summary of one statement and records the set that escapes it.
 func (rs *raiser) stmt(s syntax.Stmt) outcome {
 	o := rs.summary(s)
-	rs.c.p.escapes[s] = o.esc
+	rs.c.p.escapes[s] = o.escapes()
 	return o
 }
 
@@ -298,7 +446,7 @@ func (rs *raiser) summary(s syntax.Stmt) outcome {
 	case *syntax.ExprStmt:
 		return plain(rs.expr(s.X), true)
 	case *syntax.For:
-		body := rs.stmts(s.Body.Stmts, true)
+		body := rs.loopBody(s.Body, setOf())
 		body.live = hasBreak(s.Body)
 		return body
 	case *syntax.CondFor:
@@ -312,7 +460,8 @@ func (rs *raiser) summary(s syntax.Stmt) outcome {
 		}
 		return out
 	case *syntax.IterFor:
-		out := plain(rs.expr(s.Source), true).then(rs.stmts(s.Body.Stmts, true))
+		source := rs.expr(s.Source)
+		out := plain(source, true).then(rs.loopBody(s.Body, source))
 		out.live = true
 		return out
 	case *syntax.Break, *syntax.Continue:
@@ -322,9 +471,8 @@ func (rs *raiser) summary(s syntax.Stmt) outcome {
 		out := plain(set, false)
 		if len(s.Values) == 1 {
 			if t := c.p.types[s.Values[0]]; t != nil && isError(t) {
-				raised := rs.errorValue(s.Values[0])
+				raised := rs.errorValue(s)
 				out.avail = out.avail.union(raised)
-				out.esc = out.esc.union(raised)
 				out.rets = raised
 			}
 		}
@@ -349,9 +497,28 @@ func (rs *raiser) summary(s syntax.Stmt) outcome {
 	case *syntax.Match:
 		return rs.match(s)
 	case *syntax.Handled:
-		return rs.handled(s)
+		return rs.handled(s, setOf())
 	}
 	panic(fmt.Sprintf("check: unexpected statement %T", s))
+}
+
+// loopBody walks the body of a loop with the header failures of a handler that phase A moved from the loop.
+func (rs *raiser) loopBody(b *syntax.Block, source RaiseSet) outcome {
+	out := plain(setOf(), true)
+	for _, s := range b.Stmts {
+		if !out.live {
+			break
+		}
+		h, ok := s.(*syntax.Handled)
+		if !ok || h.Loop == nil {
+			out = out.then(rs.stmt(s))
+			continue
+		}
+		o := rs.handled(h, source.union(out.avail))
+		rs.c.p.escapes[s] = o.escapes()
+		out = out.then(o)
+	}
+	return out
 }
 
 // hasBreak reports whether a loop body contains a break of the loop itself.
@@ -389,7 +556,7 @@ func (rs *raiser) constBool(x syntax.Expr) (bool, bool) {
 	return lit.Kind == syntax.KwTrue || lit.Kind == syntax.KwFalse, lit.Kind == syntax.KwTrue
 }
 
-// target returns the failures of an assignment target, which are those of its index and key operands, each fallible one reported, the read of every index selector inside its path, and the store through its last selector, which a compound assignment also reads, and records the failures of each selector as its site.
+// target returns the failures of an assignment target.
 func (rs *raiser) target(x syntax.Expr, compound bool) RaiseSet {
 	set := rs.path(x)
 	if ix, ok := x.(*syntax.IndexRead); ok {
@@ -403,7 +570,7 @@ func (rs *raiser) target(x syntax.Expr, compound bool) RaiseSet {
 	return set
 }
 
-// path returns the failures of the selectors of a target path that lead to its last selector: the index and key operands, and the read of each index selector.
+// path returns the failures of the selectors of a target path that lead to its last selector.
 func (rs *raiser) path(x syntax.Expr) RaiseSet {
 	switch x := x.(type) {
 	case *syntax.FieldRead:
@@ -418,14 +585,14 @@ func (rs *raiser) path(x syntax.Expr) RaiseSet {
 	return setOf()
 }
 
-// fallibleOperand reports an index or key operand of an assignment target that can fail, with its text and the errors that it can raise.
+// fallibleOperand reports an index or key operand of an assignment target that can fail.
 func (rs *raiser) fallibleOperand(x syntax.Expr, set RaiseSet) {
 	o := x.Where()
 	raised := strings.Join(set.Names(), ", ")
 	if set.Opaque {
 		raised = "an error"
 	}
-	rs.c.reportAt(x, diagnostics.AssignmentFallibleOperand, fmt.Sprintf("an index or key operand of an assignment target cannot be an operation that can fail; declare a variable with the value of %s first, because it can raise %s", diagnostics.Code(o.File.Text[o.Start:o.End]), raised))
+	rs.c.reportAt(x, diagnostics.AssignmentFallibleOperand, fmt.Sprintf("an index or key operand of an assignment target cannot be an operation that can fail. Declare a variable with the value of %s first, because it can raise %s", diagnostics.Code(o.File.Text[o.Start:o.End]), raised))
 }
 
 // read returns the failures of reading an index selector inside a target path and records them as its site.
@@ -439,7 +606,7 @@ func (rs *raiser) read(x syntax.Expr) RaiseSet {
 	return set
 }
 
-// selector returns the fault set of the row of an index operator that reads or stores through a selector, by the types of its container, key, and element.
+// selector returns the fault set of the row of an index operator that reads or stores through a selector.
 func (rs *raiser) selector(x *syntax.IndexRead, op string) RaiseSet {
 	types := []syntax.Type{rs.c.p.types[x.X], rs.c.p.types[x.Index]}
 	if op == "[]=" {
@@ -452,11 +619,11 @@ func (rs *raiser) selector(x *syntax.IndexRead, op string) RaiseSet {
 	return setOf(row.Faults...)
 }
 
-// errorValue returns the possible nominal types of an error-valued expression that a return raises: its declared type, so the binding of an any or any! arm raises the opaque set.
-func (rs *raiser) errorValue(x syntax.Expr) RaiseSet {
-	t := rs.c.p.types[x]
+// errorValue returns the possible nominal types of the error value that a return raises.
+func (rs *raiser) errorValue(s *syntax.Return) RaiseSet {
+	t := rs.c.p.types[s.Values[0]]
 	if builtinName(t) == "Error!" {
-		return opaque
+		return unknown(s)
 	}
 	return setOf(errorName(t))
 }
@@ -470,7 +637,7 @@ func (rs *raiser) exprs(list []syntax.Expr) RaiseSet {
 	return set
 }
 
-// expr returns the failures an expression can propagate: those of its operands and its own operation, where a constant expression contributes nothing.
+// expr returns the failures an expression can propagate: those of its operands and its own operation.
 func (rs *raiser) expr(x syntax.Expr) RaiseSet {
 	c := rs.c
 	if x == nil || c.p.constant[x] != nil || c.p.collections[x] != nil {
@@ -545,7 +712,7 @@ func (rs *raiser) expr(x syntax.Expr) RaiseSet {
 	panic(fmt.Sprintf("check: unexpected expression %T", x))
 }
 
-// unsupplied returns the failures of the read of a send that no arm of the send selects, which count at the send, where an arm without a type and an arm of the type Error! select every failure.
+// unsupplied returns the failures of the read of a send that no arm of the send selects, which count at the send.
 func (rs *raiser) unsupplied(x *syntax.Send) RaiseSet {
 	selected := map[string]bool{}
 	for _, arm := range x.Arms {
@@ -566,7 +733,7 @@ func (rs *raiser) args(args []*syntax.Arg) RaiseSet {
 	return set
 }
 
-// own returns the failures of the operation of an expression itself: the fixed set of a built-in row, the escaping set of a callee, or the outcomes of a remote operation, with the resolution of an element or entry receiver of a method call.
+// own returns the failures of the operation of an expression itself.
 func (rs *raiser) own(x syntax.Expr) RaiseSet {
 	c := rs.c
 	if w, ok := x.(*syntax.Wait); ok {
@@ -581,14 +748,20 @@ func (rs *raiser) own(x syntax.Expr) RaiseSet {
 	if k == nil {
 		return setOf()
 	}
+	if q, ok := x.(*syntax.QueryCall); ok && q.Step != "" && q.Step != syntax.CursorMore {
+		c.p.sites[x] = setOf()
+		return setOf()
+	}
 	set := setOf()
 	switch {
 	case k.message:
 	case k.op != nil:
 		set = setOf(k.op.Row.Faults...)
+	case k.query:
+		set = setOf(c.queryFaults(k.entry.Decl.(*syntax.Query))...)
 	case k.fn != nil && k.remote && k.kind == syntax.EntityMethod:
-		set = c.p.raises[Node{Func: k.fn}]
-		loads := k.entry.Level != resolve.TypeLevel || c.p.declaresParticipant(k.fn)
+		set = rs.raised(k.fn)
+		loads := k.entry.Level != resolve.TypeLevel || c.p.DeclaresParticipant(k.fn) || c.p.Loads(k.fn)
 		if loads {
 			set = set.union(setOf("NotFound!"))
 		}
@@ -599,15 +772,18 @@ func (rs *raiser) own(x syntax.Expr) RaiseSet {
 			}
 		}
 	case k.fn != nil:
-		set = c.p.raises[Node{Func: k.fn}]
+		set = rs.raised(k.fn)
 	case k.typ != nil:
-		set = opaque
+		set = unknown(x)
 	case k.lookup:
 		if x.(*syntax.Lookup).Form == syntax.Selecting {
 			set = setOf("NotFound!")
 		}
 	case k.create && k.remote:
 		set = setOf("Duplicate!")
+	}
+	if set.Opaque {
+		set.origins = []syntax.Node{x}
 	}
 	if k.remote {
 		set = set.union(runtimeTier)
@@ -621,13 +797,21 @@ func (rs *raiser) own(x syntax.Expr) RaiseSet {
 	return set
 }
 
-// commits reports whether an execution of an entity method ends with a commit, which holds when the method stores to a field of its instance, creates an instance, or calls, in its own transaction, a method that does, and which is the case in which a call of the method can fail as a commit fails.
+// raised returns the inferred set of a routine and records the read.
+func (rs *raiser) raised(fn *syntax.Func) RaiseSet {
+	if rs.reads != nil {
+		rs.reads[fn] = true
+	}
+	return rs.c.p.raises[Node{Func: fn}]
+}
+
+// commits reports whether a call of an entity method can raise the failures of a commit.
 func (c *checker) commits(fn *syntax.Func, seen map[*syntax.Func]bool) bool {
 	if seen[fn] {
 		return false
 	}
 	seen[fn] = true
-	if c.mutating(fn) || c.p.Creates(fn) {
+	if c.mutating(fn) || c.p.DeclaresParticipant(fn) || c.p.Creates(fn) {
 		return true
 	}
 	for _, e := range c.edges[Node{Func: fn}] {
@@ -638,64 +822,30 @@ func (c *checker) commits(fn *syntax.Func, seen map[*syntax.Func]bool) bool {
 	return false
 }
 
-// handled returns the summary of a handled statement, where its arms select from what each protected statement makes available, a failure inside an arm is reported and reaches only the enclosing handlers while the original error continues outward, and an explicit error return from an arm escapes.
-func (rs *raiser) handled(s *syntax.Handled) outcome {
+// handled returns the summary of a block handler.
+func (rs *raiser) handled(s *syntax.Handled, header RaiseSet) outcome {
 	c := rs.c
-	var protected []syntax.Stmt
-	header := setOf()
-	compound := true
-	var heads []RaiseSet
-	switch st := s.Stmt.(type) {
-	case *syntax.Block:
-		protected = st.Stmts
-		compound = isCompound(s)
-	case *syntax.For:
-		protected = st.Body.Stmts
-	case *syntax.CondFor:
-		protected = st.Body.Stmts
-		header = rs.expr(st.Cond)
-	case *syntax.IterFor:
-		protected = st.Body.Stmts
-		header = rs.expr(st.Source)
-	case *syntax.Match:
-		header = rs.subject(st)
-		for _, arm := range st.Arms {
-			if arm.Body != nil {
-				protected = append(protected, arm.Body)
-				heads = append(heads, rs.exprs(arm.Patterns))
-			}
-		}
-	case *syntax.If:
-		return rs.stmt(branchHandlers(s, st))
-	default:
-		protected = []syntax.Stmt{s.Stmt}
-		compound = false
+	b, ok := s.Stmt.(*syntax.Block)
+	if !ok {
+		panic(fmt.Sprintf("check: unexpected handled statement %T", s.Stmt))
 	}
-	inner := plain(header, true)
+	protected := b.Stmts
+	recovered := region(b)
+	compound := recovered == nil
+	inner := plain(setOf(), true)
+	outer := rs.outer
+	rs.outer = append(slices.Clip(outer), rs.selectionOf(s.Arms))
 	var per []outcome
-	for i, p := range protected {
+	for _, p := range protected {
 		if !inner.live {
 			per = append(per, plain(setOf(), false))
 			continue
 		}
 		o := rs.stmt(p)
-		if heads != nil {
-			o = plain(heads[i], true).then(o)
-		}
 		per = append(per, o)
 		inner = inner.then(o)
 	}
-	switch st := s.Stmt.(type) {
-	case *syntax.For:
-		inner.live = hasBreak(st.Body)
-	case *syntax.CondFor, *syntax.IterFor:
-		inner.live = true
-	case *syntax.Match:
-		inner.live = !covered(st.Arms)
-		for _, o := range per {
-			inner.live = inner.live || o.live
-		}
-	}
+	rs.outer = outer
 	available := setOf()
 	for _, o := range per {
 		available = available.union(o.avail)
@@ -703,20 +853,21 @@ func (rs *raiser) handled(s *syntax.Handled) outcome {
 	selected := map[string]bool{}
 	remaining := available
 	hasAny := false
-	out := outcome{avail: header, esc: header, rets: setOf(), live: inner.live}
+	out := plain(setOf(), inner.live)
 	for _, arm := range s.Arms {
 		live := false
 		var selects RaiseSet
 		switch arm.Kind {
 		case syntax.TypedArm:
-			t := c.p.locals[arm]
-			if t == nil {
-				t = c.p.Table.Type(arm.Type)
+			t := rs.armType(arm)
+			if t == nil || !isError(t) {
+				live = true
+				break
 			}
 			name := errorName(t)
-			live = name != "" && !selected[name] && (available.Types[name] || available.Opaque)
+			live = !selected[name] && available.selectable(name)
 			selects = setOf(name)
-			if name != "" && !selected[name] {
+			if !selected[name] {
 				selected[name] = true
 				remaining = remaining.without(map[string]bool{name: true})
 			}
@@ -726,62 +877,45 @@ func (rs *raiser) handled(s *syntax.Handled) outcome {
 			hasAny = true
 		}
 		rs.mark(arm, live, true)
-		if rs.report && arm.Values != nil {
-			rs.placeValue(s.Stmt, armValues(arm), selects)
-		}
-		if rs.report && compound {
-			if arm.Values != nil {
-				rs.replacement(arm.Values, armValues(arm), protected, per, selects)
+		if rs.report {
+			for n := range selects.Types {
+				if header.Types[n] {
+					c.headerArm[keyOf(arm.Origin)] = true
+				}
 			}
 			for _, res := range resumes(arm.Body) {
-				rs.replacement(res.Values, res, protected, per, selects)
+				if compound {
+					rs.replacement(res.Values, res, protected, per, selects)
+				} else {
+					rs.placeValue(recovered, res, selects)
+				}
 			}
-			if assigned, ok := c.p.noop[arm]; ok {
+			if assigned, ok := c.p.noop[arm]; ok && compound {
 				rs.noopReads(protected, per, selects, assigned)
 			}
 		}
-		var a outcome
-		switch {
-		case arm.Values != nil:
-			a = plain(rs.exprs(arm.Values), true)
-		case arm.Body != nil:
-			a = rs.stmt(arm.Body)
-		}
+		a := rs.stmt(arm.Body)
 		out.avail = out.avail.union(a.avail)
 		if !a.avail.Empty() {
 			out.avail = out.avail.union(selects)
 		}
-		out.esc = out.esc.union(a.rets)
+		if live && rs.unrecovered(a.fails) {
+			out.fails = out.fails.union(selects)
+		}
 		out.rets = out.rets.union(a.rets)
 		out.live = out.live || a.live
 	}
 	if hasAny {
-		remaining = setOf()
+		return out
 	}
 	out.avail = out.avail.union(remaining)
-	out.esc = out.esc.union(remaining)
+	out.fails = out.fails.union(inner.fails.without(selected))
 	out.rets = out.rets.union(inner.rets.without(selected))
 	return out
 }
 
-// branchHandlers places the handler of an if on each branch block, because the handler protects the statements of the branches and not the conditions.
-func branchHandlers(s *syntax.Handled, st *syntax.If) *syntax.If {
-	guarded := func(b *syntax.Block) *syntax.Block {
-		h := &syntax.Handled{Origin: s.Origin, Stmt: &syntax.Block{Origin: b.Origin, Stmts: b.Stmts}, Arms: s.Arms}
-		return &syntax.Block{Origin: b.Origin, Stmts: []syntax.Stmt{h}}
-	}
-	out := &syntax.If{Origin: st.Origin, Cond: st.Cond, Then: guarded(st.Then)}
-	switch e := st.Else.(type) {
-	case *syntax.If:
-		out.Else = branchHandlers(s, e)
-	case *syntax.Block:
-		out.Else = guarded(e)
-	}
-	return out
-}
-
-// noopReads reports a read, after a protected statement that a no-op arm can recover, of a variable that statement stores and that neither the arm nor a later statement stored first.
-func (rs *raiser) noopReads(protected []syntax.Stmt, per []outcome, selects RaiseSet, assigned map[string]bool) {
+// noopReads reports a read of a variable that a protected statement stores and a no-op arm leaves unassigned.
+func (rs *raiser) noopReads(protected []syntax.Stmt, per []outcome, selects RaiseSet, assigned map[variable]bool) {
 	c := rs.c
 	for i, p := range protected {
 		o := per[i]
@@ -792,22 +926,22 @@ func (rs *raiser) noopReads(protected []syntax.Stmt, per []outcome, selects Rais
 		if !selectable {
 			continue
 		}
-		names := map[string]bool{}
+		unassigned := map[variable]bool{}
 		for _, v := range c.storedPlaces(p).vars {
-			if !assigned[v.name] {
-				names[v.name] = true
+			if !assigned[v.variable] {
+				unassigned[v.variable] = true
 			}
 		}
 		for _, later := range protected[i+1:] {
-			if len(names) == 0 {
+			if len(unassigned) == 0 {
 				break
 			}
 			syntax.Inspect(later, func(n syntax.Node) bool {
 				switch n := n.(type) {
 				case *syntax.Name:
-					if names[n.Name] && n.Module == "" && n.Owner == nil && c.p.bindings[n] != nil {
-						c.reportAt(n, diagnostics.VariableUseBeforeAssign, diagnostics.Code(n.Name)+" cannot be read while unassigned, which it is after the no-op arm that recovers the statement storing it")
-						delete(names, n.Name)
+					if b := c.p.bindings[n]; b != nil && unassigned[b.variable()] {
+						c.reportAt(n, diagnostics.VariableUseBeforeAssign, diagnostics.Code(sourceName(n))+" cannot be read while unassigned, which it is after the no-op arm that recovers the statement storing it")
+						delete(unassigned, b.variable())
 					}
 				case *syntax.Closure:
 					return false
@@ -816,14 +950,9 @@ func (rs *raiser) noopReads(protected []syntax.Stmt, per []outcome, selects Rais
 			})
 			if st, ok := later.(*syntax.Store); ok {
 				for _, t := range st.Targets {
-					if n, ok := t.(*syntax.Name); ok {
-						delete(names, n.Name)
+					if b := c.p.stored[t]; b != nil {
+						delete(unassigned, b.variable())
 					}
-				}
-			}
-			if d, ok := later.(*syntax.VarDecl); ok {
-				for _, t := range d.Targets {
-					delete(names, t.Name)
 				}
 			}
 		}
@@ -855,36 +984,44 @@ func resumes(body syntax.Stmt) []*syntax.Resume {
 	return out
 }
 
-// placeValue rejects an arm that supplies values where it selects a failure of the validation of an array or dictionary place that an assignment targets, which permits only diversion or return.
-func (rs *raiser) placeValue(st syntax.Stmt, at syntax.Node, selects RaiseSet) {
-	var targets []syntax.Expr
-	switch st := st.(type) {
-	case *syntax.Store:
-		targets = st.Targets
-	case *syntax.CompoundStore:
-		targets = []syntax.Expr{st.Target}
-	}
-	for _, t := range targets {
-		for x := t; x != nil; {
-			switch y := x.(type) {
-			case *syntax.FieldRead:
-				x = y.X
-			case *syntax.IndexRead:
-				for n := range selects.Types {
-					if rs.c.p.sites[y].Types[n] {
-						rs.c.reportAt(at, diagnostics.HandleIncompatibleReplacement, "an arm that recovers the validation of a mutable place must divert or return and cannot supply values")
-						return
+// placeValue rejects a resume that supplies values where its arm selects a failure of the validation of a place.
+func (rs *raiser) placeValue(region *syntax.Block, at *syntax.Resume, selects RaiseSet) {
+	places := map[origin]bool{}
+	syntax.Inspect(region, func(n syntax.Node) bool {
+		if st, ok := n.(*syntax.Store); ok {
+			for _, t := range st.Targets {
+				for x := t; x != nil; {
+					switch y := x.(type) {
+					case *syntax.FieldRead:
+						x = y.X
+					case *syntax.IndexRead:
+						places[keyOf(y.Origin)] = true
+						x = y.X
+					default:
+						x = nil
 					}
 				}
-				x = y.X
-			default:
-				x = nil
 			}
 		}
+		_, closure := n.(*syntax.Closure)
+		return !closure
+	})
+	found := false
+	syntax.Inspect(region, func(n syntax.Node) bool {
+		if y, ok := n.(*syntax.IndexRead); ok && places[keyOf(y.Origin)] {
+			for e := range selects.Types {
+				found = found || rs.c.p.sites[y].Types[e]
+			}
+		}
+		_, closure := n.(*syntax.Closure)
+		return !found && !closure
+	})
+	if found {
+		rs.c.reportAt(at, diagnostics.HandleIncompatibleReplacement, "an arm that recovers the validation of a mutable place must divert or return and cannot supply values")
 	}
 }
 
-// replacement checks the values an arm of a block or loop handler supplies against the results of every protected statement the arm can recover.
+// replacement checks the values a resume supplies against the results of every statement its arm can recover.
 func (rs *raiser) replacement(values []syntax.Expr, at syntax.Node, protected []syntax.Stmt, per []outcome, selects RaiseSet) {
 	c := rs.c
 	for i, p := range protected {
@@ -932,7 +1069,7 @@ func (rs *raiser) replacement(values []syntax.Expr, at syntax.Node, protected []
 	}
 }
 
-// typeAgainst types a deferred arm value in check mode against the type one recovered statement requires, and reports whether it types there without a fault, dropping any fault it would raise because the caller reports the incompatible replacement.
+// typeAgainst types a deferred arm value against the type a recovered statement requires, and reports success.
 func (c *checker) typeAgainst(v syntax.Expr, d deferredValue, want syntax.Type) bool {
 	faults, diags := len(c.faults), len(c.diags)
 	c.TypeOf(v, d.sc, d.r, want)
@@ -943,27 +1080,28 @@ func (c *checker) typeAgainst(v syntax.Expr, d deferredValue, want syntax.Type) 
 	return true
 }
 
-// fits reports whether a typed value stands where a type is required, where an integer literal fits any integer type whose range holds it.
+// fits reports whether a typed value stands where a type is required.
 func (c *checker) fits(v syntax.Expr, want syntax.Type) bool {
 	t := c.p.types[v]
 	if contextual(v) {
 		if lit, ok := v.(*syntax.Lit); ok && lit.Kind == syntax.IntLit {
-			return integerBounds[builtinName(unwrap(want))] != [2]*big.Int{} && c.inRange(lit, false, want)
+			return c.inRange(lit, false, want)
 		}
 		if p, ok := v.(*syntax.Prim); ok && len(p.Args) == 1 {
 			if lit, ok := p.Args[0].(*syntax.Lit); ok && lit.Kind == syntax.IntLit {
-				return integerBounds[builtinName(unwrap(want))] != [2]*big.Int{} && c.inRange(lit, true, want)
+				return c.inRange(lit, true, want)
 			}
 		}
 	}
 	return t != nil && !isNone(t) && Assignable(t, want)
 }
 
-// inRange reports whether an integer literal, negated or not, lies within the range of an integer type.
+// inRange reports whether an integer literal, negated or not, lies within the range of a type that it can take.
 func (c *checker) inRange(lit *syntax.Lit, negative bool, want syntax.Type) bool {
-	bounds, ok := integerBounds[builtinName(unwrap(want))]
+	name := builtinName(unwrap(want))
+	bounds, ok := integerBounds[name]
 	if !ok {
-		return false
+		return name == "Decimal"
 	}
 	n, _ := new(big.Int).SetString(lit.Canonical(), 10)
 	if negative {
@@ -985,7 +1123,7 @@ func (rs *raiser) mark(arm *syntax.Arm, live bool, handler bool) {
 	c.handlerArm[arm] = handler
 }
 
-// isOutcome reports whether a match selects among the outcomes of its subject: the subject can fail with an outcome of its own and an arm has an outcome form.
+// isOutcome reports whether a match selects among the outcomes of its subject.
 func (rs *raiser) isOutcome(s *syntax.Match) bool {
 	if s.Subject == nil || !outcomeArms(s.Arms) {
 		return false
@@ -1007,16 +1145,7 @@ func covered(arms []*syntax.Arm) bool {
 	return false
 }
 
-// subject returns the summary of the header of a match: the failures of a value subject, or the arguments and unselected outcomes of an outcome subject.
-func (rs *raiser) subject(s *syntax.Match) RaiseSet {
-	if !rs.isOutcome(s) {
-		return rs.expr(s.Subject)
-	}
-	out, _ := rs.outcomes(s)
-	return out.esc
-}
-
-// outcomes returns the summary of the subject of an outcome match, marking which arms its outcomes can select: the failures of the arguments and the outcomes that no arm selects, and whether every success outcome is selected.
+// outcomes returns the summary of the subject of an outcome match, marking which arms its outcomes can select.
 func (rs *raiser) outcomes(s *syntax.Match) (outcome, bool) {
 	c := rs.c
 	all := rs.own(s.Subject)
@@ -1033,9 +1162,10 @@ func (rs *raiser) outcomes(s *syntax.Match) (outcome, bool) {
 				t = c.p.Table.Type(arm.Type)
 			}
 			switch {
+			case t == nil:
 			case isError(t):
 				name := errorName(t)
-				live = !selected[name] && (all.Types[name] || all.Opaque)
+				live = !selected[name] && all.selectable(name)
 				selected[name] = true
 				remaining = remaining.without(map[string]bool{name: true})
 			case success != nil && presentMember(success, t):
@@ -1063,11 +1193,11 @@ func (rs *raiser) outcomes(s *syntax.Match) (outcome, bool) {
 	}
 	out := plain(rs.subjectArguments(s.Subject), false)
 	out.avail = out.avail.union(remaining)
-	out.esc = out.esc.union(remaining)
+	out.fails = out.fails.union(remaining)
 	return out, successCovered
 }
 
-// match returns the summary of a match: a value match unions its parts, and an outcome match selects among the outcomes of its subject.
+// match returns the summary of a match.
 func (rs *raiser) match(s *syntax.Match) outcome {
 	if !rs.isOutcome(s) {
 		out := plain(rs.expr(s.Subject), true)
@@ -1106,7 +1236,7 @@ func (rs *raiser) match(s *syntax.Match) outcome {
 	return out
 }
 
-// subjectArguments returns the failures of evaluating the operands of a subject operation, which are failures of the match statement and not outcomes of the operation.
+// subjectArguments returns the failures of evaluating the operands of a subject operation.
 func (rs *raiser) subjectArguments(x syntax.Expr) RaiseSet {
 	switch x := x.(type) {
 	case *syntax.Wait:
@@ -1144,4 +1274,13 @@ func (rs *raiser) subjectArguments(x syntax.Expr) RaiseSet {
 		return rs.exprs(slots)
 	}
 	return setOf()
+}
+
+// sourceName returns a local name as the source writes it, without the suffix of a fresh name.
+func sourceName(x *syntax.Name) string {
+	o := x.Where()
+	if text := o.File.Text[o.Start:o.End]; text != "" && strings.HasPrefix(x.Name, text) {
+		return text
+	}
+	return x.Name
 }

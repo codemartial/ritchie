@@ -3,6 +3,7 @@
 package gen
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -28,7 +29,7 @@ var rlrValues = map[string]bool{
 	"ErrorStep": true, "ErrorType": true, "ErrorField": true, "ErrorLocation": true,
 }
 
-// builtinName returns the name of the built-in type that a type is, or the empty string, where an entity and the identity of an entity type are the UUId that identifies the instance, and a type of the change stream of an entity type is none of them.
+// builtinName returns the name of the built-in type that a type is, or the empty string.
 func builtinName(t syntax.Type) string {
 	n, ok := t.(*syntax.Named)
 	switch {
@@ -67,7 +68,7 @@ func (e *emitter) entry(t syntax.Type) *resolve.Entry {
 	return en
 }
 
-// structOf returns the declaration of a struct type, of an event, whose values are structs, or of a view, whose rows are values with one field for each column, or nil.
+// structOf returns the declaration of a struct type, of an event, whose values are structs, or of a view.
 func (e *emitter) structOf(t syntax.Type) *resolve.Entry {
 	if en := e.entry(t); en != nil && (en.Kind == resolve.StructKind || en.Kind == resolve.ViewKind || en.Kind == resolve.EventKind) {
 		return en
@@ -157,7 +158,7 @@ func (e *emitter) unsupportedType(t syntax.Type) {
 // keyable reports whether a dictionary key type has a Go type whose equality is the Ritchie equality.
 func (e *emitter) keyable(t syntax.Type) bool { return e.comparable(t, map[*resolve.Entry]bool{}) }
 
-// projected reports whether a dictionary with a key type is a map from the key projection to entries that retain the key value.
+// projected reports whether a dictionary is a map from a key projection to entries that retain the key value.
 func (e *emitter) projected(key syntax.Type) bool {
 	if e.keyable(key) {
 		return false
@@ -166,7 +167,7 @@ func (e *emitter) projected(key syntax.Type) bool {
 	return ok
 }
 
-// projection returns the comparable Go type whose equality is the Ritchie equality of a key type, and false for a type with none.
+// projection returns the comparable Go type whose equality is the Ritchie equality of a key type.
 func (e *emitter) projection(t syntax.Type) (string, bool) {
 	if e.keyable(t) {
 		return e.goType(t), true
@@ -211,7 +212,7 @@ func (e *emitter) projectFn(t syntax.Type) string {
 	return "func(k " + e.goType(t) + ") " + p + " { return " + e.project(t, "k") + " }"
 }
 
-// entryValue returns the Go expression of the value stored in the Go map m of a dictionary with a key type, given the Go expression of the key projection p.
+// entryValue returns the Go expression of the value stored in the Go map m of a dictionary with a key type.
 func (e *emitter) entryValue(key syntax.Type, m, p string) string {
 	if e.projected(key) {
 		return m + "[" + p + "].Val"
@@ -219,7 +220,7 @@ func (e *emitter) entryValue(key syntax.Type, m, p string) string {
 	return m + "[" + p + "]"
 }
 
-// stored returns the Go expression of what the Go map m of a dictionary type stores under the projection p for the key k and the value v.
+// stored returns the Go expression of what the Go map of a dictionary type stores for a key and a value.
 func (e *emitter) stored(t *syntax.Dict, m, p, k, v string) string {
 	if e.projected(t.Key) {
 		return "rlr.EntryKeyed(" + m + ", " + p + ", " + k + ", " + v + ")"
@@ -227,7 +228,7 @@ func (e *emitter) stored(t *syntax.Dict, m, p, k, v string) string {
 	return v
 }
 
-// comparable reports whether Go equality on the Go type of a Ritchie type is the Ritchie equality, visiting each struct once.
+// comparable reports whether Go equality on the Go type of a Ritchie type is the Ritchie equality.
 func (e *emitter) comparable(t syntax.Type, seen map[*resolve.Entry]bool) bool {
 	if n, ok := t.(*syntax.Nullable); ok {
 		return e.comparable(n.Elem, seen)
@@ -254,10 +255,10 @@ func (e *emitter) comparable(t syntax.Type, seen map[*resolve.Entry]bool) bool {
 	return false
 }
 
-// recursive reports whether a type is a struct that contains itself through its fields and nullables, whose nullable is an rlr.Box: a Go struct cannot contain itself, and a copy of a box shares the recursive descendants that a write copies route by route.
+// recursive reports whether a type is a struct that contains itself through its fields and nullables.
 func (e *emitter) recursive(t syntax.Type) bool { return e.p.Recursive(t) }
 
-// nullable is the Go representation of a nullable type and the rlr functions of its operations, an rlr.Box for a struct that contains itself and an rlr.Option otherwise, which every consumer of a nullable reads here so that no consumer can omit a representation.
+// nullable is the Go representation of a nullable type and the rlr functions of its operations.
 type nullable struct {
 	boxed  bool
 	goType string
@@ -292,7 +293,7 @@ func (e *emitter) nullable(n *syntax.Nullable) nullable {
 	}
 }
 
-// boxed reports whether the nullable of a value type is an rlr.Box: the one choice of representation, which nullable, a narrowed read of the present value, and the sharing of a copy read.
+// boxed reports whether the nullable of a value type is an rlr.Box.
 func (e *emitter) boxed(t syntax.Type) bool { return e.recursive(t) }
 
 // none returns the Go expression of the absent value of a nullable type.
@@ -333,7 +334,7 @@ func (e *emitter) clone(t syntax.Type, x string) string {
 	case *syntax.Nullable:
 		return "rlr.CloneOption(" + x + ", " + e.cloneFn(t.Elem) + ")"
 	}
-	return x + ".clone()"
+	return e.structCopy(e.structOf(t)) + "(" + x + ")"
 }
 
 // cloneFn returns the Go function that copies a value of a type.
@@ -343,9 +344,61 @@ func (e *emitter) cloneFn(t syntax.Type) string {
 	case !e.deep(t):
 		return "rlr.Same[" + g + "]"
 	case e.structOf(t) != nil:
-		return g + ".clone"
+		return e.structCopy(e.structOf(t))
 	}
 	return "func(v " + g + ") " + g + " { return " + e.clone(t, "v") + " }"
+}
+
+// structCopy returns the name of the Go function that copies a struct value.
+func (e *emitter) structCopy(en *resolve.Entry) string {
+	name := helperName("K", e.home, en.Module, en.Name)
+	if e.helped[name] {
+		return name
+	}
+	e.helped[name] = true
+	g := typeName(en.Module, en.Name)
+	var b strings.Builder
+	fmt.Fprintf(&b, "func %s(v %s) %[2]s {\n", name, g)
+	for _, f := range e.p.Fields(en) {
+		if t := e.t.Type(f.Type); e.deep(t) {
+			fmt.Fprintf(&b, "v.%s = %s\n", fieldName(f.Name), e.clone(t, "v."+fieldName(f.Name)))
+		}
+	}
+	b.WriteString("return v\n}\n\n")
+	e.helpers.WriteString(b.String())
+	return name
+}
+
+// equality returns the name of the Go function that compares two values of a type with fields.
+func (e *emitter) equality(en *resolve.Entry) string {
+	name := helperName("A", e.home, en.Module, en.Name)
+	if e.helped[name] {
+		return name
+	}
+	e.helped[name] = true
+	g := typeName(en.Module, en.Name)
+	var b strings.Builder
+	fmt.Fprintf(&b, "func %s(a, b %s) bool {\n", name, g)
+	if en.Kind == resolve.StreamKind {
+		b.WriteString("switch {\n")
+		for _, ev := range e.eventsOf(en) {
+			v := fieldName(eventName(ev))
+			fmt.Fprintf(&b, "case a.%s != nil:\nreturn b.%[1]s != nil && %s(*a.%[1]s, *b.%[1]s)\n", v, e.equality(ev))
+		}
+		b.WriteString("}\nreturn true\n}\n\n")
+	} else {
+		tests := []string{}
+		for _, f := range e.p.Fields(en) {
+			n := fieldName(f.Name)
+			tests = append(tests, e.equal(e.t.Type(f.Type), "a."+n, "b."+n))
+		}
+		if len(tests) == 0 {
+			tests = []string{"true"}
+		}
+		b.WriteString("return " + strings.Join(tests, " && ") + "\n}\n\n")
+	}
+	e.helpers.WriteString(b.String())
+	return name
 }
 
 // plainDisplay reports whether rlr renders a value of a type as it is.
@@ -366,7 +419,7 @@ func (e *emitter) plainDisplay(t syntax.Type) bool {
 // display returns the Go expression of the value that rlr renders as the default display of a value.
 func (e *emitter) display(t syntax.Type, x string) string {
 	if e.enumOf(t) != nil {
-		return x + ".form()"
+		return x + ".Form()"
 	}
 	if e.plainDisplay(t) {
 		return x
@@ -432,12 +485,12 @@ func (e *emitter) equal(t syntax.Type, a, b string) string {
 	}
 	if isError(t) {
 		if en := e.entry(t); en != nil && len(e.p.Fields(en)) > 0 {
-			return "rlr.EqualErrors(" + a + ", " + b + ", " + typeName(en.Module, en.Name) + ".equal)"
+			return "rlr.EqualErrors(" + a + ", " + b + ", " + e.equality(en) + ")"
 		}
 		return "rlr.SameType(" + a + ", " + b + ")"
 	}
-	if e.structOf(t) != nil || e.streamOf(t) != nil {
-		return a + ".equal(" + b + ")"
+	if en := cmp.Or(e.structOf(t), e.streamOf(t)); en != nil {
+		return e.equality(en) + "(" + a + ", " + b + ")"
 	}
 	return a + " == " + b
 }
@@ -445,9 +498,10 @@ func (e *emitter) equal(t syntax.Type, a, b string) string {
 // equalFn returns the Go function that compares two values of a type.
 func (e *emitter) equalFn(t syntax.Type) string {
 	g := e.goType(t)
+	en := cmp.Or(e.structOf(t), e.streamOf(t))
 	switch {
-	case e.structOf(t) != nil || e.streamOf(t) != nil:
-		return g + ".equal"
+	case en != nil:
+		return e.equality(en)
 	case rlrValues[builtinName(t)]:
 		return "rlr.Equal" + builtinName(t)
 	}
@@ -471,7 +525,7 @@ func (e *emitter) lessFn(t syntax.Type) string {
 
 var signedWidths = map[string]int{"Int8": 8, "Int16": 16, "Int32": 32, "Int": 64, "Int64": 64}
 
-// convert returns the Go expression of a value of one type at a position that requires another: integer widening, the injection into a nullable, and the future or the collection of futures that holds a value.
+// convert returns the Go expression of a value of one type at a position that requires another.
 func (e *emitter) convert(from, to syntax.Type, x string) string {
 	if from == nil || to == nil || check.Same(from, to) {
 		return x

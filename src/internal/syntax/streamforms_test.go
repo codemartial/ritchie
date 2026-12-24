@@ -1,6 +1,6 @@
 // This file tests the forms of streams and messages: the publication statement
 // with its delay or its period, the cancellation, the message arrow, the operations
-// of a stream, and the header of a reactor.
+// of a stream, and the header of a consumer.
 package syntax
 
 import (
@@ -57,14 +57,14 @@ func TestStreamFormsParseAndPrint(t *testing.T) {
 	if got := Print(f); got != streamForms {
 		t.Errorf("got\n%s\nwant\n%s", got, streamForms)
 	}
-	var published, cancelled, messages, reactors []string
+	var published, cancelled, messages, consumers []string
 	for _, d := range f.Decls {
 		fn, ok := d.(*Func)
 		if !ok {
 			continue
 		}
 		if fn.Consumes != nil {
-			reactors = append(reactors, fn.Name+" "+fn.Consumes.Name+" "+fn.Event()+" "+Print(fn.Params[0].Type))
+			consumers = append(consumers, fn.Name+" "+fn.Consumes.Name+" "+fn.Event()+" "+Print(fn.Params[0].Type))
 		}
 		Inspect(fn, func(n Node) bool {
 			switch n := n.(type) {
@@ -97,7 +97,7 @@ func TestStreamFormsParseAndPrint(t *testing.T) {
 		{"the publications", published, []string{"Orders~> Orders~>Paid { number: self.number }", "Orders~> Orders~>Placed { number: number }", "Orders~> p", "Orders~> Orders~>Placed { number: number } after 15m", "Orders~> p every wait(number)"}},
 		{"the cancellations", cancelled, []string{"Orders~>Placed number"}},
 		{"the messages", messages, []string{"t->close()", "@Desk->note(number)", "self->note(number)"}},
-		{"the reactors", reactors, []string{"placed Orders~> Placed Orders~>Placed", "every Orders~>  Orders~>", "changed $Task~>  $Task~>Changed"}},
+		{"the consumers", consumers, []string{"placed Orders~> Placed Orders~>Placed", "every Orders~>  Orders~>", "changed $Task~>  $Task~>Changed"}},
 	}
 	for _, c := range facts {
 		if !slices.Equal(c.got, c.want) {
@@ -106,16 +106,16 @@ func TestStreamFormsParseAndPrint(t *testing.T) {
 	}
 }
 
-func TestReactorHeaderIsOneParamNoResult(t *testing.T) {
+func TestConsumerHeaderIsOneParamNoResult(t *testing.T) {
 	const orders = "Orders~> {\n    Placed { Int number }\n}\n"
 	rows := []struct{ fact, header string }{
-		{"a reactor is a method of a service", "placed(Placed e) <~ Orders"},
-		{"a reactor has one parameter", "@Desk.placed(Placed e, Int n) <~ Orders"},
-		{"a reactor has a parameter", "@Desk.placed() <~ Orders"},
+		{"a consumer is a method of a service", "placed(Placed e) <~ Orders"},
+		{"a consumer has one parameter", "@Desk.placed(Placed e, Int n) <~ Orders"},
+		{"a consumer has a parameter", "@Desk.placed() <~ Orders"},
 		{"the type of the parameter is the name of an event", "@Desk.placed(Orders~>Placed e) <~ Orders"},
-		{"a reactor has no result", "@Desk.placed(Placed e) -> Int <~ Orders"},
-		{"a reactor on a change stream declares its parameter without a type", "@Desk.placed(Changed e) <~ $Task~>"},
-		{"a parameter without a type stands only in a reactor", "@Desk.placed(e)"},
+		{"a consumer has no result", "@Desk.placed(Placed e) -> Int <~ Orders"},
+		{"a consumer on a change stream declares its parameter without a type", "@Desk.placed(Changed e) <~ $Task~>"},
+		{"a parameter without a type stands only in a consumer", "@Desk.placed(e)"},
 	}
 	for _, r := range rows {
 		if _, diags := parseText("case.ri", orders+r.header+" {\n}\n"); len(diags) == 0 {

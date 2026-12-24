@@ -43,7 +43,7 @@ $Sum.total() -> Decimal {
 
 @Shop {}
 
-// Each reactor keeps its own stream position.
+// Each consumer keeps its own stream position.
 @Shop.sum(Placed e) <~ Orders {
     $Sum s = $Sum[name: "all"] else create $Sum {}
     s.add(e.total)

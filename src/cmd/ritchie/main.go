@@ -5,12 +5,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 
 	"ritchie.dev/internal/driver"
 )
 
 func main() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(200)
+	}
 	status := dispatch(os.Args[1:], os.Stdout, os.Stderr,
 		func(args []string) int {
 			return driver.Main(args, driver.OSHost("ritchie compile", os.Stdout, os.Stderr))

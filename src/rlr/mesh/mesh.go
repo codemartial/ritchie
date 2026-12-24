@@ -2,16 +2,16 @@
 package mesh
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
 	"io"
+	"math"
 	"os"
 	"runtime/debug"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
+	"uuid"
 )
 
 // Locator names a logical unit independently of process.
@@ -19,40 +19,27 @@ type Locator struct {
 	Publication, Module, Unit string
 }
 
-// Envelope identifies one invocation with its allowance as a remaining duration and the margin of its call tree.
+// Envelope identifies one invocation with its budget as a remaining duration.
 type Envelope struct {
 	Source, Destination  Locator
 	Origin, RID, Attempt uint64
 	Budget               time.Duration
-	Margin               time.Duration
 }
 
-// Request is one invocation as a unit receives it, where the target closes Stop when the cancel signal of the caller arrives, Identity is the identity of the interaction, which every attempt and every repeated execution of its cause carries and which is empty for an invocation that cannot mutate, and Cause is the identity of the invocation that issued it.
+// Instance is the identity of an entity instance with its stored state.
+type Instance struct {
+	ID    uuid.UUID
+	State string
+}
+
+// Request is one invocation as a unit receives it, with the copies that its caller asks for.
 type Request struct {
 	Envelope Envelope
 	Method   string
 	Args     []any
+	Wants    bool
+	Later    []uuid.UUID
 	Stop     <-chan struct{}
-	Identity string
-	Cause    string
-}
-
-// Derive returns the identity of an interaction that an execution with the identity cause issued, from the parts that distinguish it among the interactions of that execution, so that a repeated execution of the cause issues the same identity.
-func Derive(cause string, parts ...string) string {
-	h := sha256.New()
-	h.Write([]byte(cause))
-	for _, p := range parts {
-		h.Write([]byte{0})
-		h.Write([]byte(p))
-	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
-}
-
-// fresh returns the identity of an interaction that no other interaction caused.
-func fresh() string {
-	var b [16]byte
-	rand.Read(b[:])
-	return hex.EncodeToString(b[:])
 }
 
 // AppResponse is the final response that the handler of a completed invocation returns.
@@ -60,6 +47,8 @@ type AppResponse struct {
 	Rejected bool
 	Err      error
 	Results  []any
+	Held     []Instance
+	Stale    []uuid.UUID
 }
 
 // Response is the one response of a started invocation.
@@ -72,7 +61,7 @@ type Response struct {
 // Declined is the response of an invocation whose handler did not start.
 func Declined() Response { return Response{Clean: true} }
 
-// Expired is the response of an invocation whose handler did not start before its usable budget ended.
+// Expired is the response of an invocation that its budget ended with relevant state unaltered.
 func Expired() Response { return Response{Clean: true, Expired: true} }
 
 // Pending delivers the one response of a started invocation.
@@ -88,12 +77,12 @@ func Settled(r Response) Pending {
 // Handler runs one invocation of a unit and returns its final response.
 type Handler func(inv *Invocation, req Request) AppResponse
 
-// Observer is a unit that observes each invocation of it with the arguments of the call when the caller enqueues the invocation, before the caller's telemetry records it.
+// Observer is a unit that observes each invocation of it when the caller enqueues the invocation.
 type Observer interface {
 	Enqueued(Request)
 }
 
-// Unit starts invocations on one logical unit and delivers the cancel signal of a caller to the invocation that the envelope identifies.
+// Unit starts invocations on one logical unit and delivers the cancel signal of a caller.
 type Unit interface {
 	Invoke(Request) Response
 	Cancel(Envelope)
@@ -104,12 +93,42 @@ type Unit interface {
 type Realization interface {
 	Locate(Locator) (Unit, bool)
 	Telemetry() Sink
+	Allocate(Envelope) Allocation
+}
+
+// Allocation holds the default budget of an entry and the duration deducted from each outgoing budget.
+type Allocation struct {
+	Entry, HopLoss time.Duration
+}
+
+const (
+	DefaultBudget  = 2 * time.Second
+	DefaultHopLoss = 10 * time.Millisecond
+)
+
+const (
+	EntryBudgetEnv = "RITCHIE_ENTRY_BUDGET_MS"
+	HopLossEnv     = "RITCHIE_HOP_LOSS_MS"
+)
+
+// Milliseconds reads the environment variable name as a positive integer of milliseconds and reports whether it is set.
+func Milliseconds(name string) (d time.Duration, set bool, err error) {
+	text, set := os.LookupEnv(name)
+	if !set {
+		return 0, false, nil
+	}
+	ms, perr := strconv.ParseInt(text, 10, 64)
+	if perr != nil || ms <= 0 || ms > math.MaxInt64/int64(time.Millisecond) {
+		return 0, true, errors.New(name + " is not a positive integer of milliseconds")
+	}
+	return time.Duration(ms) * time.Millisecond, true, nil
 }
 
 // UnitSpec is one unit of the application as the runtime hands it to the mesh.
 type UnitSpec struct {
 	Locator Locator
 	Handler Handler
+	Entity  bool
 }
 
 // Hosted is one unit as a target receives it.
@@ -134,7 +153,7 @@ const (
 	CancelReceived
 )
 
-// Record is one telemetry record, where Method is the method of an outgoing invocation and Outcome is the error that the caller of a settled invocation receives, or the empty name for a value.
+// Record is one telemetry record.
 type Record struct {
 	Kind        RecordKind
 	Envelope    Envelope
@@ -152,31 +171,36 @@ type Sink interface {
 
 const DefaultLimit = 255
 
-// Runtime is the caller runtime of one process, whose Attempts is the count of times that it sends an invocation that cannot mutate and ends without a verdict, which ReadAttempts gives when it is not positive, whose Limit bounds the outgoing invocations that each unit has in flight and the reads that each invocation has in the queue of its unit or in flight, and whose Outcome names the error a caller receives for a response of a method that can or cannot mutate, or the empty name for a value.
+// Runtime is the caller runtime of one process, with its limits and its rules for classifying a response.
 type Runtime struct {
 	Limit       int
 	Attempts    int
 	Outcome     func(r Response, mutates bool) string
+	Alters      func(r Response, entity bool) bool
 	realization Realization
+	entities    map[Locator]bool
 	defects     io.Writer
 	contains    bool
 	ids         atomic.Uint64
 	lanes       sync.Map
 }
 
-// lane holds the outgoing invocations of one unit: the count in flight and the invocations that wait for a place under the limit, in order of dispatch.
+// lane holds the outgoing invocations of one unit.
 type lane struct {
 	mu      sync.Mutex
 	active  int
 	waiting []*Call
 }
 
-// New is the caller runtime of a process whose units the realization built by host serves and whose contained host faults are reported to defects.
+// New is the caller runtime of a process whose units the realization built by host serves.
 func New(units []UnitSpec, host func([]Hosted) Realization, defects io.Writer) *Runtime {
-	rt := &Runtime{defects: defects, contains: Contains()}
+	rt := &Runtime{defects: defects, contains: Contains(), entities: map[Locator]bool{}}
 	hosted := make([]Hosted, len(units))
 	for i, u := range units {
 		hosted[i] = Hosted{Locator: u.Locator, Serve: rt.contained(u.Handler)}
+		if u.Entity {
+			rt.entities[u.Locator] = true
+		}
 	}
 	rt.realization = host(hosted)
 	return rt
@@ -190,10 +214,10 @@ const (
 	readPause    = 5 * time.Millisecond
 )
 
-// again reports whether the response of an invocation that cannot mutate carries no verdict and no expiry, so that the runtime may send the invocation again inside its budget.
+// again reports whether the response of an invocation that cannot mutate carries no verdict and no expiry.
 func again(r Response) bool { return !r.Done && !r.Expired }
 
-// retried sends an invocation that cannot mutate again while its response carries no verdict, up to the count of attempts of the runtime, which is ReadAttempts unless the runtime states another, with a pause of readPause before the second attempt that doubles before each later one, where each further attempt follows a pause, has a new attempt number and the allowance that remains, and is not sent when the allowance would end during the pause or the caller has settled the invocation.
+// retried sends an invocation that cannot mutate again while its response carries no verdict.
 func (c *Call) retried(r Response) Response {
 	attempts := c.inv.rt.Attempts
 	if attempts <= 0 {
@@ -219,7 +243,15 @@ func (c *Call) retried(r Response) Response {
 	return r
 }
 
-// limit returns the bound of the runtime on the outgoing invocations of a unit in flight, which is the window on the reads of an invocation.
+// alters reports whether the response of a mutating invocation may have altered relevant state.
+func (rt *Runtime) alters(r Response, entity bool) bool {
+	if rt.Alters != nil {
+		return rt.Alters(r, entity)
+	}
+	return r.Done && !r.AppResponse.Rejected && r.AppResponse.Err == nil
+}
+
+// limit returns the bound of the runtime on the outgoing invocations of a unit in flight.
 func (rt *Runtime) limit() int {
 	if rt.Limit <= 0 {
 		return DefaultLimit
@@ -227,18 +259,16 @@ func (rt *Runtime) limit() int {
 	return rt.Limit
 }
 
-// Invocation is the record of one invocation in progress, with the window on its reads under the mutex: the count of its reads that hold a place, which are those in the queue of its unit or in flight, and the reads that it holds until a place is free, in order of dispatch, where a positive each marks an invocation without a budget of its own, whose every outgoing invocation has each as its allowance from its own start.
+// Invocation is the record of one invocation in progress, whose calls get its remaining budget less its hop loss.
 type Invocation struct {
-	Envelope  Envelope
-	Identity  string
-	Cause     string
-	mutations atomic.Uint64
-	rt        *Runtime
-	unclean   atomic.Bool
-	altered   atomic.Bool
-	deadline  time.Time
-	each      time.Duration
-	stop      <-chan struct{}
+	Envelope Envelope
+	rt       *Runtime
+	unclean  atomic.Bool
+	altered  atomic.Bool
+	deadline time.Time
+	hop      time.Duration
+	each     time.Duration
+	stop     <-chan struct{}
 
 	mu     sync.Mutex
 	placed int
@@ -266,7 +296,7 @@ func (inv *Invocation) reserve() bool {
 	return true
 }
 
-// vacate frees the place of a settled read and gives it to the first read that the invocation holds and that has not settled, which enters the queue of its unit at the end.
+// vacate frees the place of a settled read and gives it to the first held read that has not settled.
 func (inv *Invocation) vacate(c *Call) {
 	inv.mu.Lock()
 	if !c.placed {
@@ -295,47 +325,39 @@ func (inv *Invocation) vacate(c *Call) {
 // Stopped is closed when the cancel signal of the caller has arrived.
 func (inv *Invocation) Stopped() <-chan struct{} { return inv.stop }
 
-// Altered reports whether the invocation may have altered relevant state: an outgoing invocation that can mutate completed, or was sent and settled without a response.
+// Altered reports whether the invocation may have altered relevant state.
 func (inv *Invocation) Altered() bool { return inv.altered.Load() || inv.unclean.Load() }
 
-// Client is the record of a caller outside every unit under the budget of an external trigger.
+// Client is the record of a caller outside every unit, each of whose invocations is an entry under the budget.
 func (rt *Runtime) Client(budget time.Duration) *Invocation {
 	origin := rt.ids.Add(1)
-	return &Invocation{Envelope: Envelope{Origin: origin, RID: origin, Budget: budget}, Identity: fresh(), rt: rt, deadline: time.Now().Add(budget)}
+	env := Envelope{Origin: origin, RID: origin, Budget: budget}
+	return &Invocation{Envelope: env, rt: rt, deadline: time.Now().Add(budget), hop: rt.realization.Allocate(env).HopLoss}
 }
 
-const allowanceShare = 70
-
-// Trigger is the record of an external trigger under an entry budget, whose allowance pool is allowanceShare percent of the budget and whose margin is the rest.
-func (rt *Runtime) Trigger(entry time.Duration) *Invocation {
-	inv := rt.Client(entry * allowanceShare / 100)
-	inv.Envelope.Margin = entry - inv.Envelope.Budget
-	return inv
+// EntryBudget is the budget that the realization allocates to an entry without one of its own.
+func (rt *Runtime) EntryBudget() time.Duration {
+	return rt.realization.Allocate(Envelope{}).Entry
 }
 
-// Entry is the trigger of the program's entry run, which has no budget of its own and gives each invocation that it issues the allowance and the margin of a trigger under budget, and records that the entry has started.
-func (rt *Runtime) Entry(budget time.Duration) *Invocation {
-	inv := rt.Trigger(budget)
+// Entry is the client of the program's entry run, each of whose invocations is an entry under the allocated budget.
+func (rt *Runtime) Entry() *Invocation {
+	inv := rt.Client(rt.EntryBudget())
 	inv.each = inv.Envelope.Budget
 	rt.realization.Telemetry().Record(Record{Kind: EntryStarted, Envelope: inv.Envelope})
 	return inv
 }
 
-// Remaining is the time left of the invocation's budget, or the allowance of each outgoing invocation for an invocation without a budget of its own.
-func (inv *Invocation) Remaining() time.Duration {
-	if inv.each > 0 {
-		return inv.each
-	}
-	return time.Until(inv.deadline)
-}
-
-// remaining is the allowance left for the call: that of its invocation, or for an invocation without a budget of its own the time left of the allowance that began with the call.
-func (c *Call) remaining() time.Duration {
+// wait is the time until the caller of the call settles it without a response.
+func (c *Call) wait() time.Duration {
 	if c.inv.each > 0 {
 		return time.Until(c.began.Add(c.inv.each))
 	}
-	return c.inv.Remaining()
+	return time.Until(c.inv.deadline)
 }
+
+// remaining is the budget of the call when sent now, which ends one hop loss before its caller settles it.
+func (c *Call) remaining() time.Duration { return c.wait() - c.inv.hop }
 
 const (
 	callWaiting uint32 = iota
@@ -344,12 +366,13 @@ const (
 	callEnded
 )
 
-// Call is one outgoing invocation of a caller from its dispatch to its local settlement, which is the arrival of its response, the caller deadline, or the caller's abandonment, whichever is first, and which passes from waiting for a place under the limit, to holding one as sent, to being dispatched to its destination when allowance remains, to ended when it settles, where placed, under the mutex of its invocation, records that a read holds a place under the window.
+// Call is one outgoing invocation of a caller, from its dispatch to its local settlement.
 type Call struct {
 	inv     *Invocation
 	began   time.Time
 	unit    Unit
 	mutates bool
+	entity  bool
 	placed  bool
 	lane    *lane
 	state   atomic.Uint32
@@ -361,24 +384,29 @@ type Call struct {
 	watch  func(Response)
 }
 
-// Start dispatches one invocation of method at dst with the arguments, recording whether the method carries the mark "can mutate", and returns without a wait: the invocation is sent at once when the calling unit has a place under its limit and otherwise when an earlier invocation of the unit settles, and it settles at the caller deadline at the latest.
+// Start dispatches one invocation of method at dst with the arguments and returns without a wait.
 func (inv *Invocation) Start(dst Locator, method string, mutates bool, args []any) *Call {
-	return inv.start(dst, method, mutates, args, true, false, nil)
+	return inv.start(dst, Request{Method: method, Args: args}, mutates, true, false, nil)
 }
 
-// StartWatched dispatches one invocation of a method that cannot mutate as Start does, and its settlement calls watch with the response, on the goroutine that settles it, after the response is ready for the demand point.
+// StartRequest dispatches the method and the arguments of a request as Start does.
+func (inv *Invocation) StartRequest(dst Locator, mutates bool, req Request) *Call {
+	return inv.start(dst, req, mutates, true, false, nil)
+}
+
+// StartWatched dispatches a read as Start does, and its settlement calls watch with the response.
 func (inv *Invocation) StartWatched(dst Locator, method string, args []any, watch func(Response)) *Call {
-	return inv.start(dst, method, false, args, true, false, watch)
+	return inv.start(dst, Request{Method: method, Args: args}, false, true, false, watch)
 }
 
-// StartAhead dispatches a read as StartWatched does when a place under the window of the invocation is free, and returns nil without a dispatch when none is, because a read that runs ahead of its statement takes no place from a read that its routine has reached.
+// StartAhead dispatches a read as StartWatched does when a place under the window is free, and returns nil if not.
 func (inv *Invocation) StartAhead(dst Locator, method string, args []any, watch func(Response)) *Call {
-	return inv.start(dst, method, false, args, true, true, watch)
+	return inv.start(dst, Request{Method: method, Args: args}, false, true, true, watch)
 }
 
-// start dispatches one invocation as Start does, with a caller deadline when bounded, and it gives up the place it took when the expiry settles the invocation before the send, which is why the mutex of a call guards the request budget that the send writes and the expiry timer that the expiry goroutine reads while the start arms it, where a read enters the queue of its unit when it has a place under the window of the invocation, and the invocation holds it otherwise, unless it runs ahead, when a window without a free place refuses it.
-func (inv *Invocation) start(dst Locator, method string, mutates bool, args []any, bounded, ahead bool, watch func(Response)) *Call {
-	c := &Call{inv: inv, began: time.Now(), mutates: mutates, reply: make(chan Response, 1), watch: watch}
+// start dispatches one invocation as Start does, with a caller deadline when bounded.
+func (inv *Invocation) start(dst Locator, req Request, mutates bool, bounded, ahead bool, watch func(Response)) *Call {
+	c := &Call{inv: inv, began: time.Now(), mutates: mutates, entity: inv.rt.entities[dst], reply: make(chan Response, 1), watch: watch}
 	unit, found := inv.rt.realization.Locate(dst)
 	if !found {
 		c.state.Store(callEnded)
@@ -395,13 +423,10 @@ func (inv *Invocation) start(dst Locator, method string, mutates bool, args []an
 		c.placed = true
 	}
 	c.unit = unit
-	c.req = Request{Method: method, Args: args, Envelope: Envelope{
+	c.req = req
+	c.req.Envelope = Envelope{
 		Source: inv.Envelope.Destination, Destination: dst,
 		Origin: inv.Envelope.Origin, RID: inv.rt.ids.Add(1), Attempt: inv.rt.ids.Add(1),
-		Margin: inv.Envelope.Margin,
-	}, Cause: inv.Identity}
-	if mutates {
-		c.req.Identity = Derive(inv.Identity, strconv.FormatUint(inv.mutations.Add(1), 10))
 	}
 	if o, ok := unit.(Observer); ok {
 		o.Enqueued(c.req)
@@ -409,7 +434,7 @@ func (inv *Invocation) start(dst Locator, method string, mutates bool, args []an
 	c.record(Record{Kind: Enqueued})
 	if bounded {
 		c.mu.Lock()
-		c.expiry = time.AfterFunc(c.remaining()+inv.Envelope.Margin, c.expire)
+		c.expiry = time.AfterFunc(c.wait(), c.expire)
 		c.mu.Unlock()
 	}
 	l, found := inv.rt.lanes.Load(inv.Envelope.Destination)
@@ -432,7 +457,7 @@ func (inv *Invocation) start(dst Locator, method string, mutates bool, args []an
 	return c
 }
 
-// enter puts an invocation at the end of the queue of its unit: it is sent at once when the unit has a place under its limit and otherwise when an earlier invocation of the unit settles.
+// enter puts an invocation at the end of the queue of its unit.
 func (c *Call) enter() {
 	c.lane.mu.Lock()
 	if c.lane.active >= c.inv.rt.limit() {
@@ -449,7 +474,7 @@ func (c *Call) enter() {
 	c.send()
 }
 
-// record writes a telemetry record of the invocation to the sink of its destination, filling the fields that identify the invocation.
+// record writes a telemetry record of the invocation to the sink of its destination.
 func (c *Call) record(r Record) {
 	c.mu.Lock()
 	r.Envelope, r.Parent, r.Mutates, r.Method = c.req.Envelope, c.inv.Envelope.RID, c.mutates, c.req.Method
@@ -457,14 +482,14 @@ func (c *Call) record(r Record) {
 	c.unit.Telemetry().Record(r)
 }
 
-// end settles the invocation locally with its response: it records the settlement with the error the caller receives, notes that a completed mutation may have altered the caller's state, frees the place of a read under the window of its invocation, and delivers the response to the demand point.
+// end settles the invocation locally and delivers its response to the demand point.
 func (c *Call) end(r Response) {
 	c.mu.Lock()
 	if c.expiry != nil {
 		c.expiry.Stop()
 	}
 	c.mu.Unlock()
-	if c.mutates && r.Done && !r.AppResponse.Rejected && r.AppResponse.Err == nil {
+	if c.mutates && c.inv.rt.alters(r, c.entity) {
 		c.inv.altered.Store(true)
 	}
 	var outcome string
@@ -479,7 +504,7 @@ func (c *Call) end(r Response) {
 	}
 }
 
-// expire settles the invocation at the caller deadline from the evidence of the caller: an invocation that was not dispatched is not sent, and a dispatched one receives the cancel signal.
+// expire settles the invocation at the caller deadline from the evidence of the caller.
 func (c *Call) expire() {
 	switch {
 	case c.state.CompareAndSwap(callWaiting, callEnded):
@@ -489,14 +514,20 @@ func (c *Call) expire() {
 		c.end(Expired())
 	case c.state.CompareAndSwap(callDispatched, callEnded):
 		c.cancel()
-		if c.mutates {
-			c.inv.unclean.Store(true)
-		}
-		c.end(Response{})
+		c.end(c.lost())
 	}
 }
 
-// send sends an invocation that holds a place under the limit with the allowance that remains, or settles it unsent when no allowance remains.
+// lost is the response of a dispatched invocation that the caller settles without a response.
+func (c *Call) lost() Response {
+	if c.mutates {
+		c.inv.unclean.Store(true)
+		return Response{}
+	}
+	return Expired()
+}
+
+// send sends an invocation that holds a place with the budget that remains, or settles it unsent.
 func (c *Call) send() {
 	budget := c.remaining()
 	c.mu.Lock()
@@ -522,7 +553,7 @@ func (c *Call) send() {
 	}()
 }
 
-// release gives the place of a settled invocation to the first waiting invocation of its unit that has not been abandoned.
+// release gives the place of a settled invocation to the first waiting invocation of its unit.
 func (c *Call) release() {
 	l := c.lane
 	l.mu.Lock()
@@ -539,7 +570,7 @@ func (c *Call) release() {
 	l.mu.Unlock()
 }
 
-// Abandon settles an invocation whose outcome the caller no longer needs: an invocation that was not dispatched is not sent, and the destination of a dispatched one without a response receives the cancel signal.
+// Abandon settles an invocation whose outcome the caller no longer needs.
 func (c *Call) Abandon() {
 	switch {
 	case c.state.CompareAndSwap(callWaiting, callEnded):
@@ -549,10 +580,7 @@ func (c *Call) Abandon() {
 		c.end(Expired())
 	case c.state.CompareAndSwap(callDispatched, callEnded):
 		c.cancel()
-		if c.mutates {
-			c.inv.unclean.Store(true)
-		}
-		c.end(Response{})
+		c.end(c.lost())
 	}
 }
 
@@ -566,7 +594,7 @@ func (c *Call) cancel() {
 	c.release()
 }
 
-// Settle is the demand point of an invocation, at which the caller waits for its local settlement, which the caller deadline bounds, unless one of the stops closes first, in which case the caller abandons the invocation and the second result is false.
+// Settle is the demand point of an invocation, at which the caller waits for its local settlement.
 func (c *Call) Settle(stops ...<-chan struct{}) (Response, bool) {
 	var first, second <-chan struct{}
 	if len(stops) > 0 {
@@ -585,7 +613,7 @@ func (c *Call) Settle(stops ...<-chan struct{}) (Response, bool) {
 	return <-c.reply, false
 }
 
-// Await is the demand point of an invocation as Settle is, except that a receipt from wake returns before the settlement, with the second result false, and leaves the invocation in flight.
+// Await is the demand point of an invocation as Settle is.
 func (c *Call) Await(wake, first, second <-chan struct{}) (Response, bool) {
 	select {
 	case r := <-c.reply:
@@ -601,7 +629,7 @@ func (c *Call) Await(wake, first, second <-chan struct{}) (Response, bool) {
 
 // Dispatch starts one invocation as Start does, without a caller deadline, and returns the delivery of its response.
 func (inv *Invocation) Dispatch(dst Locator, method string, mutates bool, args []any) Pending {
-	return inv.start(dst, method, mutates, args, false, false, nil).reply
+	return inv.start(dst, Request{Method: method, Args: args}, mutates, false, false, nil).reply
 }
 
 // Obtain is the demand point of a dispatched invocation without a caller deadline.
@@ -615,7 +643,7 @@ func (inv *Invocation) Obtain(p Pending) Response {
 
 const PanicEnv = "RITCHIE_PANIC"
 
-// Contains reports whether the recover sites of the runtime recover a host fault, which the environment variable PanicEnv turns off with the value 1, so that a compiler developer receives the panic report of Go with the stack of the fault, where the runtime reads the answer once for its handlers and tasks and the entry reads it once at its start, and a deferred function that finds it false returns without a call of recover, because a recovered fault that is raised again loses the stack of the fault.
+// Contains reports whether the recover sites of the runtime recover a host fault.
 func Contains() bool { return os.Getenv(PanicEnv) != "1" }
 
 // Contains reports whether the runtime of the invocation contains host faults.
@@ -624,7 +652,7 @@ func (inv *Invocation) Contains() bool { return inv.rt.contains }
 // contained wraps a handler so that a recoverable host fault ends only its own invocation.
 func (rt *Runtime) contained(h Handler) func(Request) Response {
 	return func(req Request) (resp Response) {
-		inv := &Invocation{Envelope: req.Envelope, Identity: req.Identity, Cause: req.Cause, rt: rt, deadline: time.Now().Add(req.Envelope.Budget), stop: req.Stop}
+		inv := &Invocation{Envelope: req.Envelope, rt: rt, deadline: time.Now().Add(req.Envelope.Budget), hop: rt.realization.Allocate(req.Envelope).HopLoss, stop: req.Stop}
 		defer func() {
 			if !rt.contains {
 				return
@@ -634,7 +662,7 @@ func (rt *Runtime) contained(h Handler) func(Request) Response {
 				return
 			}
 			if _, halted := fault.(Halt); halted {
-				resp = Response{Clean: !inv.unclean.Load()}
+				resp = Response{Clean: !inv.Altered()}
 				return
 			}
 			clean := !inv.unclean.Load()
@@ -649,7 +677,7 @@ func (rt *Runtime) contained(h Handler) func(Request) Response {
 	}
 }
 
-// Halt is the panic value with which the body of a cancelled invocation or task ends at a point where it would wait, which the recover sites of the runtime take as the end of the body and do not report.
+// Halt is the panic value with which the body of a cancelled invocation or task ends at a point where it would wait.
 type Halt struct{}
 
 // Defect writes the report of an internal defect.

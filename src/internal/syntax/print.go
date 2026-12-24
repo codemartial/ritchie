@@ -562,7 +562,10 @@ func (n *VarDecl) print(p *printer) {
 		if i > 0 {
 			p.w(", ")
 		}
-		typeText := p.capture(func() { t.Type.print(p) })
+		typeText := ""
+		if t.Type != nil {
+			typeText = p.capture(func() { t.Type.print(p) })
+		}
 		if typeText != previous {
 			p.w(typeText + " ")
 			previous = typeText
@@ -836,7 +839,7 @@ func (n *MethodCall) print(p *printer) {
 	p.args(n.Args)
 }
 
-// access returns the token between the destination of a call and the name of its method: the message arrow for a message and a dot for a call.
+// access returns the token between the destination of a call and the name of its method.
 func access(message bool) string {
 	if message {
 		return Arrow.String()
@@ -1065,6 +1068,12 @@ func (n *Dict) print(p *printer) {
 }
 
 func (n *Nullable) print(p *printer) {
+	if _, ok := n.Elem.(*FuncType); ok {
+		p.w("(")
+		n.Elem.print(p)
+		p.w(")?")
+		return
+	}
 	n.Elem.print(p)
 	p.w("?")
 }

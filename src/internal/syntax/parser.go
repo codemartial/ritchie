@@ -80,7 +80,7 @@ func (p *parser) got(k Kind) bool {
 
 func (p *parser) expect(k Kind) Token {
 	if !p.at(k) {
-		p.fail("expected " + diagnostics.Code(k.String()))
+		p.fail("expected " + k.wanted())
 	}
 	return p.next()
 }
@@ -123,7 +123,7 @@ func (p *parser) fail(message string) {
 	if t.Kind == EOF {
 		message += " before the end of the file"
 	} else {
-		message += "; found " + diagnostics.Code(t.Kind.String())
+		message += ". The code has " + diagnostics.Code(t.found()) + " here"
 	}
 	p.failAt(t.Start, max(t.End, t.Start+1), diagnostics.UnexpectedToken, message)
 }
@@ -158,7 +158,7 @@ func (p *parser) recovered(start int, parse func()) (ok bool) {
 	return true
 }
 
-// resync skips to the next newline at the bracket depth of the statement that started at token index start, or to the closing brace of its block.
+// resync skips to the next newline at the bracket depth of a statement, or to the closing brace of its block.
 func (p *parser) resync(start int) {
 	depth := 0
 	for i := start; i < p.pos; i++ {
@@ -216,20 +216,45 @@ func (p *parser) tryType() (Type, bool) {
 }
 
 // isKeyword reports whether a token is a reserved word.
-func isKeyword(t Token) bool { return t.Kind >= KwAnd && t.Kind <= KwWhere }
+func isKeyword(t Token) bool { return t.Kind >= KwAnd && t.Kind <= KwUnique }
 
-// misnamed reports the token in the position of a variable name that is a keyword or a name of another class, stating the rule that the name breaks.
-func (p *parser) misnamed(t Token) {
-	switch {
-	case isKeyword(t):
-		p.failAt(t.Start, t.End, diagnostics.UnexpectedToken, diagnostics.Code(t.Text)+" is a keyword and cannot name a variable")
-	case t.Kind == TypeParam:
-		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a variable name must start with a lowercase letter or "+diagnostics.Code("_")+"; the single uppercase letter "+diagnostics.Code(t.Text)+" is a type parameter")
+// unreserved reports a keyword in the position of a name, where the role is what the name is for.
+func (p *parser) unreserved(t Token, role string) {
+	if isKeyword(t) {
+		p.failAt(t.Start, t.End, diagnostics.UnexpectedToken, diagnostics.Code(t.Text)+" is a keyword and cannot name a "+role)
 	}
-	p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a variable name must start with a lowercase letter or "+diagnostics.Code("_")+"; "+diagnostics.Code(t.Text)+" is a name of another class")
 }
 
-// typedName returns the token after a type prefix when an initializer follows it, which is the token in the position of a declared name, and restores the position.
+// name consumes a name of the class of a variable, where the role is what the name is for.
+func (p *parser) name(role string) string {
+	p.unreserved(p.tok(), role)
+	return p.expect(Variable).Text
+}
+
+// initialName consumes the name and the colon that can begin an entry, or returns the empty text.
+func (p *parser) initialName(role string) string {
+	if p.peek(1).Kind != Colon {
+		return ""
+	}
+	p.unreserved(p.tok(), role)
+	if !p.at(Variable) {
+		return ""
+	}
+	name := p.next().Text
+	p.next()
+	return name
+}
+
+// misnamed reports the token in the position of a variable name that is a keyword or a name of another class.
+func (p *parser) misnamed(t Token) {
+	p.unreserved(t, "variable")
+	if t.Kind == TypeParam {
+		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a variable name must start with a lowercase letter or "+diagnostics.Code("_")+". "+diagnostics.Code(t.Text)+" is the form of a type parameter")
+	}
+	p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a variable name must start with a lowercase letter or "+diagnostics.Code("_")+". "+diagnostics.Code(t.Text)+" is a name of another class")
+}
+
+// typedName returns the token after a type prefix when an initializer follows it.
 func (p *parser) typedName() (Token, bool) {
 	start := p.pos
 	defer func() { p.pos = start }()
@@ -255,7 +280,7 @@ func isTypeClass(k Kind) bool {
 	return false
 }
 
-// misnamedLoop reports a loop variable before in that is a keyword or a name of a class that no variable has, where the tokens before in are names separated by commas.
+// misnamedLoop reports a loop variable before in that is a keyword or a name of a class that no variable has.
 func (p *parser) misnamedLoop() {
 	var wrong *Token
 	for i := 0; ; i += 2 {
@@ -346,6 +371,12 @@ func (p *parser) statement() Stmt {
 		s = &Continue{Origin: p.org(start, ContinueStmt), Label: p.optionalLabel()}
 	case KwMatch:
 		s = p.matchStmt()
+	case KwElse:
+		t := p.tok()
+		p.failAt(t.Start, t.End, diagnostics.UnexpectedToken, "write "+diagnostics.Code("else")+" on the line of the closing brace of its "+diagnostics.Code("if")+", as in "+diagnostics.Code("} else {"))
+	case KwHandle:
+		t := p.tok()
+		p.failAt(t.Start, t.End, diagnostics.UnexpectedToken, "write "+diagnostics.Code("handle")+" on the line on which the statement that it protects ends, as in "+diagnostics.Code("} handle {"))
 	case LBrace:
 		s = p.block()
 	case Variable:
@@ -356,7 +387,7 @@ func (p *parser) statement() Stmt {
 			s = p.forStmt(start, label)
 		case p.peek(1).Kind == Colon:
 			t := p.tok()
-			p.failAt(t.Start, t.End, diagnostics.LabelNonLoop, "a label must stand on a for loop; "+diagnostics.Code(t.Text)+" labels another statement")
+			p.failAt(t.Start, t.End, diagnostics.LabelNonLoop, "a label must stand on a for loop. "+diagnostics.Code(t.Text)+" labels another statement")
 		case p.word("join") && (p.peek(1).Kind == Newline || p.peek(1).Kind == RBrace || p.peek(1).Kind == EOF):
 			p.next()
 			s = &Join{p.org(start, JoinStmt)}
@@ -366,7 +397,7 @@ func (p *parser) statement() Stmt {
 	case Constant:
 		if p.peek(1).Kind == Colon {
 			t := p.tok()
-			p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a loop label must be a VARIABLE name; "+diagnostics.Code(t.Text)+" is a CONSTANT")
+			p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a loop label must start with a lowercase letter or "+diagnostics.Code("_")+". "+diagnostics.Code(t.Text)+" is a name of another class")
 		}
 		s = p.simpleStatement()
 	default:
@@ -375,7 +406,7 @@ func (p *parser) statement() Stmt {
 	if p.at(KwHandle) {
 		s = p.handled(start, s)
 	}
-	return s
+	return p.cursorLoop(s)
 }
 
 func (p *parser) optionalLabel() string {
@@ -383,7 +414,7 @@ func (p *parser) optionalLabel() string {
 	case Variable:
 		return p.next().Text
 	case TypeParam, Constant, TypeName, EntityType, ServiceType, ViewType, QueryName, ErrorType:
-		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a loop label must be a VARIABLE name; "+diagnostics.Code(t.Text)+" is a name of another class")
+		p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a loop label must start with a lowercase letter or "+diagnostics.Code("_")+". "+diagnostics.Code(t.Text)+" is a name of another class")
 	}
 	return ""
 }
@@ -393,7 +424,7 @@ func startsExpr(t Token) bool {
 	switch t.Kind {
 	case Variable, TypeParam, Constant, TypeName, EntityType, ServiceType, ViewType, QueryName, ErrorType,
 		IntLit, FloatLit, StringLit, RawStringLit, BytesLit, RawBytesLit, FStringLit, DurationLit, DateLit, TimeLit, DateTimeLit,
-		KwTrue, KwFalse, KwNone, KwSelf, KwCreate, KwNot, Minus, LParen, LBracket:
+		KwTrue, KwFalse, KwNone, KwSelf, KwNot, Minus, LParen, LBracket:
 		return true
 	}
 	return false
@@ -444,10 +475,12 @@ func (p *parser) simpleStatement() Stmt {
 		}
 		return p.varDecl(start, t)
 	}
+	p.foreignStatement()
 	p.misnamedLocal()
 	p.allowAssign = true
 	x := p.expr()
 	p.allowAssign = false
+	p.foreignDefine()
 	switch k := p.tok().Kind; {
 	case k == Assign:
 		return p.store(start, x)
@@ -477,7 +510,7 @@ func (p *parser) simpleStatement() Stmt {
 			break
 		}
 		o := x.Where()
-		p.failAt(o.Start, o.End, diagnostics.DiscardedValue, "the value of the expression is discarded; only a call can stand as a statement")
+		p.failAt(o.Start, o.End, diagnostics.DiscardedValue, "the value of the expression is discarded. Use the value or remove the expression")
 	}
 	return &ExprStmt{Origin: p.org(start, ExprStmtNode), X: x}
 }
@@ -544,6 +577,7 @@ func (p *parser) multiStore(start int, first Expr) Stmt {
 		targets = append(targets, x)
 	}
 	p.allowAssign = false
+	p.foreignDefine()
 	p.expect(Assign)
 	values := p.valueList()
 	return &Store{Origin: p.org(start, StoreStmt), Targets: targets, Values: values}
@@ -565,6 +599,7 @@ func (p *parser) varDecl(start int, t Type) Stmt {
 			targets = append(targets, p.varTarget(targetStart, t, kind))
 		}
 	}
+	p.foreignDefine()
 	var values []Expr
 	switch {
 	case len(targets) > 1 && (kind == Constant || p.at(Assign)):
@@ -593,7 +628,7 @@ func (p *parser) varTarget(start int, t Type, kind Kind) *VarTarget {
 	return p.discarding(&VarTarget{Origin: p.org(start, VarDeclStmt), Type: t, Name: name})
 }
 
-// discarding gives a target with the name _ a name of its own, so that a scope holds any number of such targets and no expression reads one.
+// discarding gives a target with the name _ a name of its own.
 func (p *parser) discarding(t *VarTarget) *VarTarget {
 	t.Implied = t.Name == Discarded
 	t.Name = p.distinct(t.Name)
@@ -662,8 +697,7 @@ func (p *parser) forStmt(start int, label string) Stmt {
 		p.expect(KwIn)
 		src := p.expr()
 		body := p.block()
-		loop := &IterFor{Origin: p.org(start, IterForStmt), Label: label, Vars: vars, Source: src, Body: body}
-		return p.cursorLoop(loop)
+		return &IterFor{Origin: p.org(start, IterForStmt), Label: label, Vars: vars, Source: src, Body: body}
 	}
 	p.misnamedLoop()
 	cond := p.expr()

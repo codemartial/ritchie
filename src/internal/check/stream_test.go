@@ -2,7 +2,7 @@
 // of the stream, the arms of a match that select its events, the narrowing of
 // the value in an arm, and the arms that a match without an any arm requires. It
 // also tests the rules of a publication, of its delay and its period, of a
-// cancellation, of a reactor, of the operations of a stream, of a message, and of
+// cancellation, of a consumer, of the operations of a stream, of a message, and of
 // the declaration of an ordering key.
 package check
 
@@ -54,7 +54,7 @@ func TestStreamFormsFollowStreamRules(t *testing.T) {
 		{"a publication takes an event of its own stream", one(desk + "Audit~> {\n    Seen { String what }\n}\n@Desk.place(Audit~>Seen s) {\n    Orders~> s\n}\n"), []string{"type.mismatch"}},
 		{"a publication states a declared stream", one(desk + "@Desk.place() {\n    Missing~>Placed { number: 1 }\n}\n"), []string{"limit.unsupported-syntax"}},
 		{"an entity method calls no function that publishes", one(desk + "place() {\n    Orders~>Placed { shop: \"a\", number: 1 }\n}\n$Task.tell() {\n    place()\n}\n"), []string{"limit.unsupported-syntax"}},
-		{"an entity method publishes an event whose ordering key is its identity", one(orders + "$Task {\n    unique Int number\n}\n$Task.close() {\n    Orders~>Placed { shop: \"a\", number: self.number }\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"an entity method publishes an event that a field of another type keys", one(orders + "$Task {\n    unique Int number\n}\n$Task.close() {\n    Orders~>Placed { shop: \"a\", number: self.number }\n}\n"), nil},
 		{"an entity method publishes an event that its identity keys", one("Tasks~> {\n    Closed { $Task# #task }\n}\n$Task {\n    unique Int number\n}\n$Task.close() {\n    Tasks~>Closed { task: self.id }\n}\n"), nil},
 		{"a module publishes only to its own streams",
 			[]testsrc.File{{Module: "orders", Path: "orders.ri", Text: orders}, {Module: "app", Path: "app.ri", Text: "@Desk {}\n@Desk.place() {\n    orders::Orders~>Placed { shop: \"a\", number: 1 }\n}\n"}},
@@ -62,19 +62,19 @@ func TestStreamFormsFollowStreamRules(t *testing.T) {
 		{"a module consumes a stream of another module",
 			[]testsrc.File{{Module: "orders", Path: "orders.ri", Text: orders}, {Module: "app", Path: "app.ri", Text: "@Desk {}\n@Desk.placed(Placed e) <~ orders::Orders {\n    print(e.number)\n}\n"}},
 			nil},
-		{"a reactor consumes a declared stream", one("@Desk {}\n@Desk.placed(Placed e) <~ Orders {\n}\n"), []string{"limit.unsupported-syntax"}},
-		{"a reactor consumes an event that its stream declares", one(orders + "@Desk {}\n@Desk.shipped(Shipped e) <~ Orders {\n}\n"), []string{"limit.unsupported-syntax"}},
-		{"a reactor on every event receives a value of the stream", one(orders + "@Desk {}\n@Desk.every(e) <~ Orders {\n    match e {\n        case Orders~>Placed p => print(p.number)\n        any => print(0)\n    }\n}\n"), nil},
-		{"a reactor on a change stream reads the state of the instance", one(desk + "@Desk.seen(e) <~ $Task~> {\n    print(f\"{e.version} {e.archived} {e.state.done} {e.id == $Task[number: 1].id}\")\n}\n"), nil},
-		{"a program does not call a reactor", one(desk + "@Desk.place(Orders~>Placed p) {\n    @Desk.placed(p)\n}\n"), []string{"limit.unsupported-syntax"}},
-		{"a program sends no message to a reactor", one(desk + "@Desk.place(Orders~>Placed p) {\n    @Desk->placed(p)\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a consumer consumes a declared stream", one("@Desk {}\n@Desk.placed(Placed e) <~ Orders {\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a consumer consumes an event that its stream declares", one(orders + "@Desk {}\n@Desk.shipped(Shipped e) <~ Orders {\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a consumer on every event receives a value of the stream", one(orders + "@Desk {}\n@Desk.every(e) <~ Orders {\n    match e {\n        case Orders~>Placed p => print(p.number)\n        any => print(0)\n    }\n}\n"), nil},
+		{"a consumer on a change stream reads the state of the instance", one(desk + "@Desk.seen(e) <~ $Task~> {\n    print(f\"{e.version} {e.archived} {e.state.done} {e.id == $Task[number: 1].id}\")\n}\n"), nil},
+		{"a program does not call a consumer", one(desk + "@Desk.place(Orders~>Placed p) {\n    @Desk.placed(p)\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a program sends no message to a consumer", one(desk + "@Desk.place(Orders~>Placed p) {\n    @Desk->placed(p)\n}\n"), []string{"limit.unsupported-syntax"}},
 		{"a message goes to a service method and to an entity method", one(desk + "@Desk.place() {\n    @Desk->note(1)\n    $Task[number: 1]->finish()\n}\n"), nil},
 		{"a message has no value", one(desk + "@Desk.place() -> Int {\n    return @Desk->read()\n}\n"), []string{"expression.arity"}},
 		{"a message goes to a declared method", one(desk + "@Desk.place() {\n    @Desk->missing()\n}\n"), []string{"member.unknown"}},
 		{"an entity method sends no message", one(desk + "$Task.tell() {\n    @Desk->note(1)\n}\n"), []string{"limit.unsupported-syntax"}},
-		{"a stream operation takes a reactor of the stream", one(desk + "@Desk.place() {\n    Orders~>.rewind(@Desk.placed)\n    print(Orders~>.lag(@Desk.every) + $Task~>.lag(@Desk.changed))\n}\n"), nil},
-		{"a stream operation takes no reactor of another stream", one(desk + "@Desk.place() {\n    Orders~>.rewind(@Desk.changed)\n}\n"), []string{"limit.unsupported-syntax"}},
-		{"a stream operation takes no method that is not a reactor", one(desk + "@Desk.place() {\n    print(Orders~>.lag(@Desk.note))\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a stream operation takes a consumer of the stream", one(desk + "@Desk.place() {\n    Orders~>.rewind(@Desk.placed)\n    print(Orders~>.lag(@Desk.every) + $Task~>.lag(@Desk.changed))\n}\n"), nil},
+		{"a stream operation takes no consumer of another stream", one(desk + "@Desk.place() {\n    Orders~>.rewind(@Desk.changed)\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a stream operation takes no method that is not a consumer", one(desk + "@Desk.place() {\n    print(Orders~>.lag(@Desk.note))\n}\n"), []string{"limit.unsupported-syntax"}},
 		{"a stream has the operations rewind and lag", one(desk + "@Desk.place() {\n    Orders~>.skip(@Desk.placed)\n}\n"), []string{"limit.unsupported-syntax"}},
 		{"the lag of a consumer is an integer", one(desk + "@Desk.place() -> String {\n    return Orders~>.lag(@Desk.placed)\n}\n"), []string{"type.mismatch"}},
 		{"a publication takes a delay or a period that is a Duration", one(desk + "@Desk.place(Duration d) {\n    Orders~>Placed { shop: \"a\", number: 1 } after d\n    Orders~>Placed { shop: \"a\", number: 1 } every 1h\n}\n"), nil},
@@ -92,8 +92,12 @@ func TestStreamFormsFollowStreamRules(t *testing.T) {
 		{"a module cancels only the events of its own streams", []testsrc.File{{Module: "orders", Path: "orders.ri", Text: orders}, {Module: "app", Path: "app.ri", Text: "@Desk {}\n@Desk.drop() {\n    orders::Orders~>Placed.cancel(\"a\")\n}\n"}}, []string{"module.unpublished-member"}},
 		{"a module does not cancel the events of a stream that another module declares", []testsrc.File{{Module: "orders", Path: "orders.ri", Text: orders}, {Module: "app", Path: "app.ri", Text: "@Desk {}\n@Desk.drop() {\n    Orders~>Placed.cancel(\"a\")\n}\n"}}, []string{"limit.unsupported-syntax"}},
 		{"an entity method delays and cancels an event that its identity keys", one("Tasks~> {\n    Late { $Task# #task }\n}\n$Task {\n    unique Int number\n    Int done = 0\n}\n$Task.plan() {\n    self.done = 0\n    Tasks~>Late { task: self.id } after 1h\n}\n$Task.finish() {\n    self.done = 1\n    Tasks~>Late.cancel(self.id)\n}\n"), nil},
-		{"an entity method cancels no event that another type keys", one(desk + "$Task.drop() {\n    self.done = 1\n    Orders~>Placed.cancel(\"a\")\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"an entity method cancels an event that a field of another type keys", one(desk + "$Task.drop() {\n    self.done = 1\n    Orders~>Placed.cancel(\"a\")\n}\n"), nil},
 		{"an entity method calls no function that cancels", one(desk + "drop() {\n    Orders~>Placed.cancel(\"a\")\n}\n$Task.tell() {\n    drop()\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"an entity method publishes an event that the identity of another entity keys", one("Tasks~> {\n    Given { $Team# #team }\n}\n$Team {\n    String name\n}\n$Task {\n    unique Int number\n}\n$Task.give($Team# team) {\n    log(self.number)\n    Tasks~>Given { team: team }\n}\n"), nil},
+		{"an ordering key is a distinct type over a string", one("Email := String\nOrders~> {\n    Placed { Email #email }\n}\n"), nil},
+		{"an ordering key is a distinct type that stands after the stream, over another distinct type", one("Orders~> {\n    Placed { Work #email }\n}\nWork := Email\nEmail := String\n"), nil},
+		{"an ordering key is no distinct type over a float", one("Orders~> {\n    Placed { Weight #weight }\n}\nWeight := Float\n"), []string{"limit.unsupported-syntax"}},
 		{"an event has one ordering key", one("Orders~> {\n    Placed { String #shop, Int #number }\n}\n"), []string{"limit.unsupported-syntax"}},
 		{"an ordering key is an identity, an integer, a string, or a UUId", one("Orders~> {\n    Placed { Float #weight }\n}\n"), []string{"limit.unsupported-syntax"}},
 		{"a field of an event holds a value that crosses a module boundary", one("$Task {\n    unique Int number\n}\nOrders~> {\n    Placed { $Task task }\n}\n"), []string{"service.boundary-type"}},

@@ -27,7 +27,7 @@ type outcomes struct {
 	stopped bool
 }
 
-// segment is the rest of an enclosing statement list after the statement being lowered, where lower lowers it in its own context and loop is the loop whose body the list is.
+// segment is the rest of an enclosing statement list after the statement being lowered.
 type segment struct {
 	lower func() ([]syntax.Stmt, int)
 	empty bool
@@ -55,7 +55,7 @@ type results struct {
 	targets []syntax.Expr
 }
 
-// region is a statement that a handler recovers as a whole, or an arm body, with the number of segments outside it, so that the segments inside it are the ones a continuation nests, the loop that runs an arm body once when a resume inside it must leave a loop the arm declares, and the region of the enclosing arm, into which a resume supplies its values when the recovered statement is itself a resume.
+// region is a statement that a handler recovers as a whole, or an arm body, with the number of segments outside it.
 type region struct {
 	stmt  syntax.Stmt
 	res   results
@@ -72,14 +72,14 @@ type handler struct {
 	region region
 }
 
-// original is the error that an enclosing arm caught, which continues outward when a failure inside the arm is one that no handler selects, with the original of the arm whose code raised it.
+// original is the error that an enclosing arm caught.
 type original struct {
 	typ     string
 	binding string
 	outer   *original
 }
 
-// ctx is the position of phase B, where hs and cont hold the enclosing handlers and the rests of the enclosing lists innermost first, arm is the arm body being lowered, and orig is the original error.
+// ctx is the position of phase B among the enclosing handlers and statement lists.
 type ctx struct {
 	hs    []handler
 	loops []syntax.Stmt
@@ -134,13 +134,14 @@ func (b *outcomes) file(f *syntax.File) *syntax.File {
 	return out
 }
 
-// routine lowers the handlers of one routine and resolves the labels of the transfers it placed.
+// routine lowers the handlers of one routine, erases its declared error set.
 func (b *outcomes) routine(fn *syntax.Func) *syntax.Func {
 	b.names = names(fn)
 	b.targets = map[syntax.Stmt]syntax.Stmt{}
 	b.spread = map[syntax.Expr][]syntax.Expr{}
 	b.stopped = false
 	out := *fn
+	out.Raises = nil
 	results := make([]syntax.Type, len(fn.Results))
 	for i, r := range fn.Results {
 		results[i] = b.p.Table.Type(r)
@@ -152,7 +153,7 @@ func (b *outcomes) routine(fn *syntax.Func) *syntax.Func {
 	return &out
 }
 
-// list lowers a statement list that is the body of the given loop or of none, stopping at a statement that consumed its own rest, and returns the number of enclosing rests that its statements consumed by nesting.
+// list lowers a statement list and returns the number of enclosing rests that its statements consumed.
 func (b *outcomes) list(stmts []syntax.Stmt, c ctx, loop syntax.Stmt) ([]syntax.Stmt, int) {
 	var out []syntax.Stmt
 	for i, s := range stmts {
@@ -222,7 +223,7 @@ func (b *outcomes) stmt(s syntax.Stmt, c ctx) ([]syntax.Stmt, int) {
 	panic(fmt.Sprintf("lower: unexpected statement %T after phase A", s))
 }
 
-// iterFor lowers an iterator loop: the operations of its source that a handler recovers become sites in front of the loop, and its body is a statement list of the loop.
+// iterFor lowers an iterator loop, whose recovered source operations become sites in front of the loop.
 func (b *outcomes) iterFor(s *syntax.IterFor, c ctx) ([]syntax.Stmt, int) {
 	residue := func(repl map[syntax.Expr]syntax.Expr) ([]syntax.Stmt, int) {
 		loop := &syntax.IterFor{Origin: s.Origin, Label: s.Label, Vars: s.Vars, Source: b.rebuild(s.Source, repl)}
@@ -263,7 +264,7 @@ func (b *outcomes) exitBreak(o syntax.Origin, target syntax.Stmt) syntax.Stmt {
 	return br
 }
 
-// handled lowers a block handler: each direct statement of the block is a region that the handler recovers as a whole, and a block that a rewrite introduced is spliced into its context.
+// handled lowers a block handler, where each direct statement of the block is a region that the handler recovers.
 func (b *outcomes) handled(s *syntax.Handled, c ctx) ([]syntax.Stmt, int) {
 	blk, ok := s.Stmt.(*syntax.Block)
 	if !ok {
@@ -297,10 +298,10 @@ func (b *outcomes) protected(s *syntax.Handled, stmts []syntax.Stmt, c ctx) ([]s
 	return out, 0
 }
 
-// spliced reports whether a block was introduced by a handler rewrite of phase A, so that the kernel program omits its braces.
+// spliced reports whether a block was introduced by a handler rewrite of phase A.
 func spliced(b *syntax.Block) bool { return b.Origin.Construct == syntax.HandledStmt }
 
-// resultsOf returns the results of a statement that a handler recovers, where a region block, or a block that holds only a region, has the results of the region's last statement, and the match of a coalescing store has the results of the store in its arm.
+// resultsOf returns the results of a statement that a handler recovers.
 func resultsOf(s syntax.Stmt) results {
 	switch s := s.(type) {
 	case *syntax.Match:
@@ -343,7 +344,7 @@ func resultsOf(s syntax.Stmt) results {
 	return results{}
 }
 
-// resume lowers a resume: its values go to the results of the statement the arm recovers, or where the resume of the enclosing arm sends them when the recovered statement is that resume, and the rest of each arm body left behind is dropped.
+// resume lowers a resume, whose values go to the results of the statement that its arm recovers.
 func (b *outcomes) resume(s *syntax.Resume, c ctx) ([]syntax.Stmt, int) {
 	if c.arm == nil {
 		panic("lower: resume outside a handler arm")
@@ -385,7 +386,7 @@ func (b *outcomes) resume(s *syntax.Resume, c ctx) ([]syntax.Stmt, int) {
 	return out, max(k, c.inside(c.arm))
 }
 
-// copies returns resumed values with each literal copied, because an arm that recovers several statements resumes into all of them, and the kernel check types each store's literal under its own target, so that one [] can be an Int[] and a String[].
+// copies returns resumed values with each literal copied.
 func copies(values []syntax.Expr) []syntax.Expr {
 	out := make([]syntax.Expr, len(values))
 	for i, v := range values {
@@ -394,13 +395,16 @@ func copies(values []syntax.Expr) []syntax.Expr {
 	return out
 }
 
-// freshLiteral copies a literal, a negated literal, or an array or dictionary literal of them, and returns any other expression unchanged.
+// freshLiteral copies a literal and the literals in a collection or struct literal, and returns any other expression.
 func freshLiteral(x syntax.Expr) syntax.Expr {
 	switch x := x.(type) {
 	case *syntax.Lit:
 		n := *x
 		return &n
 	case *syntax.Prim:
+		if !negatedLit(x) {
+			return x
+		}
 		n := *x
 		n.Args = copies(x.Args)
 		return &n
@@ -415,6 +419,13 @@ func freshLiteral(x syntax.Expr) syntax.Expr {
 			n.Entries[i] = &syntax.DictEntry{Origin: e.Origin, Key: freshLiteral(e.Key), Value: freshLiteral(e.Value)}
 		}
 		return &n
+	case *syntax.Construct:
+		n := *x
+		n.Args = make([]*syntax.Arg, len(x.Args))
+		for i, a := range x.Args {
+			n.Args[i] = &syntax.Arg{Origin: a.Origin, Name: a.Name, Value: freshLiteral(a.Value)}
+		}
+		return &n
 	}
 	return x
 }
@@ -426,7 +437,7 @@ func (b *outcomes) armBreak(o syntax.Origin, wrap *syntax.For) syntax.Stmt {
 	return br
 }
 
-// resumesInLoop reports whether an arm body resumes from inside a loop that the arm declares, outside the arms of the handlers it contains.
+// resumesInLoop reports whether an arm body resumes from inside a loop that the arm declares.
 func resumesInLoop(n syntax.Node, inLoop bool) bool {
 	found := false
 	syntax.Inspect(n, func(m syntax.Node) bool {
@@ -450,14 +461,14 @@ func resumesInLoop(n syntax.Node, inLoop bool) bool {
 	return found
 }
 
-// placed is one error arm placed at a site: the arm, the number of enclosing rests its code consumed, and whether its code ends in a transfer.
+// placed is one error arm placed at a site.
 type placed struct {
 	arm       *syntax.Arm
 	consumed  int
 	transfers bool
 }
 
-// site is one fallible operation of a statement in evaluation order, where names holds one bound name per result, arms holds the error arms of its outcome match and is nil for an operation that is only lifted, and validate reports whether it is a selector of an assignment target that is read only to validate its place.
+// site is one fallible operation of a statement in evaluation order.
 type site struct {
 	x        syntax.Expr
 	names    []string
@@ -466,7 +477,7 @@ type site struct {
 	validate bool
 }
 
-// candidate is one operation of a statement in evaluation order, with whether it is evaluated conditionally and whether it only validates a target place.
+// candidate is one operation of a statement in evaluation order.
 type candidate struct {
 	x                     syntax.Expr
 	conditional, validate bool
@@ -483,7 +494,7 @@ func (b *outcomes) operations(roots []syntax.Expr) []candidate {
 	return out
 }
 
-// storeOperations returns the operations of a store in evaluation order: a store to one target validates the selectors of its path before its values and its last selector after them, and a store to several targets validates every selector after all values.
+// storeOperations returns the operations of a store in evaluation order.
 func (b *outcomes) storeOperations(s *syntax.Store) []candidate {
 	var path, last []candidate
 	for _, t := range s.Targets {
@@ -496,7 +507,7 @@ func (b *outcomes) storeOperations(s *syntax.Store) []candidate {
 	return append(append(values, path...), last...)
 }
 
-// selectors appends the index selectors that lead to the last selector of a target path, and that last selector, as operations that validate the place.
+// selectors appends the index selectors of a target path as operations that validate the place.
 func selectors(x syntax.Expr, path, last *[]candidate) {
 	switch x := x.(type) {
 	case *syntax.FieldRead:
@@ -507,11 +518,14 @@ func selectors(x syntax.Expr, path, last *[]candidate) {
 	}
 }
 
-// opsIn visits the operations of an expression in evaluation order, with the operands of and and or that are evaluated conditionally marked, where a read whose future stays in flight is no operation of its statement, because the routine does not wait for it there, and neither is an append to a local collection of futures, because an outcome match binds no collection of futures.
+// opsIn visits the operations of an expression in evaluation order, without the untyped literals copied for an arm.
 func (b *outcomes) opsIn(x syntax.Expr, conditional bool, visit func(syntax.Expr, bool)) {
 	switch x := x.(type) {
 	case nil, *syntax.Lit, *syntax.Name, *syntax.Self, *syntax.Closure, *syntax.Endpoint:
 	case *syntax.Prim:
+		if negatedLit(x) && b.p.TypeOf(x) == nil {
+			return
+		}
 		for _, a := range x.Args {
 			b.opsIn(a, conditional, visit)
 		}
@@ -623,7 +637,7 @@ func (b *outcomes) resultsOfExpr(x syntax.Expr) []syntax.Type {
 	return nil
 }
 
-// sites returns the operations of a statement up to the last one that a handler recovers, each with a fresh name, or nil when no handler recovers any operation.
+// sites returns the operations of a statement up to the last one that a handler recovers, each with a fresh name.
 func (b *outcomes) sites(ops []candidate, c ctx) []*site {
 	var all []*site
 	last := -1
@@ -658,7 +672,7 @@ func (b *outcomes) sites(ops []candidate, c ctx) []*site {
 	return all
 }
 
-// nest builds the nested outcome matches of the sites of a statement from the innermost outward: a lifted operation becomes a declaration, the residue of the statement goes into the innermost success arm followed by the enclosing rests that the arms skip and that the residue does not nest in its own arms, and each arm that continues receives the rests between the statement it recovers and the outermost one skipped.
+// nest builds the nested outcome matches of the sites of a statement from the innermost outward.
 func (b *outcomes) nest(plan []*site, residue func(map[syntax.Expr]syntax.Expr) ([]syntax.Stmt, int), discard syntax.Expr, c ctx) ([]syntax.Stmt, int) {
 	repl := map[syntax.Expr]syntax.Expr{}
 	for _, s := range plan {
@@ -731,7 +745,7 @@ func (b *outcomes) nest(plan []*site, residue func(map[syntax.Expr]syntax.Expr) 
 	return inner, consumed
 }
 
-// continued appends to a placed arm that continues the enclosing rests between what its code skipped and what the statement nests.
+// continued appends to a placed arm that continues the enclosing rests that the statement does not nest.
 func (b *outcomes) continued(a placed, consumed int, c ctx) *syntax.Arm {
 	if a.transfers || a.consumed >= consumed {
 		return a.arm
@@ -741,7 +755,7 @@ func (b *outcomes) continued(a placed, consumed int, c ctx) *syntax.Arm {
 	return a.arm
 }
 
-// rebuild returns an expression with its sites replaced by their names, its reads and its uses of futures in their kernel forms, and its closure bodies lowered.
+// rebuild returns an expression with its sites replaced by their names and its reads in their kernel forms.
 func (b *outcomes) rebuild(x syntax.Expr, repl map[syntax.Expr]syntax.Expr) syntax.Expr {
 	var f func(y syntax.Expr) (syntax.Expr, bool)
 	inner := func(y syntax.Expr) syntax.Expr {
@@ -791,7 +805,7 @@ func (b *outcomes) closure(x *syntax.Closure) *syntax.Closure {
 	return &out
 }
 
-// simple lowers a statement whose operations may be recovered: the operations become nested outcome matches in evaluation order, and a declaration splits into its declarations and the store of its values.
+// simple lowers a statement whose operations may be recovered.
 func (b *outcomes) simple(s syntax.Stmt, c ctx) ([]syntax.Stmt, int) {
 	var ops []candidate
 	var discard syntax.Expr
@@ -845,7 +859,7 @@ func (b *outcomes) simple(s syntax.Stmt, c ctx) ([]syntax.Stmt, int) {
 	return append(head, out...), k
 }
 
-// match lowers a match, where a source outcome match gains arms for the failures its own arms leave to the enclosing handlers, the operations of a subject become sites, a candidate with a site begins a nested match inside the arm that selection reaches, and the enclosing rests that one arm nests are appended to every other arm that continues.
+// match lowers a match, where the operations of a subject become sites.
 func (b *outcomes) match(s *syntax.Match, c ctx) ([]syntax.Stmt, int) {
 	o := s.Origin
 	if b.isOutcome(s) {
@@ -920,7 +934,7 @@ func (b *outcomes) isOutcome(s *syntax.Match) bool {
 	return isCall(s.Subject) || !b.p.Site(s.Subject).Empty()
 }
 
-// covered reports whether a match completes normally only through its arms: a value match has an any arm, and an outcome match selects its success outcome.
+// covered reports whether a match completes normally only through its arms.
 func (b *outcomes) covered(s *syntax.Match) bool {
 	outcome := b.isOutcome(s)
 	for _, arm := range s.Arms {
@@ -940,7 +954,7 @@ func (b *outcomes) covered(s *syntax.Match) bool {
 	return false
 }
 
-// joined appends to every arm that continues the enclosing rests that another arm nested, and adds an any arm that holds those rests for the paths through no arm when the match does not cover them and the rests hold a statement.
+// joined appends to every arm that continues the enclosing rests that another arm nested.
 func (b *outcomes) joined(arms []placed, c ctx, covered bool) ([]*syntax.Arm, int) {
 	consumed := 0
 	for _, a := range arms {
@@ -959,7 +973,7 @@ func (b *outcomes) joined(arms []placed, c ctx, covered bool) ([]*syntax.Arm, in
 	return out, consumed
 }
 
-// receiverOperands returns the operands of the receiver of a method call: the index and key operands of a receiver place whose resolution belongs to the call, or the receiver itself.
+// receiverOperands returns the operands of the receiver of a method call.
 func (b *outcomes) receiverOperands(x *syntax.MethodCall) []syntax.Expr {
 	selectors := b.p.PlaceSelectors(x)
 	if selectors == nil {
@@ -972,7 +986,7 @@ func (b *outcomes) receiverOperands(x *syntax.MethodCall) []syntax.Expr {
 	return out
 }
 
-// operandsOf returns the operands of a subject operation, whose failures are failures of the statement and not outcomes of the operation.
+// operandsOf returns the operands of a subject operation.
 func (b *outcomes) operandsOf(x syntax.Expr) []syntax.Expr {
 	var out []syntax.Expr
 	switch x := x.(type) {
@@ -1035,7 +1049,7 @@ func (b *outcomes) candidateSites(arms []*syntax.Arm, c ctx) bool {
 	return false
 }
 
-// candidateArms lowers the arms of a value or subjectless match, where the first case arm with a site and every arm after it move into a nested match inside an any arm after the outcome matches of the site, and nested reports that this any arm is the first arm, so that the enclosing match is needless.
+// candidateArms lowers the arms of a value or subjectless match.
 func (b *outcomes) candidateArms(subject func() syntax.Expr, arms []*syntax.Arm, c ctx, covered bool) (out []*syntax.Arm, nested bool, consumed int) {
 	var lowered []placed
 	for j, arm := range arms {
@@ -1077,7 +1091,7 @@ func (b *outcomes) arm(arm *syntax.Arm, patterns []syntax.Expr, c ctx) placed {
 	return placed{arm: out, consumed: k, transfers: endsInTransfer(body)}
 }
 
-// body lowers the body of an arm into one statement, where a spliced handler block that lowers to one block is that block.
+// body lowers the body of an arm into one statement.
 func (b *outcomes) body(s syntax.Stmt, c ctx) (syntax.Stmt, int) {
 	switch s := s.(type) {
 	case *syntax.Handled:
@@ -1156,7 +1170,7 @@ func (b *outcomes) errorType(key string, o syntax.Origin) syntax.Type {
 	return &syntax.Named{Origin: o, Module: module, Name: n}
 }
 
-// selects reports whether some enclosing handler selects a failure of an operation, or the operation is inside an arm, so that the operation is the subject of an outcome match.
+// selects reports whether some enclosing handler selects a failure of an operation, or the operation is inside an arm.
 func (b *outcomes) selects(x syntax.Expr, c ctx, exclude map[string]bool, all bool) bool {
 	set := b.p.Site(x)
 	if set.Empty() || all {
@@ -1197,7 +1211,7 @@ func remaining(set check.RaiseSet, covered map[string]bool) bool {
 	return false
 }
 
-// armsFor returns the error arms of the outcome match of an operation: the arms of the enclosing handlers that select a failure of it, innermost first, and inside an arm a report arm for every failure that no handler selects.
+// armsFor returns the error arms of the outcome match of an operation.
 func (b *outcomes) armsFor(x syntax.Expr, c ctx, exclude map[string]bool, all bool) []placed {
 	set := b.p.Site(x)
 	if set.Empty() || all {
@@ -1271,7 +1285,7 @@ func (b *outcomes) anyErrorArm(arm *syntax.Arm, level int, c ctx) placed {
 	return placed{arm: &syntax.Arm{Origin: arm.Origin, Kind: syntax.AnyErrorArm, Binding: binding, Body: body}, consumed: k, transfers: transfers}
 }
 
-// armCode lowers the body of a handler arm at a site, whose sites see the handlers outside its own and whose resume stores to the recovered statement, and leaves the recovered statement by the transfer the code ends in, by a break of the outermost loop between the site and the end of that statement when every rest beyond that loop is empty, or by falling through while reporting the rests it skips, which the site nests under the paths that continue.
+// armCode lowers the body of a handler arm at a site.
 func (b *outcomes) armCode(arm *syntax.Arm, level int, c ctx, orig original) ([]syntax.Stmt, int, bool) {
 	h := c.hs[level]
 	body, ok := arm.Body.(*syntax.Block)
@@ -1312,7 +1326,7 @@ func (b *outcomes) armCode(arm *syntax.Arm, level int, c ctx, orig original) ([]
 	return append(code, b.exitBreak(arm.Origin, loop)), 0, true
 }
 
-// leaving returns the outermost loop whose body holds one of the given rests, and whether a rest beyond that loop is not empty, in which case a break of the loop cannot skip it.
+// leaving returns the outermost loop whose body holds one of the given rests.
 func leaving(segs []*segment) (syntax.Stmt, bool) {
 	outermost := -1
 	for i, seg := range segs {
@@ -1331,7 +1345,7 @@ func leaving(segs []*segment) (syntax.Stmt, bool) {
 	return segs[outermost].loop, false
 }
 
-// reportArm builds the arm of a failure inside a handler arm that no handler selects, where the failure is reported and outward handling of the original error resumes, and a nil type builds the any! arm of an opaque set.
+// reportArm builds the arm of a failure inside a handler arm that no handler selects.
 func (b *outcomes) reportArm(t syntax.Type, c ctx, x syntax.Expr) placed {
 	o := x.Where()
 	binding := b.fresh("b")
@@ -1345,7 +1359,7 @@ func (b *outcomes) reportArm(t syntax.Type, c ctx, x syntax.Expr) placed {
 	return placed{arm: arm, consumed: k, transfers: transfers}
 }
 
-// originPath returns the code of the original error past the failed handler: the arm of the next handler that selects it, or its propagation when none does.
+// originPath returns the code of the original error past the failed handler.
 func (b *outcomes) originPath(c ctx, o syntax.Origin) ([]syntax.Stmt, int, bool) {
 	orig := *c.orig
 	for level, h := range c.hs {
@@ -1378,13 +1392,13 @@ func (b *outcomes) originPath(c ctx, o syntax.Origin) ([]syntax.Stmt, int, bool)
 	return []syntax.Stmt{&syntax.Return{Origin: o, Values: []syntax.Expr{name(o, orig.binding)}}}, 0, true
 }
 
-// reportOf returns the call of the standard report of an error binding, which the module qualifier keeps from any declaration of the program.
+// reportOf returns the call of the standard report of an error binding.
 func reportOf(o syntax.Origin, binding string) *syntax.Call {
 	callee := &syntax.Name{Origin: o, Module: "r", Name: "report"}
 	return &syntax.Call{Origin: o, Callee: callee, Args: []*syntax.Arg{{Origin: o, Value: name(o, binding)}}}
 }
 
-// labels resolves the label of every transfer that phase B placed: a transfer whose loop is not the innermost one around it is labelled with that loop's label, which it receives fresh when it has none.
+// labels resolves the label of every transfer that phase B placed.
 func (b *outcomes) labels(n syntax.Node, loops []syntax.Stmt) {
 	switch n := n.(type) {
 	case *syntax.For:

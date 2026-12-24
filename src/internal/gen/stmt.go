@@ -14,12 +14,12 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// fn is the state of the Go function written for one routine or closure, with the Go variable of the group of its reads when its body holds a read in flight, whether an arm of a send returns from the routine, where the body of a loop whose reads run ahead finds what an iteration kept, and, in the function that runs ahead for one iteration of such a loop, the Go variables of its reads and of its record and the entry of the loop.
+// fn is the state of the Go function written for one routine or closure.
 type fn struct {
 	e       *emitter
 	out     *strings.Builder
 	module  string
-	loc     int
+	loc     string
 	raiser  string
 	results []syntax.Type
 	scopes  []map[string]syntax.Type
@@ -28,6 +28,9 @@ type fn struct {
 	relayed map[string]string
 	self    syntax.Type
 	entity  bool
+	owner   *resolve.Entry
+	rooting bool
+	root    string
 	copies  []entryCopy
 	group   string
 	leaves  bool
@@ -35,9 +38,16 @@ type fn struct {
 	lead    string
 	rec     string
 	table   *check.Ahead
+	cursors []cursor
 }
 
-// entryCopy is the copy of a dictionary entry that a mutand path changes through: a Go map element is not addressable, so a store or a method call through the entry copies the entry into a temporary after its key is validated, copies it again just before the change so that the change sees every earlier write, changes the temporary, and writes it back.
+// cursor is the open cursor of a loop over a query.
+type cursor struct {
+	name          string
+	scopes, loops int
+}
+
+// entryCopy is the copy of a dictionary entry that a mutand path changes through.
 type entryCopy struct {
 	read string
 	back string
@@ -45,7 +55,7 @@ type entryCopy struct {
 
 const copyLine = "\x00"
 
-// validate writes one element of a collected validation list: the test of a fault, or the copy of an entry that the next validations read.
+// validate writes one element of a collected validation list.
 func (f *fn) validate(c string) {
 	if line, ok := strings.CutPrefix(c, copyLine); ok {
 		f.line("%s", line)
@@ -84,7 +94,21 @@ func (f *fn) temp() string {
 
 func (f *fn) push() { f.scopes = append(f.scopes, map[string]syntax.Type{}) }
 
-func (f *fn) pop() { f.scopes = f.scopes[:len(f.scopes)-1] }
+// pop ends the innermost scope and closes each cursor that it declares.
+func (f *fn) pop() {
+	f.scopes = f.scopes[:len(f.scopes)-1]
+	for n := len(f.cursors) - 1; n >= 0 && f.cursors[n].scopes > len(f.scopes); n-- {
+		f.line("%s.Close()", f.cursors[n].name)
+		f.cursors = f.cursors[:n]
+	}
+}
+
+// closeCursors closes the cursor of each loop over a query that stands inside a number of enclosing loops or more.
+func (f *fn) closeCursors(loops int) {
+	for i := len(f.cursors) - 1; i >= 0 && f.cursors[i].loops >= loops; i-- {
+		f.line("%s.Close()", f.cursors[i].name)
+	}
+}
 
 // declare enters a local into the innermost scope, marking it used for Go when Ritchie lets it stay unread.
 func (f *fn) declare(name string, t syntax.Type, unread bool) {
@@ -104,7 +128,7 @@ func (f *fn) local(name string) (syntax.Type, bool) {
 	return nil, false
 }
 
-// routine writes the Go function of a free function or method: a pointer-receiver method for a struct method with self, a Go function otherwise.
+// routine writes the Go function of a free function or method.
 func (e *emitter) routine(d *syntax.Func) {
 	en := e.t.Of(d)
 	module := d.Where().File.Module
@@ -113,10 +137,13 @@ func (e *emitter) routine(d *syntax.Func) {
 		owner = en.Owner.Name
 	}
 	f := &fn{e: e, out: &e.decls, module: module, loc: e.location(module, owner, d.Name), entity: en.Routine == resolve.EntityMethod}
+	if f.entity {
+		f.owner = en.Owner
+	}
 	f.push()
 	params := []string{invocation + " rlr.Invocation"}
-	if f.entity && e.p.Creates(d) {
-		params = append(params, creation+" *entity.Creation")
+	if f.entity && e.p.Extends(d) {
+		params = append(params, transaction+" *entity.Transaction")
 	}
 	var args []string
 	for _, p := range d.Params {
@@ -128,13 +155,13 @@ func (e *emitter) routine(d *syntax.Func) {
 			if _, array := t.(*syntax.Array); array {
 				g, v = "[]*"+owner, identifiersName(en.Owner.Module, en.Owner.Name)+"("+v+")"
 			} else {
-				g, v = "*"+owner, v+"."+identifier
+				g, v = "*"+owner, v+"."+identifierField
 			}
 		}
 		params = append(params, localName(p.Name)+" "+g)
 		args = append(args, fmt.Sprintf("rlr.Argument{Name: %q, Value: %s}", p.Name, e.display(t, v)))
 	}
-	f.raiser = fmt.Sprintf("rlr.Snapshot(%s)", strings.Join(append([]string{strconv.Itoa(f.loc)}, args...), ", "))
+	f.raiser = fmt.Sprintf("rlr.Snapshot(%s)", strings.Join(append([]string{f.loc}, args...), ", "))
 	for _, r := range d.Results {
 		f.results = append(f.results, e.t.Type(r))
 	}
@@ -168,7 +195,7 @@ func (f *fn) end() {
 	}
 }
 
-// fail returns the Go return statement that leaves the routine with an error, or that ends the function that runs ahead for one iteration, whose body raises the failure when it reaches the operation.
+// fail returns the Go return statement that leaves the routine with an error.
 func (f *fn) fail(err string) string {
 	if f.lead != "" {
 		return "return"
@@ -185,20 +212,20 @@ func resultNames(n int) []string {
 	return names
 }
 
-// passOn returns the error a routine passes on when a call it made failed: the history extended at this routine, crossing a module boundary first.
+// passOn returns the error a routine passes on when a call it made failed.
 func (f *fn) passOn(err string, callee *syntax.Func) string {
 	return f.extend(f.received(err, callee), callee)
 }
 
-// extend returns a received error with the propagation step of this routine, which a system error that a service call raised here does not add.
+// extend returns a received error with the propagation step of this routine.
 func (f *fn) extend(received string, callee *syntax.Func) string {
 	if f.remote(callee) {
-		return fmt.Sprintf("rlr.Leave(%s, %d)", received, f.loc)
+		return fmt.Sprintf("rlr.Leave(%s, %s)", received, f.loc)
 	}
-	return fmt.Sprintf("rlr.Bubble(%s, %d)", received, f.loc)
+	return fmt.Sprintf("rlr.Bubble(%s, %s)", received, f.loc)
 }
 
-// received returns the error of a failed call as this routine receives it, with the callee module's history compacted when the callee is declared in another module, and a system error of a service call raised here.
+// received returns the error of a failed call as this routine receives it.
 func (f *fn) received(err string, callee *syntax.Func) string {
 	if f.remote(callee) {
 		return f.arrived(err)
@@ -210,9 +237,9 @@ func (f *fn) received(err string, callee *syntax.Func) string {
 	return x
 }
 
-// arrived returns the failure of a remote call as this routine receives it, with a system error of the call raised here.
+// arrived returns the failure of a remote call as this routine receives it.
 func (f *fn) arrived(err string) string {
-	return fmt.Sprintf("rlr.Arrive(%s, %q, %d, %s)", err, f.module, f.loc, f.raiser)
+	return fmt.Sprintf("rlr.Arrive(%s, %q, %s, %s)", err, f.module, f.loc, f.raiser)
 }
 
 // stmts writes a statement list, leaving out each declaration that unreadCopy finds.
@@ -225,7 +252,7 @@ func (f *fn) stmts(list []syntax.Stmt) {
 	}
 }
 
-// unreadCopy reports whether a declaration copies a path into one local that no later statement of its block reads, as the binding of a lowered source match does when its arm does not read it, so that the declaration is not written: the copy has no effect, and Go rejects an unused local.
+// unreadCopy reports whether a declaration copies a path into one local that no later statement reads.
 func unreadCopy(d *syntax.VarDecl, later []syntax.Stmt) bool {
 	if len(d.Targets) != 1 || len(d.Values) != 1 || !isPath(d.Values[0]) {
 		return false
@@ -270,9 +297,11 @@ func (f *fn) stmt(s syntax.Stmt) {
 	case *syntax.Break:
 		l := f.target(s.Label)
 		l.used = true
+		f.closeCursors(slices.Index(f.loops, l) + 1)
 		f.line("break %s", l.label)
 	case *syntax.Continue:
 		l := f.target(s.Label)
+		f.closeCursors(slices.Index(f.loops, l) + 1)
 		switch {
 		case s.Label == "":
 			f.line("continue")
@@ -299,8 +328,12 @@ func (f *fn) stmt(s syntax.Stmt) {
 	}
 }
 
-// varDecl declares each target after evaluating the values, from one value per target or from the results of one call, and needs no read of its own, because the checker rejects an unread local, except for a constant, every use of which the lowering may have substituted, and for a variable that the parser declared for a get-or-create with a then block.
+// varDecl declares each target after evaluating the values.
 func (f *fn) varDecl(s *syntax.VarDecl) {
+	if t := s.Targets[0]; f.e.p.Cursor(t) {
+		f.cursor(t, s.Values)
+		return
+	}
 	if k, ok := f.kept[s]; ok && k.n > 0 {
 		t := s.Targets[0]
 		typ := f.e.p.LocalType(t)
@@ -326,7 +359,7 @@ func (f *fn) varDecl(s *syntax.VarDecl) {
 	}
 }
 
-// constDecl declares a local constant whose value is a collection, built where its declaration runs, and marks it used for Go, because the lowering may have substituted every use of it.
+// constDecl declares a local constant whose value is a collection and marks it used for Go.
 func (f *fn) constDecl(s *syntax.ConstDecl) {
 	t := f.e.p.LocalType(s)
 	v := f.values([]syntax.Expr{s.Value}, []syntax.Type{t})[0]
@@ -334,7 +367,7 @@ func (f *fn) constDecl(s *syntax.ConstDecl) {
 	f.declare(s.Name, t, true)
 }
 
-// declared returns the types of the targets of a declaration and its evaluated values, which are nil for a declaration without an initializer.
+// declared returns the types of the targets of a declaration and its evaluated values.
 func (f *fn) declared(s *syntax.VarDecl) ([]syntax.Type, []string) {
 	types := make([]syntax.Type, len(s.Targets))
 	for i, t := range s.Targets {
@@ -349,7 +382,7 @@ func (f *fn) declared(s *syntax.VarDecl) ([]syntax.Type, []string) {
 	return types, f.values(s.Values, types)
 }
 
-// spread evaluates a call of several results, or a send of such a call, into temporaries converted to the types of their targets.
+// spread evaluates a call of several results into temporaries converted to the types of their targets.
 func (f *fn) spread(x syntax.Expr, types []syntax.Type) []string {
 	if s, ok := x.(*syntax.Send); ok {
 		return f.futures(s)
@@ -371,7 +404,7 @@ func (f *fn) values(xs []syntax.Expr, types []syntax.Type) []string {
 	return out
 }
 
-// store evaluates the index and key operands of the targets from left to right, then the values, and then stores left to right, where a store to one target validates each selector of its path after its own operand and its final index after the value, and a store to several targets validates every place after all values and before the first store.
+// store evaluates the operands of the targets from left to right, then the values, and then stores.
 func (f *fn) store(s *syntax.Store) {
 	n := len(s.Targets)
 	if ix, ok := s.Targets[0].(*syntax.IndexRead); ok && n == 1 && len(s.Values) == 1 && check.Futures(f.e.p.TypeOf(ix.X)) {
@@ -384,13 +417,22 @@ func (f *fn) store(s *syntax.Store) {
 	finals := make([]string, n)
 	entries := make([]func(string) string, n)
 	copies := make([][]entryCopy, n)
+	var roots []string
 	for i, t := range s.Targets {
 		types[i] = f.e.p.TypeOf(t)
 		collect := &paths[i]
 		if n == 1 {
 			collect = nil
 		}
-		places[i], finals[i], entries[i] = f.storePlace(t, collect)
+		var root string
+		places[i], root = f.rooted(true, func() string {
+			var place string
+			place, finals[i], entries[i] = f.storePlace(t, collect)
+			return place
+		})
+		if root != "" && !slices.Contains(roots, root) {
+			roots = append(roots, root)
+		}
 		copies[i] = f.takeCopies()
 	}
 	var values []string
@@ -424,6 +466,9 @@ func (f *fn) store(s *syntax.Store) {
 			f.check(c)
 		}
 	}
+	for _, root := range roots {
+		f.line("%s", root)
+	}
 	if !copied {
 		f.line("%s = %s", strings.Join(places, ", "), strings.Join(values, ", "))
 		return
@@ -447,7 +492,7 @@ func (f *fn) takeCopies() []entryCopy {
 	return out
 }
 
-// reread copies each dictionary entry of a mutand path again, outermost first, just before the change, so that the change sees every write since the validation.
+// reread copies each dictionary entry of a mutand path again, outermost first, just before the change.
 func (f *fn) reread(copies []entryCopy) {
 	for _, c := range copies {
 		f.line("%s", c.read)
@@ -461,14 +506,14 @@ func (f *fn) writeBack(copies []entryCopy) {
 	}
 }
 
-// storePlace returns the Go place of an assignment target with its index and key operands evaluated, collecting the validation of each selector of its path and returning the bounds check of its final index and, for a final key, the function from the stored value to the stored map entry.
+// storePlace returns the Go place of an assignment target with its index and key operands evaluated.
 func (f *fn) storePlace(x syntax.Expr, checks *[]string) (string, string, func(string) string) {
 	ix, ok := x.(*syntax.IndexRead)
 	if !ok {
 		return f.place(x, checks), "", nil
 	}
 	base := f.place(ix.X, checks)
-	key := f.indexKey(ix.Index, f.widened(ix, f.stableExpr(ix.Index)))
+	key := f.indexKey(ix.Index, f.widened(ix, f.operand(ix.Index)))
 	if dict, ok := f.e.p.TypeOf(ix.X).(*syntax.Dict); ok {
 		p := f.e.project(dict.Key, key)
 		return base + "[" + p + "]", "", func(v string) string { return f.e.stored(dict, base, p, key, v) }
@@ -476,7 +521,7 @@ func (f *fn) storePlace(x syntax.Expr, checks *[]string) (string, string, func(s
 	return base + "[" + key + "]", fmt.Sprintf("rlr.CheckIndex(%s, %s)", base, key), nil
 }
 
-// place returns the Go place of a target path, validating each index and key selector on the way, or collecting the validations when checks is not nil, and selects a field after a dictionary entry on a copy of the entry that the caller writes back through takeCopies and writeBack.
+// place returns the Go place of a target path and validates each index and key selector on the way.
 func (f *fn) place(x syntax.Expr, checks *[]string) string {
 	switch x := x.(type) {
 	case *syntax.Name:
@@ -489,10 +534,19 @@ func (f *fn) place(x syntax.Expr, checks *[]string) string {
 				return f.livePayload(x, f.entry(ix, checks)+"."+fieldName(x.Name))
 			}
 		}
-		return f.livePayload(x, f.place(x.X, checks)+"."+fieldName(x.Name))
+		base := ""
+		if f.joined(x.X) {
+			base = f.instance(x.X)
+		} else {
+			base = f.place(x.X, checks)
+		}
+		if f.rooting && f.owner != nil && f.e.p.Instance(x.X) {
+			f.root = fmt.Sprintf("%s.Dirty.Set(%d)", base, fieldIndex(f.owner, x.Name))
+		}
+		return f.livePayload(x, base+"."+fieldName(x.Name))
 	case *syntax.IndexRead:
 		base := f.place(x.X, checks)
-		key := f.indexKey(x.Index, f.widened(x, f.stableExpr(x.Index)))
+		key := f.indexKey(x.Index, f.widened(x, f.operand(x.Index)))
 		check := fmt.Sprintf("rlr.CheckIndex(%s, %s)", base, key)
 		place := base + "[" + key + "]"
 		if dict, ok := f.e.p.TypeOf(x.X).(*syntax.Dict); ok {
@@ -511,11 +565,27 @@ func (f *fn) place(x syntax.Expr, checks *[]string) string {
 	return "_"
 }
 
-// entry returns a temporary that holds a copy of a dictionary entry of a mutand path, validating its key as place does, and records the copy-out and the write-back of the temporary.
+// rooted returns what compute returns and the line that records a store to the instance field of its place.
+func (f *fn) rooted(record bool, compute func() string) (string, string) {
+	rooting, root := f.rooting, f.root
+	f.rooting, f.root = record, ""
+	v := compute()
+	line := f.root
+	f.rooting, f.root = rooting, root
+	return v, line
+}
+
+// operand returns the stable Go expression of an index or key operand, whose own places record no store.
+func (f *fn) operand(x syntax.Expr) string {
+	v, _ := f.rooted(false, func() string { return f.stableExpr(x) })
+	return v
+}
+
+// entry returns a temporary that holds a copy of a dictionary entry of a mutand path.
 func (f *fn) entry(ix *syntax.IndexRead, checks *[]string) string {
 	dict := f.e.p.TypeOf(ix.X).(*syntax.Dict)
 	base := f.place(ix.X, checks)
-	key := f.widened(ix, f.stableExpr(ix.Index))
+	key := f.widened(ix, f.operand(ix.Index))
 	p := f.e.project(dict.Key, key)
 	t := f.temp()
 	f.line("var %s %s", t, f.e.goType(dict.Value))
@@ -538,7 +608,7 @@ func (f *fn) entry(ix *syntax.IndexRead, checks *[]string) string {
 func (f *fn) check(fault string) {
 	v := f.temp()
 	f.line("if %s := %s; %s != rlr.NoFault {", v, fault, v)
-	f.leave(fmt.Sprintf("rlr.Origin(%s, %d, %s)", v, f.loc, f.raiser), nil)
+	f.leave(fmt.Sprintf("rlr.Origin(%s, %s, %s)", v, f.loc, f.raiser), nil)
 	f.line("}")
 }
 
@@ -547,7 +617,7 @@ func (f *fn) forLoop(s *syntax.For) {
 	f.goLoop("for {", s.Label, s.Body, nil)
 }
 
-// iterLoop writes the iterator loop as a Go range, which holds the array or dictionary that the one evaluation of the source selected, or ranges over the iterator of a range row, and copies the element, or the dictionary value, into its loop variable at each visit unless the variable refers to its element.
+// iterLoop writes the iterator loop as a Go range.
 func (f *fn) iterLoop(s *syntax.IterFor) {
 	if check.Futures(f.e.p.TypeOf(s.Source)) {
 		f.futureLoop(s)
@@ -562,13 +632,13 @@ func (f *fn) iterLoop(s *syntax.IterFor) {
 	f.goLoop(r.head, s.Label, s.Body, r.bind)
 }
 
-// ranged holds the parts of the Go range of an iterator loop: its header and the statements that bind the loop variables.
+// ranged holds the parts of the Go range of an iterator loop.
 type ranged struct {
 	head string
 	bind func()
 }
 
-// ranged returns the Go range of an iterator loop over its evaluated source, which holds the array or dictionary that the one evaluation of the source selected, or ranges over the iterator of a range row, and copies the element, or the dictionary value, into its loop variable at each visit unless the variable refers to its element.
+// ranged returns the Go range of an iterator loop over its evaluated source.
 func (f *fn) ranged(s *syntax.IterFor, src string) ranged {
 	var r ranged
 	types := f.e.p.LoopVarTypes(s)
@@ -605,7 +675,7 @@ func (f *fn) ranged(s *syntax.IterFor, src string) ranged {
 	return r
 }
 
-// loopSource evaluates the source of an iterator loop once, as an independent copy where the table of operand modes states that the loop walks one.
+// loopSource evaluates the source of an iterator loop once.
 func (f *fn) loopSource(s *syntax.IterFor) string {
 	src := f.expr(s.Source)
 	if f.e.modes.Snapshot(s) {
@@ -614,7 +684,7 @@ func (f *fn) loopSource(s *syntax.IterFor) string {
 	return src
 }
 
-// goLoop writes a Go loop from its header and the statements that head writes at the top of its body, with a Go label that every break names, since a break inside a Go switch would leave the switch, and that is fresh, since a Go label is scoped to its function.
+// goLoop writes a Go loop with a fresh Go label for its breaks.
 func (f *fn) goLoop(header, label string, body *syntax.Block, head func()) {
 	f.e.serial++
 	l := &loop{source: label, label: "L" + strconv.Itoa(f.e.serial)}
@@ -646,14 +716,15 @@ func (f *fn) target(label string) *loop {
 	panic(fmt.Sprintf("gen: no loop for label %q", label))
 }
 
-// ret writes a return of values, or the raising of an error value, which inside an error arm records the caught error in the history of the new one.
+// ret writes a return of values, or the raising of an error value.
 func (f *fn) ret(s *syntax.Return) {
 	if len(s.Values) == 1 && isError(f.e.p.TypeOf(s.Values[0])) {
 		v := f.expr(s.Values[0])
-		raise := fmt.Sprintf("rlr.Raise(%s, %d, %s)", v, f.loc, f.raiser)
+		raise := fmt.Sprintf("rlr.Raise(%s, %s, %s)", v, f.loc, f.raiser)
 		if len(f.caught) > 0 {
-			raise = fmt.Sprintf("rlr.RecoveryRaise(%s, %s, %d, %s)", f.caught[len(f.caught)-1], v, f.loc, f.raiser)
+			raise = fmt.Sprintf("rlr.RecoveryRaise(%s, %s, %s, %s)", f.caught[len(f.caught)-1], v, f.loc, f.raiser)
 		}
+		f.closeCursors(0)
 		f.line("%s", f.fail(raise))
 		return
 	}
@@ -662,11 +733,15 @@ func (f *fn) ret(s *syntax.Return) {
 		values = f.spread(s.Values[0], f.results)
 	} else {
 		values = f.values(s.Values, f.results)
+		if len(f.cursors) > 0 {
+			f.settle(s.Values, values)
+		}
 	}
+	f.closeCursors(0)
 	f.line("return %s", strings.Join(append(values, "nil"), ", "))
 }
 
-// match writes a match as an outcome match when its subject is a fallible operation and an arm selects an outcome, as the evaluation of a subject that only an any arm follows, as a value match, or as a match without a subject.
+// match writes a match as an outcome match when its subject is a fallible operation and an arm selects an outcome.
 func (f *fn) match(s *syntax.Match) {
 	switch {
 	case s.Subject == nil:
@@ -715,7 +790,7 @@ func outcomeArms(arms []*syntax.Arm) bool {
 	return false
 }
 
-// cases writes arms as a tagless switch in which each candidate is tested only when selection reaches it, and a candidate that needs statements before its test opens a nested switch under default with those statements in front of it, where body writes what the selected arm runs.
+// cases writes arms as a tagless switch in which each candidate is tested only when selection reaches it.
 func (f *fn) cases(arms []*syntax.Arm, t syntax.Type, subject func() string, body func(*syntax.Arm)) {
 	open := false
 	clause := func(format string, args ...any) {
@@ -760,7 +835,7 @@ func (f *fn) cases(arms []*syntax.Arm, t syntax.Type, subject func() string, bod
 	}
 }
 
-// candidate returns the Go test of one candidate: the condition itself without a subject, an equality with the subject otherwise.
+// candidate returns the Go test of one candidate.
 func (f *fn) candidate(p syntax.Expr, t syntax.Type, subject func() string) string {
 	if subject == nil {
 		return f.expr(p)
@@ -769,7 +844,7 @@ func (f *fn) candidate(p syntax.Expr, t syntax.Type, subject func() string) stri
 	return f.e.equal(t, subject(), v)
 }
 
-// armBody writes the body of an arm in its own scope and first binds the variable of the arm to a value that the body reads, which is a copy of the value unless the binding takes the value itself.
+// armBody writes the body of an arm in its own scope after it declares the variable of the arm.
 func (f *fn) armBody(arm *syntax.Arm, value string, taken bool) {
 	f.push()
 	if arm.Binding != "" && value != "" && reads(arm.Body, arm.Binding) {
@@ -796,7 +871,7 @@ func reads(s syntax.Stmt, local string) bool {
 	return found
 }
 
-// resultsBody writes the body of a success arm with several bindings in its own scope, binding each target to the result at its position.
+// resultsBody writes the body of a success arm with several bindings in its own scope.
 func (f *fn) resultsBody(arm *syntax.Arm, results []string) {
 	f.push()
 	for i, t := range arm.Targets {
@@ -818,7 +893,7 @@ func (f *fn) body(s syntax.Stmt) {
 	}
 }
 
-// outcome writes an outcome match: the results and the error of the subject, then a branch on the dynamic type of a failure, where an unselected failure leaves the routine with an extended history, and where the binding of a success arm takes the value of the subject itself unless the mode of the subject is a copy.
+// outcome writes an outcome match as a branch on the dynamic type of a failure.
 func (f *fn) outcome(s *syntax.Match) {
 	taken := f.e.modes.Of(s.Subject) != check.Copy
 	a := f.attempt(s.Subject, true)
@@ -907,7 +982,7 @@ func (f *fn) outcome(s *syntax.Match) {
 	}
 }
 
-// resultTypes returns the result types of a fallible operation: those of a call or of a get-or-create that yields whether it created the instance, or the one type of any other operation.
+// resultTypes returns the result types of a fallible operation.
 func (f *fn) resultTypes(x syntax.Expr) []syntax.Type {
 	switch x.(type) {
 	case *syntax.Call, *syntax.MethodCall, *syntax.ServiceCall, *syntax.Wait:
@@ -920,7 +995,7 @@ func (f *fn) resultTypes(x syntax.Expr) []syntax.Type {
 	return []syntax.Type{f.e.p.TypeOf(x)}
 }
 
-// errorArm writes an error arm with its binding, inside which a raised error records the caught one and a report of the binding records the propagation step of a failed routine call.
+// errorArm writes an error arm with its binding.
 func (f *fn) errorArm(arm *syntax.Arm, caught, relay string) {
 	f.caught = append(f.caught, caught)
 	bound := localName(arm.Binding)
@@ -940,7 +1015,7 @@ func (f *fn) errorArm(arm *syntax.Arm, caught, relay string) {
 	f.caught = f.caught[:len(f.caught)-1]
 }
 
-// closure writes the Go function literal of a kernel closure, called at once with a copy of each captured local, since a Go closure captures variables and a Ritchie closure captures copies.
+// closure writes the Go function literal of a kernel closure, called at once with a copy of each captured local.
 func (f *fn) closure(x *syntax.Closure) string {
 	ft := f.e.p.TypeOf(x).(*syntax.FuncType)
 	inner := &fn{e: f.e, out: &strings.Builder{}, module: f.module, loc: f.loc, raiser: `""`, results: ft.Results}
@@ -952,6 +1027,11 @@ func (f *fn) closure(x *syntax.Closure) string {
 	}
 	captured := map[string]bool{}
 	var names, types, values []string
+	fresh := func(n syntax.Expr, name, copied string) {
+		if f.e.modes.Fresh(f.e.p, x, n) {
+			inner.line("%s := %s\n_ = %s", name, copied, name)
+		}
+	}
 	syntax.Inspect(x, func(n syntax.Node) bool {
 		switch n := n.(type) {
 		case *syntax.Name:
@@ -962,6 +1042,7 @@ func (f *fn) closure(x *syntax.Closure) string {
 				types = append(types, f.e.goType(t))
 				values = append(values, f.e.clone(t, localName(n.Name)))
 				inner.scopes[0][n.Name] = t
+				fresh(n, localName(n.Name), f.e.clone(t, localName(n.Name)))
 			}
 		case *syntax.Self:
 			if en := f.e.entityOf(f.self); en != nil && !captured["self"] {
@@ -972,9 +1053,10 @@ func (f *fn) closure(x *syntax.Closure) string {
 			if !captured["self"] && f.self != nil {
 				captured["self"] = true
 				g := f.e.goType(f.self)
-				names, types = append(names, "self"), append(types, "*"+g)
-				values = append(values, "&[]"+g+"{"+f.e.clone(f.self, "(*self)")+"}[0]")
+				copied := "&[]" + g + "{" + f.e.clone(f.self, "(*self)") + "}[0]"
+				names, types, values = append(names, "self"), append(types, "*"+g), append(values, copied)
 				inner.self = f.self
+				fresh(n, "self", copied)
 			}
 		}
 		return true

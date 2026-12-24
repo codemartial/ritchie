@@ -50,11 +50,12 @@ func GetKeyed[P comparable, K, V any](m map[P]Keyed[K, V], p P, clone func(V) V)
 	return Some(clone(entry.Val))
 }
 
-// GetFlatKeyed is GetKeyed over a dictionary of nullable values.
-func GetFlatKeyed[P comparable, K, V any](m map[P]Keyed[K, Option[V]], p P, clone func(Option[V]) Option[V]) Option[V] {
+// GetFlatKeyed is GetKeyed over a dictionary of nullable values, where N is an Option or a Box.
+func GetFlatKeyed[P comparable, K, N any](m map[P]Keyed[K, N], p P, clone func(N) N) N {
 	entry, found := m[p]
 	if !found {
-		return None[V]()
+		var absent N
+		return absent
 	}
 	return clone(entry.Val)
 }
@@ -86,7 +87,7 @@ func PairsKeyed[P comparable, K, V any](m map[P]Keyed[K, V]) []Keyed[K, V] {
 	return out
 }
 
-// RemoveKeyed is a fresh dictionary holding independent copies of every entry of m other than the one under the projected key p.
+// RemoveKeyed is a fresh dictionary with copies of every entry of m other than the one under the projected key p.
 func RemoveKeyed[P comparable, K, V any](m map[P]Keyed[K, V], p P, clone func(V) V) map[P]Keyed[K, V] {
 	out := make(map[P]Keyed[K, V], len(m))
 	for key, entry := range m {
@@ -97,13 +98,13 @@ func RemoveKeyed[P comparable, K, V any](m map[P]Keyed[K, V], p P, clone func(V)
 	return out
 }
 
-// RemoveKeyedInPlace is m without the entry under the projection p, in the storage of m, which the caller reads no more.
+// RemoveKeyedInPlace is m without the entry under the projection p, in the storage of m.
 func RemoveKeyedInPlace[P comparable, K, V any](m map[P]Keyed[K, V], p P) map[P]Keyed[K, V] {
 	delete(m, p)
 	return m
 }
 
-// ZipKeyed is a fresh projected dictionary pairing each key of ks with the value of vs at the same position in increasing index order.
+// ZipKeyed is a fresh projected dictionary that pairs each key of ks with the value of vs at the same position.
 func ZipKeyed[P comparable, K, V any](ks []K, vs []V, project func(K) P, clone func(V) V) (map[P]Keyed[K, V], Fault) {
 	if len(ks) != len(vs) {
 		return nil, LengthMismatch

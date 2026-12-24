@@ -16,7 +16,7 @@ import (
 	"ritchie.dev/rlr/store"
 )
 
-// open opens the store at a path and its event log with a pause of one millisecond between attempts.
+// open opens the store at a path and its event log.
 func open(t *testing.T, path string) (*store.Store, *Log) {
 	t.Helper()
 	st, err := store.Open(path, nil)
@@ -29,6 +29,7 @@ func open(t *testing.T, path string) (*store.Store, *Log) {
 		t.Fatal(err)
 	}
 	l.Pause = time.Millisecond
+	go l.dispatch()
 	return st, l
 }
 
@@ -36,7 +37,7 @@ func open(t *testing.T, path string) (*store.Store, *Log) {
 func publish(t *testing.T, l *Log, stream, event string, n int) {
 	t.Helper()
 	payload, _ := json.Marshal(n)
-	if err := l.Publish(context.Background(), store.Publication{Stream: stream, Event: event, Key: "k", Payload: payload}); err != nil {
+	if err := l.Publish(context.Background(), store.Publication{Stream: stream, Event: event, Key: "k", Keyed: true, Payload: payload}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -146,8 +147,6 @@ func TestRejectAbandonSettleAndAdvance(t *testing.T) {
 			return "Bad!", false
 		case "2":
 			return "Unavailable!", true
-		case "3":
-			return "Unavailable!", attempted[e.Position] < 3
 		}
 		return "", false
 	}
@@ -164,12 +163,12 @@ func TestRejectAbandonSettleAndAdvance(t *testing.T) {
 	if got, want := good.list(), []string{"Placed1", "Placed2", "Placed3", "Placed4"}; !slices.Equal(got, want) {
 		t.Errorf("the other consumer received %v, want %v", got, want)
 	}
-	if attempted[1] != 1 || attempted[2] != l.Attempts || attempted[3] != 3 || attempted[4] != 1 {
-		t.Errorf("the attempts per position are %v", attempted)
+	if attempted[1] != 1 || attempted[2] != 1 || attempted[3] != 1 || attempted[4] != 1 {
+		t.Errorf("the executions per position are %v, want one for each event", attempted)
 	}
 	positions, failures, err := st.Quarantined(context.Background(), "failing")
-	if err != nil || len(positions) != 3 || positions[0] != 1 || failures[0] != "Bad!" || failures[1] != "abandoned: Unavailable!" || failures[2] != "Unavailable!" {
-		t.Errorf("the quarantine holds %v with %v, %v", positions, failures, err)
+	if err != nil || !slices.Equal(positions, []int64{1, 2}) || failures[0] != "Bad!" || failures[1] != "abandoned: Unavailable!" {
+		t.Errorf("the quarantine holds %v with %v, %v, want the rejected and the abandoned event", positions, failures, err)
 	}
 	if progress, _, _ := st.Position(context.Background(), "failing"); progress.Position != 4 {
 		t.Errorf("the stored position is %d, want 4", progress.Position)
@@ -180,7 +179,7 @@ func TestRejectAbandonSettleAndAdvance(t *testing.T) {
 func keyed(t *testing.T, l *Log, key string, n int) {
 	t.Helper()
 	payload, _ := json.Marshal(n)
-	if err := l.Publish(context.Background(), store.Publication{Stream: "orders", Event: "Placed", Key: key, Payload: payload}); err != nil {
+	if err := l.Publish(context.Background(), store.Publication{Stream: "orders", Event: "Placed", Key: key, Keyed: true, Payload: payload}); err != nil {
 		t.Error(err)
 	}
 }
@@ -188,94 +187,64 @@ func keyed(t *testing.T, l *Log, key string, n int) {
 func TestKeyEventsActivateInOrderOneByOne(t *testing.T) {
 	_, l := open(t, filepath.Join(t.TempDir(), "k.db"))
 	l.Window = 16
-	const keys, each = 6, 30
+	const each = 30
+	keys := []string{"", "k1", "k2", "k3", "k4", "k5"}
 	var mu sync.Mutex
 	active := map[string]bool{}
 	got := map[string][]string{}
-	attempts := map[int64]int{}
 	overlap := false
 	random := rand.New(rand.NewPCG(1, 2))
 	activate := func(e store.Event) (string, bool) {
 		mu.Lock()
 		if active[e.Key] {
-			t.Errorf("two activations of the key %s execute at the same time", e.Key)
+			t.Errorf("two activations of the key %q execute at the same time", e.Key)
 		}
 		active[e.Key] = true
 		overlap = overlap || len(active) > 1
-		attempts[e.Position]++
-		fail := random.IntN(4) == 0 && attempts[e.Position] < l.Attempts
+		fail := random.IntN(4) == 0
 		reject := !fail && random.IntN(10) == 0
-		pause := time.Duration(random.IntN(200)) * time.Microsecond
+		pause := time.Duration(random.IntN(2000)) * time.Microsecond
 		mu.Unlock()
 		time.Sleep(pause)
 		mu.Lock()
 		defer mu.Unlock()
 		delete(active, e.Key)
+		got[e.Key] = append(got[e.Key], e.Payload)
 		switch {
 		case fail:
 			return "Unavailable!", true
 		case reject:
-			got[e.Key] = append(got[e.Key], e.Payload)
 			return "Bad!", false
 		}
-		got[e.Key] = append(got[e.Key], e.Payload)
 		return "", false
 	}
 	if err := l.Consume("c", "orders", "", activate); err != nil {
 		t.Fatal(err)
 	}
 	var publishers sync.WaitGroup
-	for k := range keys {
+	for _, key := range keys {
 		publishers.Go(func() {
 			for i := range each {
-				keyed(t, l, fmt.Sprint("k", k), i)
+				keyed(t, l, key, i)
 			}
 		})
 	}
 	publishers.Wait()
 	l.Settle()
-	for k := range keys {
+	for _, key := range keys {
 		var want []string
 		for i := range each {
 			want = append(want, fmt.Sprint(i))
 		}
-		if key := fmt.Sprint("k", k); !slices.Equal(got[key], want) {
-			t.Errorf("the key %s was settled in the order %v", key, got[key])
+		if !slices.Equal(got[key], want) {
+			t.Errorf("the key %q was settled in the order %v", key, got[key])
 		}
 	}
 	if !overlap {
 		t.Error("no two keys had activations at the same time")
 	}
-	if progress, _, _ := l.st.Position(context.Background(), "c"); progress.Position != keys*each || len(progress.Settled) != 0 {
-		t.Errorf("the stored progress is %+v, want the position %d without settled positions above it", progress, keys*each)
-	}
-}
-
-func TestAFailingEventDelaysOnlyItsKey(t *testing.T) {
-	_, l := open(t, filepath.Join(t.TempDir(), "f.db"))
-	l.Pause = 20 * time.Millisecond
-	var order seen
-	var mu sync.Mutex
-	failed := 0
-	if err := l.Consume("c", "orders", "", func(e store.Event) (string, bool) {
-		mu.Lock()
-		defer mu.Unlock()
-		if e.Key == "a" && e.Payload == "0" && failed < 2 {
-			failed++
-			return "Unavailable!", true
-		}
-		order.payloads = append(order.payloads, e.Key+e.Payload)
-		return "", false
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 3 {
-		keyed(t, l, "a", i)
-		keyed(t, l, "b", i)
-	}
-	l.Settle()
-	if got, want := order.payloads, []string{"b0", "b1", "b2", "a0", "a1", "a2"}; !slices.Equal(got, want) {
-		t.Errorf("the events completed in the order %v, want %v", got, want)
+	if progress, _, _ := l.st.Position(context.Background(), "c"); progress.Position != int64(len(keys)*each) || len(progress.Settled) != 0 {
+		t.Errorf("the stored progress is %+v, want the position %d without settled positions above it", progress, len(keys)*each)
 	}
 }
 
@@ -298,15 +267,15 @@ func TestFullQuarantineDropsEvent(t *testing.T) {
 	}
 }
 
-func TestSettledEventNotRepeatedAfterRestart(t *testing.T) {
+func TestInterruptedActivationIsAbandonedAfterRestart(t *testing.T) {
 	st, l := open(t, filepath.Join(t.TempDir(), "r.db"))
-	l.Pause = time.Hour
-	settled := make(chan struct{}, 2)
+	began, settled, hold := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	if err := l.Consume("c", "orders", "", func(e store.Event) (string, bool) {
 		if e.Key == "a" {
-			return "Unavailable!", true
+			close(began)
+			<-hold
 		}
-		settled <- struct{}{}
+		close(settled)
 		return "", false
 	}); err != nil {
 		t.Fatal(err)
@@ -314,9 +283,11 @@ func TestSettledEventNotRepeatedAfterRestart(t *testing.T) {
 	keyed(t, l, "a", 0)
 	keyed(t, l, "b", 1)
 	keyed(t, l, "a", 2)
+	<-began
 	<-settled
+	ctx := context.Background()
 	for {
-		progress, _, err := st.Position(context.Background(), "c")
+		progress, _, err := st.Position(ctx, "c")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -334,8 +305,15 @@ func TestSettledEventNotRepeatedAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted.Settle()
-	if got, want := again.list(), []string{"Placed0", "Placed2"}; !slices.Equal(got, want) {
-		t.Errorf("the restarted consumer received %v, want %v", got, want)
+	if got, want := again.list(), []string{"Placed2"}; !slices.Equal(got, want) {
+		t.Errorf("the restarted consumer received %v, want %v, because the first event had started and the second was settled", got, want)
+	}
+	positions, failures, err := st.Quarantined(ctx, "c")
+	if err != nil || !slices.Equal(positions, []int64{1}) || failures[0] != "abandoned: "+interrupted {
+		t.Errorf("the quarantine holds %v with %v, %v, want the interrupted event at position 1", positions, failures, err)
+	}
+	if started, err := st.Interrupted(ctx, "c"); err != nil || len(started) != 0 {
+		t.Errorf("the store holds the started activations %v, %v, want none after the restart", started, err)
 	}
 }
 
@@ -402,34 +380,57 @@ func TestRetentionTrimsAndReportsGap(t *testing.T) {
 	}
 }
 
-func TestBackoffEventDoesNotBlockOtherKeys(t *testing.T) {
-	_, l := open(t, filepath.Join(t.TempDir(), "n.db"))
-	l.Window, l.Pause, l.Attempts = 2, 20*time.Millisecond, 3
-	var order seen
-	if err := l.Consume("c", "orders", "", func(e store.Event) (string, bool) {
-		order.record(store.Event{Event: e.Key, Payload: e.Payload})
-		return "Unavailable!", e.Key == "bad"
-	}); err != nil {
+func TestRetentionKeepsReadEvents(t *testing.T) {
+	st, l := open(t, filepath.Join(t.TempDir(), "h.db"))
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) })
+	if err := l.Consume("c", "orders", "", func(store.Event) (string, bool) { <-hold; return "", false }); err != nil {
 		t.Fatal(err)
 	}
-	keyed(t, l, "bad", 0)
-	for i := 1; i <= 6; i++ {
-		keyed(t, l, "good", i)
+	for i := range 10 {
+		keyed(t, l, "a", i)
 	}
-	l.Settle()
-	got := order.list()
-	if last := len(got) - 1; last < 0 || got[last] != "bad0" || slices.Index(got, "good6") < 0 {
-		t.Errorf("the activations were %v, want every event of the other key before the last attempt of the failing event", got)
+	await := func(reached func() bool) {
+		for {
+			l.mu.Lock()
+			done := reached()
+			l.mu.Unlock()
+			if done {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	await(func() bool { return l.find("c").cursor == 10 })
+	l.mu.Lock()
+	l.Retention = 3
+	l.mu.Unlock()
+	keyed(t, l, "a", 10)
+	await(func() bool { return l.cut["orders"] == 8 })
+	restarted, err := Open(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var again seen
+	if err := restarted.Consume("c", "orders", "", func(e store.Event) (string, bool) { again.record(e); return "", false }); err != nil {
+		t.Fatal(err)
+	}
+	restarted.Settle()
+	want := []string{"Placed1", "Placed2", "Placed3", "Placed4", "Placed5", "Placed6", "Placed7", "Placed8", "Placed9", "Placed10"}
+	if got := again.list(); !slices.Equal(got, want) {
+		t.Errorf("the restarted consumer received %v, want %v, because the first consumer had read them and settled none", got, want)
+	}
+	if gaps := l.Gaps("c") + restarted.Gaps("c"); gaps != 0 {
+		t.Errorf("the consumer has %d retention gaps, want 0", gaps)
 	}
 }
 
 func TestActivationHostFaultAdvances(t *testing.T) {
 	st, l := open(t, filepath.Join(t.TempDir(), "p.db"))
-	l.Attempts = 2
 	var got seen
 	if err := l.Consume("c", "orders", "", func(e store.Event) (string, bool) {
 		if e.Key == "bad" {
-			panic("a host fault in a reactor")
+			panic("a host fault in a consumer")
 		}
 		got.record(e)
 		return "", false
@@ -478,11 +479,11 @@ func install(t *testing.T) *virtual {
 	return testClock
 }
 
-// later schedules one event whose payload is a number after a delay, with an identity and an ordering key.
+// later schedules one event whose payload is a number after a delay, with an ordering key.
 func later(t *testing.T, l *Log, n int, key string, after time.Duration) {
 	t.Helper()
 	payload, _ := json.Marshal(n)
-	e := store.Publication{Stream: "s", Event: "Due", Key: key, Identity: fmt.Sprintf("timer-%d", n), Payload: payload, After: int64(after)}
+	e := store.Publication{Stream: "s", Event: "Due", Key: key, Keyed: true, Payload: payload, After: int64(after)}
 	if err := l.Publish(context.Background(), e); err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +507,6 @@ func TestTimerFiresOnceWhenDue(t *testing.T) {
 	clock := install(t)
 	st, l := open(t, filepath.Join(t.TempDir(), "db"))
 	later(t, l, 1, "a", time.Hour)
-	later(t, l, 1, "a", time.Hour)
 	l.Settle()
 	if got := accepted(t, st); len(got) != 0 {
 		t.Fatalf("events before the due time: %v", got)
@@ -514,7 +514,6 @@ func TestTimerFiresOnceWhenDue(t *testing.T) {
 	clock.set(clock.now().Add(time.Hour))
 	l.Settle()
 	l.Settle()
-	later(t, l, 1, "a", time.Hour)
 	clock.set(clock.now().Add(2 * time.Hour))
 	l.Settle()
 	if got := accepted(t, st); !slices.Equal(got, []string{"1"}) {
@@ -552,7 +551,6 @@ func TestCancelWithdrawsKeyTimers(t *testing.T) {
 	if err := l.Publish(context.Background(), store.Publication{Stream: "s", Event: "Due", Key: "a", Cancel: true}); err != nil {
 		t.Fatal(err)
 	}
-	later(t, l, 1, "a", time.Hour)
 	later(t, l, 4, "a", time.Hour)
 	clock.set(clock.now().Add(5 * time.Hour))
 	l.Settle()
@@ -606,11 +604,11 @@ func TestCancelVersusFireOneWins(t *testing.T) {
 	t.Logf("%d of %d timers fired before their cancellation", len(fired), timers)
 }
 
-// recurring schedules one event whose payload is a number once per period, with an identity and an ordering key.
+// recurring schedules one event whose payload is a number once per period, with an ordering key.
 func recurring(t *testing.T, l *Log, n int, key string, every time.Duration) {
 	t.Helper()
 	payload, _ := json.Marshal(n)
-	e := store.Publication{Stream: "s", Event: "Due", Key: key, Identity: fmt.Sprintf("recurring-%d", n), Payload: payload, Every: int64(every)}
+	e := store.Publication{Stream: "s", Event: "Due", Key: key, Keyed: true, Payload: payload, Every: int64(every)}
 	if err := l.Publish(context.Background(), e); err != nil {
 		t.Fatal(err)
 	}
@@ -619,7 +617,6 @@ func recurring(t *testing.T, l *Log, n int, key string, every time.Duration) {
 func TestRecurringTimerFiresPerPeriod(t *testing.T) {
 	clock := install(t)
 	st, l := open(t, filepath.Join(t.TempDir(), "db"))
-	recurring(t, l, 7, "a", time.Hour)
 	recurring(t, l, 7, "a", time.Hour)
 	l.Settle()
 	if got := accepted(t, st); len(got) != 0 {

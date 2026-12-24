@@ -1,0 +1,89 @@
+Parser {
+    String text
+    Int pos = 0
+}
+
+BadExpr! { Int at }
+
+Parser.peek() -> String {
+    if self.pos >= count(self.text) { return "" }
+    return self.text[self.pos:self.pos + 1]
+}
+
+isDigit(String ch) -> Bool {
+    return ch != "" and contains("0123456789", ch)
+}
+
+Parser.number() -> Int {
+    Int start = self.pos
+    for isDigit(self.peek()) {
+        self.pos += 1
+    }
+    if self.pos == start { return BadExpr! { at: start } }
+    String digits = self.text[start:self.pos]
+    return Int.fromString(digits)
+}
+
+Parser.factor() -> Int {
+    if self.peek() == "(" {
+        self.pos += 1
+        Int v = self.expr()
+        if self.peek() != ")" { return BadExpr! { at: self.pos } }
+        self.pos += 1
+        return v
+    }
+    return self.number()
+}
+
+Parser.term() -> Int {
+    Int v = self.factor()
+    for self.peek() == "*" or self.peek() == "/" {
+        String op = self.peek()
+        self.pos += 1
+        Int rhs = self.factor()
+        v = op == "*" ? v * rhs : v / rhs
+    }
+    return v
+}
+
+Parser.expr() -> Int {
+    Int v = self.term()
+    for self.peek() == "+" or self.peek() == "-" {
+        String op = self.peek()
+        self.pos += 1
+        Int rhs = self.term()
+        v = op == "+" ? v + rhs : v - rhs
+    }
+    return v
+}
+
+eval(String text) -> Int {
+    Parser p = Parser { text: text }
+    Int v = p.expr()
+    if p.pos != count(text) { return BadExpr! { at: p.pos } }
+    return v
+}
+
+solve() -> String {
+    String[] inputs = ["1+2*3", "(1+2)*3", "20/(3+1)-2", "2*(3+4)*5", "7-", "4)"]
+    String[] out = []
+    for input in inputs {
+        Int v = eval(input) handle BadExpr! e => {
+            out = append(out, f"{input} -> error at {e.at}")
+            continue
+        }
+        out = append(out, f"{input} -> {v}")
+    }
+    return join(out, "\n")
+}
+
+main() {
+    Int total = 0
+    String last = ""
+    for i in range(100000) {
+        last = solve()
+        total += count(last)
+    }
+    print(last)
+    print(f"checksum {total}")
+}

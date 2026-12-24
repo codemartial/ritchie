@@ -25,16 +25,18 @@ QUERY             = "%" VARIABLE ;
 ERROR_TYPE        = TYPE "!" ;
 
 RESERVED_WORD     = "and" | "any" | "break" | "case" | "contract"
-                  | "continue" | "create" | "else" | "embed"
+                  | "continue" | "else" | "embed"
                   | "exhaustive" | "false" | "for" | "handle"
                   | "if" | "in" | "is" | "match" | "none" | "not"
-                  | "or" | "resume" | "return" | "self" | "then" | "true"
-                  | "unique" | "where" ;
+                  | "or" | "resume" | "return" | "self" | "true"
+                  | "unique" ;
 
 CONTEXTUAL_QUERY_WORD
                   = "from" | "select" | "group" | "by" | "having"
                   | "sort" | "limit" | "asc" | "desc" | "count"
-                  | "sum" | "avg" | "min" | "max" | "bucket" ;
+                  | "sum" | "avg" | "min" | "max" | "bucket" | "where" ;
+CONTEXTUAL_ENTITY_WORD
+                  = "create" | "then" ;
 
 decimal-run       = ? [0-9] ? { [ "_" ] ? [0-9] ? } ;
 binary-run        = ? [01] ? { [ "_" ] ? [01] ? } ;

@@ -61,8 +61,14 @@ func TestSourceFaultsHaveCodes(t *testing.T) {
 		{"a call of fill as the argument of a built-in takes the parameter type", one("main() { log(r::Random.seed(fill(7, 32))) }\n"), nil},
 		{"an array literal whose entry is outside the parameter type of a built-in is out of range", one("main() { log(String.fromBytes([104, 300])) }\n"), []string{"constant.out-of-range"}},
 		{"Byte and Int do not interchange", one("main() { Byte value = 1; Int other = value; log(other) }\n"), []string{"type.mismatch"}},
+		{"function values do not compare", one("main() { (Int) -> Int f = x => x; (Int) -> Int g = x => x; log(f == g) }\n"), []string{"operator.invalid-operands"}},
+		{"fixed byte arrays of two lengths compare", one("f(Byte[2] a, Byte[3] b) -> Bool { return a < b }\nmain() { log(f([1, 2], [1, 2, 3])) }\n"), nil},
+		{"a fixed and a dynamic byte array compare", one("f(Byte[2] a, Byte[] b) -> Bool { return a < b }\nmain() { log(f([1, 2], [1, 2, 3])) }\n"), nil},
+		{"arrays of two element types do not compare", one("f(Int[2] a, String[] b) -> Bool { return a == b }\nmain() { log(f([1, 2], [\"a\"])) }\n"), []string{"operator.invalid-operands"}},
+		{"arrays without an order do not compare in order in any form", one("f(Int[2] a, Int[] b) -> Bool { return a < b }\nmain() { log(f([1, 2], [1, 2, 3])) }\n"), []string{"operator.invalid-operands"}},
+		{"nested arrays of two forms have the limit of nested arrays of one type", one("f(Int[2][] a, Int[][] b) -> Bool { return a == b }\nmain() { log(f([[1, 2]], [[1, 2]])) }\n"), []string{"limit.unsupported-syntax"}},
 		{"Byte has no arithmetic", one("main() { Byte a = 1; Byte b = 2; log(a + b) }\n"), []string{"operator.invalid-operands"}},
-		{"an integer literal does not acquire Decimal type", one("main() { Decimal a = 1.0; log(a + 2) }\n"), []string{"operator.invalid-operands"}},
+		{"an integer literal is not a Float", one("main() { Float a = 1.0; log(a + 2) }\n"), []string{"operator.invalid-operands"}},
 		{"a fractional literal beside a Decimal operand takes Decimal", one("main() { Decimal a = 1.0; log(a == 1.000); log(a + 2.5) }\n"), nil},
 		{"Decimal and Float do not mix", one("main() { Decimal a = 1.0; Float b = 2.0; log(a + b) }\n"), []string{"operator.invalid-operands"}},
 		{"Duration remainder has no mapping", one("main() { log(5s % 2s) }\n"), []string{"operator.invalid-operands"}},
@@ -94,6 +100,8 @@ func TestSourceFaultsHaveCodes(t *testing.T) {
 		{"an assignment right side cannot read its uninitialized target", one("main() {\n    Int value\n    value = value + 1\n}\n"), []string{"variable.use-before-assign"}},
 		{"a completing branch without assignment leaves the variable unassigned", one("choose(Bool flag) -> Int {\n    Int value\n    if flag { value = 4 }\n    return value\n}\n"), []string{"variable.use-before-assign"}},
 		{"a constant-false loop contributes the pre-loop state", one("bad() -> Int {\n    Int value\n    for false { value = 5 }\n    return value\n}\n"), []string{"variable.use-before-assign"}},
+		{"a variable that a match over a nullable with one arm assigns is unassigned after it", one("read(Int? m) {\n    Int value\n    match m {\n        case none => { value = 1 }\n    }\n    log(value)\n}\nmain() { read(1) }\n"), []string{"variable.use-before-assign"}},
+		{"a store to the outer variable in a protected block that declares another of its name leaves it unassigned", one("main() {\n    Int q = 0\n    Int z = 0\n    {\n        q = 1 / z\n        {\n            Int q = 2\n            log(q)\n        }\n    } handle {\n        any => { log(1) }\n    }\n    log(q)\n}\n"), []string{"variable.use-before-assign"}},
 		{"a break path without assignment prevents post-loop assignment", one("bad(Bool flag) -> Int {\n    Int value\n    for { if flag { value = 1 }; break }\n    return value\n}\n"), []string{"variable.use-before-assign"}},
 		{"a compile-time true condition keeps only its path", one("good() -> Int {\n    Int value\n    if true { value = 4 } else { log(1) }\n    return value\n}\n"), nil},
 		{"a resume value for a statement without results is incompatible", one("Fault!\nstop() { return Fault! }\nmain() { stop() handle { Fault! => resume 1 } }\n"), []string{"handle.incompatible-replacement"}},
@@ -108,6 +116,11 @@ func TestSourceFaultsHaveCodes(t *testing.T) {
 		{"a no-op arm cannot recover a valued return", one("Fault!\nfail() -> Int { return Fault! }\nread() -> Int { return fail() handle { Fault! => {} } }\n"), []string{"function.missing-return", "handle.no-op-return"}},
 		{"a variable that held a value before a block handler has none after a no-op arm", one("main() {\n    Int q = 0\n    {\n        q = 1 / q\n    } handle {\n        any => { log(1) }\n    }\n    log(q)\n}\n"), []string{"variable.use-before-assign"}},
 		{"a variable that held a value before a loop handler has none after a no-op arm", one("main() {\n    Int q = 0\n    for i in [1] {\n        q = i / q\n    } handle {\n        any => { log(1) }\n    }\n    log(q)\n}\n"), []string{"variable.use-before-assign"}},
+		{"a variable that a no-op arm in a loop body leaves without a value has none in the next iteration", one("main() {\n    Int q = 0\n    for i in [1, 2] {\n        q = i / q handle { any => { log(1) } }\n    }\n}\n"), []string{"variable.use-before-assign"}},
+		{"a declared error set lists an error type through its alias", one("Fault! {}\nAlias! = Fault!\nf(Int k) -> Int | Alias! {\n    if k > 0 { return Fault! }\n    return k\n}\nmain() {\n    Int v = f(1) handle { Alias! => 7 }\n    print(v)\n}\n"), nil},
+		{"an arm of a handler on a labelled loop transfers to that label", one("Worse! {}\nstep(Int x) -> Int | Worse! { return Worse! }\nmain() {\n    outer: for x in [1, 2] {\n        Int y = step(x)\n        print(y)\n    } handle {\n        Worse! => break outer\n    }\n}\n"), nil},
+		{"an unread variable is reported ahead of a construct that the lowering does not implement", one("Circle { Int r }\nSquare { Int s }\nFig = Circle | Square\nmain() {\n    Int unused = 1\n    print(2)\n}\n"), []string{"variable.unread"}},
+		{"a variable keeps its value in the next iteration after an arm that continues", one("main() {\n    Int q = 0\n    for i in [1, 2] {\n        q = i / q handle { any => { log(1); continue } }\n    }\n    log(q)\n}\n"), nil},
 		{"a variable that a protected store gives its first value has none after a no-op arm", one("main() {\n    Int q\n    Int z = 0\n    {\n        q = 1 / z\n    } handle {\n        any => { log(1) }\n    }\n    log(q)\n}\n"), []string{"variable.use-before-assign"}},
 		{"a later read in the block of a variable that a no-op arm leaves without a value is rejected", one("main() {\n    Int q\n    Int z = 0\n    {\n        q = 1 / z\n        log(q)\n    } handle {\n        any => { log(1) }\n    }\n}\n"), []string{"variable.use-before-assign"}},
 		{"a variable that a block handler arm stores holds a value after the block", one("Down!\nquote(Int sku) -> Int | Down! {\n    if sku == 0 { return Down! }\n    return sku * 10\n}\nmain() {\n    Int price\n    {\n        price = quote(3)\n    } handle Down! => { price = 0 }\n    log(price)\n}\n"), nil},
@@ -118,6 +131,7 @@ func TestSourceFaultsHaveCodes(t *testing.T) {
 		{"a break in an arm outside a loop is rejected", one("Fault!\ncheck(Int k) { if k == 2 { return Fault! } }\nmain() {\n    {\n        check(2)\n        log(1)\n    } handle {\n        Fault! => break\n    }\n}\n"), []string{"control.missing-loop"}},
 		{"a label outside the arm is not a transfer target", one("Fault!\nfail() -> Int { return Fault! }\nmain() { outer: for item in [1] { Int value = fail() handle { Fault! => break outer }; log(value) } }\n"), []string{"label.unavailable"}},
 		{"resume outside an arm is rejected", one("main() { resume 1 }\n"), []string{"control.resume-outside-handler"}},
+		{"an arm of a handler on a match selects a failure that only a later case raises", one("One!\nTwo!\none() -> String { return One! }\ntwo() -> String { return Two! }\npick(Int k) -> String {\n    match k {\n        case 1 => return one()\n        any => return two()\n    } handle {\n        One! => return \"one failed\"\n        Two! => return \"two failed\"\n    }\n}\nmain() { log(pick(1)) }\n"), nil},
 		{"an unrelated typed arm is dead", one("Missing!\nOther!\nread() -> Int { return Missing! }\nmain() { Int value = read() handle { Other! => 7 }; log(value) }\n"), []string{"handle.dead-arm"}},
 		{"an opaque error value permits any typed arm", one("Missing!\nOther!\nrelay(Error! value) -> Int { return value }\nmain() { Int value = relay(Missing!) handle { Other! => 7 }; log(value) }\n"), nil},
 		{"an alias arm after its canonical type is dead", one("Fault!\nAlias! = Fault!\nread() -> Int { return Fault! }\nmain() { Int value = read() handle { Fault! => 1; Alias! => 2 }; log(value) }\n"), []string{"handle.dead-arm"}},
@@ -196,7 +210,9 @@ func TestKernelFaultsHaveCodes(t *testing.T) {
 		{"a path has its value type after a store of a value that is not nullable", one("main() {\n    Int? n = none\n    n = 3\n    log(n + 1)\n}\n"), nil},
 		{"a loop head keeps a path that every edge back to it keeps present", one("main() {\n    Int? n = none\n    n = 1\n    for x in [1, 2] {\n        log(n + x)\n        n = x\n    }\n}\n"), nil},
 		{"a loop head drops a path that an edge back to it leaves absent", one("main() {\n    Int? n = none\n    n = 1\n    for x in [1, 2] {\n        log(n + x)\n        n = none\n    }\n}\n"), []string{"internal"}},
-		{"a closure body starts with no present path", one("main() {\n    Int? n = none\n    n = 1\n    () -> Int f = () => n + 1\n    log(f())\n}\n"), []string{"internal"}},
+		{"a closure body starts with the paths present at its creation", one("main() {\n    Int? n = none\n    n = 1\n    () -> Int f = () => n + 1\n    n = none\n    log(f())\n}\n"), nil},
+		{"a closure body does not start with a path that is present only after its creation", one("main() {\n    Int? n = none\n    () -> Int f = () => n + 1\n    n = 1\n    log(f())\n}\n"), []string{"internal"}},
+		{"a parameter of a closure takes over the name of a present path", one("main() {\n    Int? n = none\n    n = 1\n    (Int?) -> Int f = (Int? n) => n + 1\n    log(f(none))\n}\n"), []string{"internal"}},
 		{"a later candidate starts on the false edges of the earlier ones", one("main() {\n    Int? n = 2\n    match {\n        case n == none => { log(0) }\n        case n > 1 => { log(n) }\n    }\n}\n"), nil},
 		{"a remote call result that a later statement demands is accepted", one("@Svc {}\n@Svc.read(String key) -> Int {\n    return 1\n}\nmain() {\n    Int used = @Svc.read(\"used\")\n    log(used)\n}\n"), nil},
 		{"a kernel program with a type fault is an internal error", one("main() {\n    Int value = true\n}\n"), []string{"internal"}},
@@ -224,6 +240,7 @@ func TestNarrowedUseReportsPathOrigin(t *testing.T) {
 		{"a store of a nullable value reports the store", "maybe() -> Int? { return none }\nmain() {\n    Int? n = 1\n    if n != none {\n        n = maybe()\n        log(n + 1)\n    }\n}\n", "operator.invalid-operands", `"n" may be absent after the store at line 5, column 9, whose value may be absent`},
 		{"a struct method call on a prefix reports the call", "Leaf { Int n }\nTree { Leaf? left }\nTree.clear() { self.left = none }\nmain() {\n    Tree tree = Tree { Leaf { 1 } }\n    if tree.left {\n        tree.clear()\n        log(tree.left.n)\n    }\n}\n", "nullable.unresolved", `"tree.left" may be absent after the call of clear at line 7, column 9`},
 		{"a loop back edge reports the edge and the store on it", "main() {\n    Int? n = none\n    n = 1\n    for x in [1, 2] {\n        log(n + x)\n        n = none\n    }\n}\n", "operator.invalid-operands", `"n" may be absent on the edge back to the head of the loop at line 4, column 5, after the store at line 6, column 9, whose value may be absent`},
+		{"a nullable function type is written with parentheses", "Step = (Int) -> Int\nf(Step? s) -> Int { return s(1) }\nmain() {\n    log(f(none))\n}\n", "call.not-callable", `"((Int) -> Int)?" and not a function`},
 		{"a path that no test establishes keeps the general message", "main() {\n    Int? n = none\n    log(n + 1)\n}\n", "operator.invalid-operands", `"n" is not known to hold a value`},
 	}
 	for _, tt := range rows {
@@ -234,9 +251,83 @@ func TestNarrowedUseReportsPathOrigin(t *testing.T) {
 	}
 }
 
+func TestRejectedCallStatesItsCause(t *testing.T) {
+	const apply = "Step = (Int) -> Int\nStop!\napply(Step step, Int n) -> Int {\n    return step(n)\n}\n"
+	rows := []struct {
+		fact string
+		text string
+		want string
+	}{
+		{"an unknown error escapes by the call of a function value", "Step = (Int) -> Int\nStop!\nrun(Step step) -> Int | Stop! {\n    if step(0) > 1 { return Stop! }\n    return 1\n}\n", `"run" raises errors beyond its declared error set via "step(0)" due to missing error handling or conversion.`},
+		{"an unknown error escapes by the call of a routine that calls a function value", apply + "run(Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    return apply(x => x, n)\n}\n", `"run" raises errors beyond its declared error set via "apply(x => x, n)" due to missing error handling or conversion.`},
+		{"an unknown error escapes by a call into a call cycle", "Step = (Int) -> Int\nStop!\neven(Step step, Int n) -> Int {\n    return odd(step, n - 1)\n}\nodd(Step step, Int n) -> Int {\n    Int a = even(step, n - 1)\n    return a + step(n)\n}\nrun(Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    return even(x => x, n)\n}\n", `"run" raises errors beyond its declared error set via "even(x => x, n)" due to missing error handling or conversion.`},
+		{"an unknown error escapes by the return of a value of the type Error!", "Stop!\nrun(Error! e, Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    return e\n}\n", `"run" raises errors beyond its declared error set via "return e" due to missing error handling or conversion.`},
+		{"an unknown error escapes by the return of the error of an any arm", "Step = (Int) -> Int\nStop!\nrun(Step step, Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    Int a = step(1) handle any e => return e\n    return a\n}\n", `"run" raises errors beyond its declared error set via "return e" due to missing error handling or conversion.`},
+		{"every source of an unknown error is listed in source order", "Step = (Int) -> Int\nStop!\nrun(Step a, Step b, Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    Int x = b(n)\n    return a(x) + b(x)\n}\n", `"run" raises errors beyond its declared error set via "b(n)", "a(x)", "b(x)" due to missing error handling or conversion.`},
+		{"a source inside a loop is listed once", "Step = (Int) -> Int\nStop!\nrun(Step step, Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    Int sum = 0\n    for i in [1, 2, 3] {\n        sum += step(i)\n    }\n    return sum\n}\n", `"run" raises errors beyond its declared error set via "step(i)" due to missing error handling or conversion.`},
+		{"a source in a loop header is listed", "Step = (Int) -> Int\nStop!\nrun(Step step, Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    Int i = 0\n    for step(i) < 3 {\n        i += 1\n    }\n    return i\n}\n", `"run" raises errors beyond its declared error set via "step(i)" due to missing error handling or conversion.`},
+		{"a source that an any arm recovers is not listed", "Step = (Int) -> Int\nStop!\nrun(Step step, Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    Int a = step(1) handle any => 0\n    return a + step(2)\n}\n", `"run" raises errors beyond its declared error set via "step(2)" due to missing error handling or conversion.`},
+		{"a source that a typed arm does not recover is listed", "Step = (Int) -> Int\nStop!\nrun(Step step, Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    Int a = step(1) handle Stop! => 0\n    return a\n}\n", `"run" raises errors beyond its declared error set via "step(1)" due to missing error handling or conversion.`},
+		{"a source whose text the routine repeats carries its line", "Step = (Int) -> Int\nStop!\nrun(Step step, Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    Int a = step(1) handle any => 0\n    return a + step(1)\n}\n", `"run" raises errors beyond its declared error set via "step(1)" at line 6 due to missing error handling or conversion.`},
+		{"two sources with one text on one line carry their columns", "Step = (Int) -> Int\nStop!\nrun(Step step, Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    return step(1) + step(1)\n}\n", `"run" raises errors beyond its declared error set via "step(1)" at line 5, column 12, "step(1)" at line 5, column 22 due to missing error handling or conversion.`},
+		{"a source inside another source is listed after it", "Step = (Int) -> Int\nStop!\nrun(Step f, Step g, Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    return g(f(n))\n}\n", `"run" raises errors beyond its declared error set via "g(f(n))", "f(n)" due to missing error handling or conversion.`},
+		{"a source of several lines is cut before its arguments and carries its line", apply + "run(Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    return apply(x => {\n        return x + 1\n    }, n)\n}\n", `"run" raises errors beyond its declared error set via "apply(...)" at line 8 due to missing error handling or conversion.`},
+		{"each case of a handled match is searched for sources", "Step = (Int) -> Int\nStop!\nrun(Step step, Int n) -> Int | Stop! {\n    if n > 5 { return Stop! }\n    Int a = 0\n    match {\n        case n > 3 => { a = fail() }\n        case n > 1 => { a = step(1) }\n        any => { a = step(2) }\n    } handle Other! => return 0\n    return a\n}\nOther!\nfail() -> Int { return Other! }\n", `"run" raises errors beyond its declared error set via "step(1)", "step(2)" due to missing error handling or conversion.`},
+		{"a source that an arm that can fail selects is listed", "Step = (Int) -> Int\nStop!\nrun(Step step, Int n) -> Int | Stop! {\n    if n > 1 { return Stop! }\n    Int a = 0\n    { a = step(1) } handle any => { a = step(2) }\n    return a + step(3)\n}\n", `"run" raises errors beyond its declared error set via "step(1)", "step(3)" due to missing error handling or conversion.`},
+		{"a parameter that hides a function is stated at its call", "known(String name) -> Int { return count(name) }\nsize(String known) -> Int {\n    return known(known)\n}\n", `"known" is a value of type "String" and not a function. Rename the parameter "known", which hides the function "known".`},
+		{"a variable that hides a built-in function is stated at its call", "main() {\n    Int count = 3\n    log(count([1, 2]))\n}\n", `"count" is a value of type "Int" and not a function. Rename the variable "count", which hides the function "count".`},
+		{"a called value that hides no function has no such clause", "main() {\n    Int total = 3\n    log(total(1))\n}\n", `"total" is a value of type "Int" and not a function.`},
+		{"a built-in with more results than targets is stated with its form and its results", "main() {\n    Int[] keys = unzip([1: \"a\"])\n    log(keys)\n}\n", `"unzip([Int: String])" returns "(Int[], String[])", which gives 2 values for 1 target.`},
+		{"a built-in with fewer results than targets is stated with its form and its result", "main() {\n    Int spot, Bool found = indexOf([\"a\"], \"b\")\n    log(spot)\n    log(found)\n}\n", `"indexOf(String[], String)" returns "Int?", which gives 1 value for 2 targets.`},
+		{"a position in a String is one nullable result", "main() {\n    Int at, Bool found = indexOf(\"a:b\", \":\")\n    log(at)\n    log(found)\n}\n", `"indexOf(String, String)" returns "Int?", which gives 1 value for 2 targets.`},
+		{"a position in a byte array is one nullable result", "main() {\n    Byte[2] part = b\"IF\"\n    Int at, Bool found = indexOf(b\"RIFF\", part)\n    log(at)\n    log(found)\n}\n", `"indexOf(Byte[], Byte[2])" returns "Int?", which gives 1 value for 2 targets.`},
+		{"a function with more results than targets is stated with its results", "pair() -> (Int, String) { return 1, \"a\" }\nmain() {\n    Int n = 0\n    n = pair()\n    log(n)\n}\n", `"pair" returns "(Int, String)", which gives 2 values for 1 target.`},
+		{"one value for several targets is written in the singular", "main() {\n    Int a, Int b = 1\n    log(a + b)\n}\n", `1 value is supplied for 2 targets.`},
+	}
+	for _, tt := range rows {
+		diags := check(one(tt.text))
+		if len(diags) != 1 || diagnostics.Sentence(diags[0].Message) != tt.want {
+			t.Errorf("%s: got %v, want one with the message %q", tt.fact, diags, tt.want)
+		}
+	}
+}
+
+func TestRejectedNodeHasOneDiagnostic(t *testing.T) {
+	const lib = "Refused! { String why }\nGate {}\nGate.check(Int n) -> none | Refused! {\n    if n < 0 { return Refused! { why: \"negative\" } }\n}\n"
+	const known = "Unknown! { String name }\nOther!\nknown(String name) -> Int | Unknown! {\n    if name != \"pho\" { return Unknown! { name: name } }\n    return 1\n}\n"
+	rows := []row{
+		{"a rejected error literal leaves the declared error set and the handlers of its callers unjudged", []testsrc.File{{Module: "lib", Path: "lib/lib.ri", Text: lib}, {Module: "app", Path: "app/main.ri", Text: "check(Int n) -> none | lib::Refused! {\n    if n > 9 { return lib::Refused! { why: \"large\" } }\n}\nmain() {\n    check(12) handle lib::Refused! e => print(e.why)\n}\n"}}, []string{"module.unpublished-member"}},
+		{"a rejected call leaves the declared error set of its routine unjudged", one(known + "size(String known) -> Int | Unknown! {\n    return known(known)\n}\n"), []string{"call.not-callable"}},
+		{"a rejected call leaves every arm of its handler unjudged", one(known + "size(String known) -> Int {\n    Int a = known(known) handle {\n        Unknown! => 1\n        any => 2\n    }\n    return a\n}\n"), []string{"call.not-callable"}},
+		{"a rejected subject leaves every error arm of its match unjudged", one(known + "size(String known) {\n    match known(known) {\n        case Unknown! e => log(e)\n        any! e => log(e)\n    }\n}\n"), []string{"call.not-callable"}},
+		{"a rejected operator leaves the arm of a catalog error unjudged", one("half(Int n) -> Int {\n    Int a = n / \"a\" handle DivisionByZero! => 0\n    return a\n}\n"), []string{"operator.invalid-operands"}},
+		{"an arm whose type is unknown has no second diagnostic", one("main() {\n    Int a = count([1]) handle Nope! => 1\n    log(a)\n}\n"), []string{"type.unknown"}},
+		{"a rejected call keeps the type diagnostics of the other statements and leaves the error handling of the other routines unjudged", one(known + "size(String known) -> Int | Unknown! {\n    return known(known)\n}\nnone_raised() -> Int | Other! { return 1 }\nmain() {\n    Int a = known(1)\n    Int b = known(\"a\") handle Other! => 2\n    log(a + b)\n}\n"), []string{"call.not-callable", "type.mismatch"}},
+		{"a rejected operator leaves the declared error set of its routine unjudged", one("Other!\nhalf(Int n) -> Int | Other! { return n / \"a\" }\n"), []string{"operator.invalid-operands"}},
+		{"an arm over a rejected call subject has no second diagnostic", one("main() {\n    match missing(1) {\n        case Int v => log(v)\n        any! e => log(e)\n    }\n}\n"), []string{"call.unknown-function"}},
+		{"an arm that declares several variables over a rejected call subject has no second diagnostic", one("main() {\n    match missing(1) {\n        case Int a, Int b => log(a + b)\n        any! e => log(e)\n    }\n}\n"), []string{"call.unknown-function"}},
+		{"a rejected call subject keeps the arm diagnostic of another match", one("f() -> Int { return 1 }\nmain() {\n    match missing(1) {\n        case Int v => log(v)\n        any! e => log(e)\n    }\n    match f() {\n        case String s => log(s)\n    }\n}\n"), []string{"call.unknown-function", "match.invalid-arm"}},
+		{"a read after a rejected store has no second diagnostic", one("pair() -> (Int, String) { return 1, \"a\" }\nmain() {\n    Int n\n    n = pair()\n    log(n)\n}\n"), []string{"variable.arity"}},
+		{"a rejected store keeps the diagnostic of another unassigned variable", one("pair() -> (Int, String) { return 1, \"a\" }\nmain() {\n    Int n\n    Int m\n    n = pair()\n    log(n)\n    log(m)\n}\n"), []string{"variable.arity", "variable.use-before-assign"}},
+		{"a store to an undeclared variable leaves a declared variable unassigned", one("main() {\n    Int n\n    nn = 1\n    log(n)\n}\n"), []string{"name.unknown-name", "variable.use-before-assign"}},
+		{"a duplicate arm over a rejected call is unjudged", one(known + "size(String known) -> Int {\n    Int a = known(known) handle {\n        Unknown! => 1\n        Unknown! => 2\n    }\n    return a\n}\n"), []string{"call.not-callable"}},
+	}
+	runTable(t, rows, sourceCodes)
+}
+
 func TestErrorSetsMatchInferredRaises(t *testing.T) {
 	const service = "@Svc {}\n"
+	const recovery = "First!\nSecond!\none(Int n) -> Int {\n    if n > 0 { return First! }\n    return n\n}\ntwo(Int n) -> Int {\n    if n > 0 { return Second! }\n    return n\n}\n"
 	rows := []row{
+		{"an error whose recovery can fail escapes and the failure of the recovery does not", one(recovery + "f(Int n) -> Int | First! {\n    Int v = one(n) handle First! => return two(n)\n    return v\n}\n"), nil},
+		{"a set that omits an error whose recovery can fail is incomplete", one(recovery + "f(Int n) -> Int | Second! {\n    if n > 5 { return Second! }\n    return one(n) handle First! => two(n)\n}\n"), []string{"contract.undeclared-error"}},
+		{"the failure of a recovery is not listed", one(recovery + "f(Int n) -> Int | First! | Second! {\n    return one(n) handle First! => two(n)\n}\n"), []string{"contract.unraised-error"}},
+		{"an arm of a caller selects an error whose recovery can fail", one(recovery + "f(Int n) -> Int {\n    return one(n) handle First! => two(n)\n}\nmain() {\n    Int a = f(1) handle First! => 0\n    log(a)\n}\n"), nil},
+		{"an arm of a caller does not select the failure of a recovery", one(recovery + "f(Int n) -> Int {\n    return one(n) handle First! => two(n)\n}\nmain() {\n    Int a = f(1) handle Second! => 0\n    log(a)\n}\n"), []string{"handle.dead-arm"}},
+		{"an error whose recovery fails does not escape when an enclosing handler selects the failure", one(recovery + "f(Int n) -> Int | First! {\n    Int v = 0\n    {\n        v = one(n) handle First! => two(n)\n    } handle Second! => 0\n    return v\n}\n"), []string{"contract.unraised-error"}},
+		{"an error whose recovery fails does not escape when an enclosing handler selects the error, and the failure of the recovery does not escape", one(recovery + "f(Int n) -> Int | Second! {\n    Int v = 0\n    {\n        v = one(n) handle First! => two(n)\n    } handle First! => 0\n    return v\n}\n"), []string{"contract.unraised-error"}},
+		{"an error whose recovery handles its own failure does not escape", one(recovery + "f(Int n) -> Int | First! {\n    return one(n) handle First! => {\n        Int b = two(n) handle Second! => 0\n        resume b\n    }\n}\n"), []string{"contract.unraised-error"}},
+		{"an error that an arm returns escapes in place of the selected error", one(recovery + "f(Int n) -> Int | Second! {\n    return one(n) handle First! => return Second!\n}\n"), nil},
 		{"a free function whose declared set lists its escaping domain error is accepted", one("Oops!\nf(Int x) -> Int | Oops! {\n    if x > 1 { return Oops! }\n    return x\n}\nmain() { log(f(1)) }\n"), nil},
 		{"a service method whose declared set lists its escaping domain error is accepted", one("Oops!\n" + service + "@Svc.f(Int x) -> Int | Oops! {\n    if x > 1 { return Oops! }\n    return x\n}\nmain() { log(@Svc.f(1)) }\n"), nil},
 		{"a free function's listed error that cannot escape is unraised", one("Oops!\nf(Int x) -> Int | Oops! { return x }\nmain() { log(f(1)) }\n"), []string{"contract.unraised-error"}},

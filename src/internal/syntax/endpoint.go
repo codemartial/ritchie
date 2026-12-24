@@ -7,12 +7,12 @@ import "strings"
 
 const StandardModule = "r"
 
-// MethodKey returns the text that stands for a service method in a compiled program: its module, its service without the sigil, and its method, separated by dots.
+// MethodKey returns the text that stands for a service method in a compiled program.
 func MethodKey(module, service, method string) string {
 	return module + "." + strings.TrimPrefix(service, "@") + "." + method
 }
 
-// serviceMethodAhead reports whether the tokens at the current position are a service, a dot, and a method name that a comma or the end of an argument list follows, with an optional module qualifier.
+// serviceMethodAhead reports whether the tokens at the current position are a service method reference.
 func (p *parser) serviceMethodAhead() bool {
 	i := 0
 	if p.peek(0).Kind == Variable && p.peek(1).Kind == ColonColon {
@@ -40,7 +40,7 @@ func (p *parser) endpoint() Expr {
 	return &Endpoint{Origin: p.org(start, EndpointExpr), Service: service, Name: name}
 }
 
-// standardCall parses a call of a method of a built-in of the standard module after its name, as a call of a type-level method of the built-in.
+// standardCall parses a call of a method of a built-in of the standard module after its name.
 func (p *parser) standardCall(start int, owner *Named) Expr {
 	p.expect(Dot)
 	name := p.expect(Variable).Text

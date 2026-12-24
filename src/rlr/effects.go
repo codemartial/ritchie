@@ -25,7 +25,7 @@ func Install(clock func() time.Time, source func() uint64) {
 
 func Now() DateTime { return reading(0) }
 
-// Instant returns the reading of the installed clock, or of the system clock when none is installed, in nanoseconds of the Unix epoch.
+// Instant returns the reading of the installed clock, or of the system clock, in nanoseconds of the Unix epoch.
 func Instant() int64 {
 	if now == nil {
 		return time.Now().UnixNano()
@@ -33,7 +33,7 @@ func Instant() int64 {
 	return now().UnixNano()
 }
 
-// Sleep suspends the caller for at least d and returns at once for a d that is not positive, where the cancellation of the task whose body the caller runs, or the cancel signal of the caller of its invocation, ends the body at the sleep when the runtime contains host faults and ends only the sleep otherwise.
+// Sleep suspends the caller for at least d and returns at once for a d that is not positive.
 func Sleep(d Duration, inv Invocation) {
 	var span time.Duration
 	switch {

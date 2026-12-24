@@ -2,21 +2,30 @@ package mesh
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 // inlineTarget represents a target of one unit that serves each request on the calling goroutine.
 type inlineTarget struct {
 	unit    Hosted
+	entry   time.Duration
 	mu      sync.Mutex
 	records []Record
 }
 
 func (t *inlineTarget) Locate(l Locator) (Unit, bool) { return t, l == t.unit.Locator }
 func (t *inlineTarget) Telemetry() Sink               { return t }
+func (t *inlineTarget) Allocate(Envelope) Allocation {
+	if t.entry > 0 {
+		return Allocation{Entry: t.entry, HopLoss: DefaultHopLoss}
+	}
+	return Allocation{Entry: DefaultBudget, HopLoss: DefaultHopLoss}
+}
 func (t *inlineTarget) Record(r Record) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -142,6 +151,75 @@ func TestCleanNeedsCleanDirectCalls(t *testing.T) {
 	}
 }
 
+func TestUnansweredCallMarksCallerByMutationMark(t *testing.T) {
+	for _, mutates := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			release := make(chan struct{})
+			var inner Response
+			var altered bool
+			rt, _, l := inlineRuntime(func(inv *Invocation, req Request) AppResponse {
+				if req.Method == "inner" {
+					<-release
+					return AppResponse{}
+				}
+				inner, _ = inv.Start(req.Envelope.Destination, "inner", mutates, nil).Settle()
+				altered = inv.Altered()
+				return AppResponse{}
+			}, nil)
+			outer := <-rt.Client(time.Second).Dispatch(l, "outer", mutates, nil)
+			close(release)
+			want := Lapsed
+			if mutates {
+				want = Unknown
+			}
+			if got := OutcomeOf(inner, mutates); inner.Clean == mutates || got != want {
+				t.Errorf("mutates=%t: the call without a response settled with %+v and the outcome %v, want clean=%t and the outcome %v", mutates, inner, got, !mutates, want)
+			}
+			if altered != mutates || !outer.Done || outer.Clean == mutates {
+				t.Errorf("mutates=%t: the caller reported altered=%t and responded %+v, want altered=%t and a completed response with clean=%t", mutates, altered, outer, mutates, !mutates)
+			}
+		})
+	}
+}
+
+func TestMutationResponseMarksCallerByRule(t *testing.T) {
+	refused := errors.New("refused")
+	onlyServices := func(_ Response, entity bool) bool { return !entity }
+	tests := []struct {
+		name   string
+		entity bool
+		rule   func(Response, bool) bool
+		err    error
+		want   bool
+	}{
+		{"a result without a rule", false, nil, nil, true},
+		{"an error without a rule", false, nil, refused, false},
+		{"an error of a service under the rule", false, onlyServices, refused, true},
+		{"an error of an entity under the rule", true, onlyServices, refused, false},
+	}
+	for _, tt := range tests {
+		var altered bool
+		l := Locator{Publication: "p", Module: "m", Unit: "@Unit"}
+		target := &inlineTarget{}
+		rt := New([]UnitSpec{{Locator: l, Entity: tt.entity, Handler: func(inv *Invocation, req Request) AppResponse {
+			if req.Method == "inner" {
+				return AppResponse{Err: tt.err}
+			}
+			inv.Start(l, "inner", true, nil).Settle()
+			altered = inv.Altered()
+			return AppResponse{}
+		}}}, func(units []Hosted) Realization {
+			target.unit = units[0]
+			return target
+		}, nil)
+		rt.Alters = tt.rule
+		<-rt.Client(time.Second).Dispatch(l, "outer", true, nil)
+		if altered != tt.want {
+			t.Errorf("%s: the caller reported altered=%t, want %t", tt.name, altered, tt.want)
+		}
+	}
+}
+
 func TestLateStartSettlesOnce(t *testing.T) {
 	rt, _, l := inlineRuntime(func(*Invocation, Request) AppResponse { return AppResponse{} }, nil)
 	done := make(chan struct{})
@@ -218,7 +296,7 @@ func TestReadsBeyondWindowAreHeld(t *testing.T) {
 	}
 }
 
-// decliningTarget represents a target of one unit that declines the first requests it receives and serves the later ones.
+// decliningTarget represents a target of one unit that declines the first requests and serves the later ones.
 type decliningTarget struct {
 	inlineTarget
 	declines int
@@ -262,65 +340,92 @@ func TestNonMutatingInvocationResent(t *testing.T) {
 	}
 }
 
-func TestRerunIssuesSameIdentities(t *testing.T) {
-	var mu sync.Mutex
-	var seen []Request
-	rt, _, l := inlineRuntime(func(inv *Invocation, req Request) AppResponse {
-		mu.Lock()
-		seen = append(seen, req)
-		mu.Unlock()
-		return AppResponse{}
-	}, nil)
-	execute := func(identity string) []string {
-		mu.Lock()
-		seen = nil
-		mu.Unlock()
-		client := rt.Client(time.Second)
-		client.Identity = identity
-		client.Start(l, "first", true, nil).Settle()
-		client.Start(l, "look", false, nil).Settle()
-		client.Start(l, "second", true, nil).Settle()
-		var ids []string
-		for _, req := range seen {
-			if req.Cause != identity {
-				t.Errorf("the request %s has the cause %q, want %q", req.Method, req.Cause, identity)
-			}
-			ids = append(ids, req.Identity)
-		}
-		return ids
-	}
-	a, b, c := execute("cause"), execute("cause"), execute("other")
-	if len(a) != 3 || a[0] == "" || a[1] != "" || a[2] == "" || a[0] == a[2] {
-		t.Fatalf("the identities are %q, want two distinct identities for the mutations and none for the read", a)
-	}
-	if a[0] != b[0] || a[2] != b[2] || a[0] == c[0] {
-		t.Errorf("the identities are %q, then %q, and %q for another cause, want the first two equal and the third different", a, b, c)
-	}
-}
-
-func TestOutlivedEntryGetsWholeAllowance(t *testing.T) {
+func TestOutlivedEntryGetsWholeBudget(t *testing.T) {
 	var seen []time.Duration
-	rt, _, l := inlineRuntime(func(inv *Invocation, req Request) AppResponse {
+	rt, target, l := inlineRuntime(func(inv *Invocation, req Request) AppResponse {
 		seen = append(seen, req.Envelope.Budget)
 		return AppResponse{}
 	}, nil)
 	const budget = 100 * time.Millisecond
-	entry := rt.Entry(budget)
+	target.entry = budget
+	entry := rt.Entry()
 	time.Sleep(2 * budget)
 	for range 2 {
 		if r, _ := entry.Start(l, "run", false, nil).Settle(); !r.Done {
 			t.Fatalf("response %+v of a call that an entry issued after its budget had passed, want a completed call", r)
 		}
 	}
-	allowance := budget * allowanceShare / 100
 	for _, got := range seen {
-		if got <= allowance/2 || got > allowance {
-			t.Errorf("allowance %v of a call of the entry, want more than %v and at most %v", got, allowance/2, allowance)
+		if got <= budget/2 || got > budget {
+			t.Errorf("budget %v of a call of the entry, want more than %v and at most %v", got, budget/2, budget)
 		}
 	}
-	bounded := rt.Trigger(budget)
+	bounded := rt.Client(budget)
 	time.Sleep(2 * budget)
 	if r, _ := bounded.Start(l, "run", false, nil).Settle(); r.Done {
-		t.Errorf("response %+v of a call that a trigger issued after its budget had passed, want an expired call", r)
+		t.Errorf("response %+v of a call that a client issued after its budget had passed, want an expired call", r)
 	}
+}
+
+func TestOutgoingBudgetLosesElapsedTimeAndHopLoss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const budget, work = time.Second, 100 * time.Millisecond
+		var outer, inner time.Duration
+		var l Locator
+		rt, _, l := inlineRuntime(func(inv *Invocation, req Request) AppResponse {
+			if req.Method == "inner" {
+				inner = req.Envelope.Budget
+				return AppResponse{}
+			}
+			outer = req.Envelope.Budget
+			time.Sleep(work)
+			inv.Start(l, "inner", false, nil).Settle()
+			return AppResponse{}
+		}, nil)
+		if r, _ := rt.Client(budget).Start(l, "outer", false, nil).Settle(); !r.Done {
+			t.Fatalf("response %+v of the entry, want a completed call", r)
+		}
+		if want := budget - DefaultHopLoss; outer != want {
+			t.Errorf("budget of the entry = %v, want %v", outer, want)
+		}
+		if want := budget - work - 2*DefaultHopLoss; inner != want {
+			t.Errorf("budget of the outgoing invocation = %v, want %v", inner, want)
+		}
+	})
+}
+
+func TestCallerSettlesUnansweredCallAtItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const budget = time.Second
+		var settled time.Duration
+		var expired bool
+		var l Locator
+		release := make(chan struct{})
+		rt, _, l := inlineRuntime(func(inv *Invocation, req Request) AppResponse {
+			if req.Method == "inner" {
+				<-release
+				return AppResponse{}
+			}
+			began := time.Now()
+			r, _ := inv.Start(l, "inner", false, nil).Settle()
+			settled, expired = time.Since(began), r.Expired
+			if late, _ := inv.Start(l, "inner", false, nil).Settle(); !late.Expired || !late.Clean {
+				t.Errorf("response %+v of a call issued after the deadline, want an expired clean call", late)
+			}
+			return AppResponse{}
+		}, nil)
+		began := time.Now()
+		r, _ := rt.Client(budget).Start(l, "outer", false, nil).Settle()
+		if !r.Done {
+			t.Errorf("response %+v of the entry, want a completed call inside its budget", r)
+		}
+		if took := time.Since(began); took >= budget {
+			t.Errorf("the entry responded after %v, want less than its budget of %v", took, budget)
+		}
+		if want := budget - DefaultHopLoss; !expired || settled != want {
+			t.Errorf("the outgoing read settled after %v with expired %t, want %v and true", settled, expired, want)
+		}
+		close(release)
+		synctest.Wait()
+	})
 }

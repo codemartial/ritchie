@@ -29,7 +29,7 @@ type Step struct {
 	Ref  syntax.Node
 }
 
-// Length evaluates the constant that a fixed array type writes as its length in a module, and returns the literal of its value, or the faults of its evaluation.
+// Length evaluates the constant that a fixed array type writes as its length and returns its literal.
 type Length func(t *Table, x *syntax.Name, module string) (syntax.Expr, []diagnostics.Record)
 
 // member is one field, enum member, or method in the member namespace of a type.
@@ -40,7 +40,7 @@ type member struct {
 	method *syntax.Func
 }
 
-// collector holds the table under construction and its diagnostics, where resolving holds the written types whose resolution is in progress and collecting is set until every declaration rule is checked.
+// collector holds the table under construction and its diagnostics.
 type collector struct {
 	t          *Table
 	diags      []diagnostics.Record
@@ -54,7 +54,7 @@ type collector struct {
 	implicit   []syntax.Decl
 }
 
-// Collect builds the declaration table of the parsed files of every module in a source set, where length evaluates each constant that a fixed array type writes as its length.
+// Collect builds the declaration table of the parsed files of every module in a source set.
 func Collect(files []*syntax.File, length Length) (*Table, []diagnostics.Record) {
 	c := &collector{
 		t:          newTable(),
@@ -94,6 +94,13 @@ func Collect(files []*syntax.File, length Length) (*Table, []diagnostics.Record)
 	for _, f := range files {
 		for _, d := range f.Decls {
 			c.resolveDecl(d)
+		}
+	}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			if s, ok := d.(*syntax.Stream); ok {
+				c.checkStream(s)
+			}
 		}
 	}
 	c.checkEntry(files)
@@ -224,7 +231,7 @@ func (c *collector) declare(d syntax.Decl) {
 	}
 }
 
-// events enters each event of a stream under the name of the stream followed by the name of the event, which is the type of a value of that event, and reports an event that the stream declares more than once.
+// events enters each event of a stream under the name of the stream followed by the name of the event.
 func (c *collector) events(d *syntax.Stream, stream *Entry) {
 	for _, ev := range d.Events {
 		key := Key{stream.Module, stream.Name + ev.Name}
@@ -238,7 +245,7 @@ func (c *collector) events(d *syntax.Stream, stream *Entry) {
 	}
 }
 
-// implicitView enters the view that an entity has without a declaration: its name is the name of the entity with the sigil of a view, its rows are the instances of the entity, and only the module of the entity reads it.
+// implicitView enters the view that an entity has without a declaration.
 func (c *collector) implicitView(d *syntax.Entity, e *Entry) {
 	key := Key{e.Module, ViewName(e)}
 	if c.t.entries[key] != nil {
@@ -355,7 +362,7 @@ func (c *collector) receiver(n syntax.Type, module string, allowed ...Kind) *Ent
 	return e
 }
 
-// settleMembers rejects duplicate members and enters each method under its receiver, where an entity has a field and a method of one name, because a field is read in the methods of the entity alone and a method is called, and where the invariant of an entity is called on an instance, whether or not its body uses self.
+// settleMembers rejects duplicate members and enters each method under its receiver.
 func (c *collector) settleMembers() {
 	for owner, ms := range c.members {
 		slices.SortStableFunc(ms, func(a, b member) int {
@@ -365,6 +372,10 @@ func (c *collector) settleMembers() {
 		owner.members = map[string]*Entry{}
 		seen := map[string]member{}
 		for _, m := range ms {
+			if owner.Kind == EntityKind && m.method == nil && m.name == "id" {
+				c.atName(m.node, m.from, m.name, diagnostics.MemberDuplicateDeclaration, fmt.Sprintf("the field id is declared on %s, and every entity has a built-in identifier of that name", owner.Name))
+				continue
+			}
 			prior, dup := seen[m.name]
 			if dup && owner.Kind == EntityKind && (prior.method == nil) != (m.method == nil) {
 				dup = false
@@ -436,7 +447,6 @@ func (c *collector) resolveDecl(d syntax.Decl) {
 		for _, ev := range d.Events {
 			c.resolveFields(ev.Fields, m)
 		}
-		c.checkStream(d)
 	case *syntax.View:
 		c.resolveFields(d.Columns, m)
 		for _, s := range d.From {
@@ -458,7 +468,7 @@ func (c *collector) resolveDecl(d syntax.Decl) {
 	case *syntax.Const:
 		c.resolveType(d.Type, m)
 	case *syntax.Func:
-		if d.Consumes == nil || c.reactor(d, m) {
+		if d.Consumes == nil || c.consumer(d, m) {
 			c.resolveParams(d.Params, m)
 		}
 		for _, t := range d.Results {
@@ -499,7 +509,7 @@ func (c *collector) errorFields(fields []*syntax.Field) {
 	}
 }
 
-// uncarried returns the part of a canonical type that is not a value, which neither an error field nor the representation of a distinct type can hold, with its category.
+// uncarried returns the part of a canonical type that is not a value.
 func (c *collector) uncarried(t syntax.Type) (syntax.Type, string) {
 	switch t := t.(type) {
 	case *syntax.Named:
@@ -645,7 +655,7 @@ func (c *collector) byValue(t syntax.Type) *Entry {
 	return nil
 }
 
-// CloseCycle returns the members of the cycle that ref closes back to decl and the reference that leaves the member declared first.
+// CloseCycle returns the members of the cycle that ref closes back to decl.
 func CloseCycle(path []Step, decl, ref syntax.Node) ([]syntax.Node, syntax.Node) {
 	i := len(path) - 1
 	for path[i].Decl != decl {
@@ -671,7 +681,7 @@ func before(a, b syntax.Node) bool {
 	return oa.File.Index < ob.File.Index || oa.File.Index == ob.File.Index && oa.Start < ob.Start
 }
 
-// checkBoundaries checks that every parameter and result type of a service method crosses a service boundary, except the parameter of a reactor.
+// checkBoundaries checks that every parameter and result type of a service method crosses a service boundary.
 func (c *collector) checkBoundaries(files []*syntax.File) {
 	for _, f := range files {
 		for _, d := range f.Decls {
@@ -700,7 +710,7 @@ func paramTypes(params []*syntax.Param) []syntax.Type {
 	return types
 }
 
-// crosses reports whether values of a canonical type may cross a service boundary, which the reference's boundary rule grants to the values, structs, enums, collections of these, errors, and entity identities, with a distinct type taking its representation's form, and not to a sum type, which neither the rule nor the HTTP/JSON adapter gives a form.
+// crosses reports whether values of a canonical type may cross a service boundary.
 func (c *collector) crosses(t syntax.Type, seen map[*Entry]bool) bool {
 	switch t := t.(type) {
 	case *syntax.Named:

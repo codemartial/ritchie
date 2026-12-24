@@ -1,0 +1,44 @@
+{
+  "name": "opus",
+  "problems": [
+    "P1",
+    "P2",
+    "P3",
+    "P4",
+    "P5"
+  ],
+  "languages": [
+    "ritchie",
+    "rust",
+    "typescript"
+  ],
+  "replicas": [
+    1,
+    2,
+    3
+  ],
+  "model": "opus",
+  "coder": {
+    "budgetUSD": {
+      "ritchie": 4.64,
+      "rust": 4.22,
+      "typescript": 4.22
+    },
+    "maxTurns": 80,
+    "wallMinutes": 45,
+    "effort": "medium"
+  },
+  "judge": {
+    "model": "opus",
+    "effort": "high",
+    "runs": 1,
+    "wallMinutes": 30,
+    "extraFraction": 0.3333
+  },
+  "coderSlots": 6,
+  "judgeSlots": 4,
+  "stopAfterStage": -1,
+  "system": {
+    "ritchie": "{SKILL}/SKILL.md"
+  }
+}

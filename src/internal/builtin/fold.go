@@ -16,7 +16,7 @@ import (
 
 var faultType = reflect.TypeOf(rlr.NoFault)
 
-// rlrName returns the name in package rlr of a row's function without its type arguments, or the empty string for no function, and panics for a function outside rlr.
+// rlrName returns the name in package rlr of a row's function without its type arguments.
 func rlrName(impl any) string {
 	if impl == nil {
 		return ""
@@ -30,12 +30,12 @@ func rlrName(impl any) string {
 	return rest
 }
 
-// Fold applies the row's rlr function to constant arguments and returns its results and the fault it raised, or false when the row has no function to call.
+// Fold applies the row's rlr function to constant arguments and returns its results and the fault it raised.
 func (r *Row) Fold(args []any) ([]any, rlr.Fault, bool) {
 	return apply(r.Impl, r.Extra, args)
 }
 
-// apply applies an rlr function with extra parameters to constant arguments and returns its results and the fault it raised, or false when there is no function or it does not take the arguments.
+// apply applies an rlr function with extra parameters to constant arguments and returns its results and its fault.
 func apply(impl any, extras []Extra, args []any) ([]any, rlr.Fault, bool) {
 	if impl == nil {
 		return nil, rlr.NoFault, false
@@ -111,7 +111,7 @@ func convert(v reflect.Value, want reflect.Type) (reflect.Value, bool) {
 
 var sameConstant = reflect.ValueOf(func(v any) any { return v })
 
-// extra returns the copy, equality, or order function of constant values as a value of a row's extra parameter type, where a copy of a constant is the constant itself and the copy function over values of any type is a Go function that is called without reflection.
+// extra returns the copy, equality, or order function of constant values as a value of a row's extra parameter type.
 func extra(e Extra, want reflect.Type) reflect.Value {
 	relation := EqualValues
 	switch e {
@@ -133,7 +133,7 @@ type Equatable interface {
 	Equal(other any) bool
 }
 
-// EqualValues reports whether two constant values of one type are equal under the equality of rlr: element-wise for arrays, where an array of Byte is held as bytes or as elements, by the equality function of a type whose equality is custom, and by value for every other constant.
+// EqualValues reports whether two constant values of one type are equal under the equality of rlr.
 func EqualValues(a, b any) bool {
 	switch a := a.(type) {
 	case Equatable:
@@ -160,7 +160,7 @@ func EqualValues(a, b any) bool {
 	return widened(a) == widened(b)
 }
 
-// widened returns a signed integer constant as an int64, so that constants of different widths compare by their numbers.
+// widened returns a signed integer constant as an int64.
 func widened(v any) any {
 	switch v := v.(type) {
 	case int8:
@@ -201,7 +201,7 @@ func lessValues(a, b any) bool {
 	return false
 }
 
-// Value returns the rlr value of a literal of a built-in type, where a negated literal is a negative value, or false when the literal has no value of that type.
+// Value returns the rlr value of a literal of a built-in type.
 func Value(x syntax.Expr, typ string) (any, bool) {
 	negative := false
 	if p, ok := x.(*syntax.Prim); ok && p.Op == "-" && len(p.Args) == 1 {

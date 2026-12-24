@@ -1,0 +1,9 @@
+{"skus": ["pen", "pad"], "qtys": [4, 1]}	19
+{"skus": ["pen", "pad", "ink"], "qtys": [1, 2, 3]}	53
+{"skus": ["pad"], "qtys": [3]}	fail
+{"skus": ["ink", "glue"], "qtys": [1, 1]}	fail
+{"skus": ["pen", "pad", "ink", "pen"], "qtys": [1, 1, 1, 11]}	fail
+{"skus": ["bolt", "pen", "pad", "ink"], "qtys": [1, 1, 1, 1]}	fail
+{"skus": ["pad", "glue"], "qtys": [3, 1]}	fail
+{"skus": ["pen", "pen"], "qtys": [6, 6]}	36
+{"skus": ["ink", "pen"], "qtys": [5, 10]}	90

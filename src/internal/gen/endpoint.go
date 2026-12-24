@@ -15,7 +15,7 @@ func (e *emitter) endpoint(x *syntax.Endpoint) string {
 	return strconv.Quote(syntax.MethodKey(m.Module, m.Owner.Name, m.Name))
 }
 
-// gated reports whether the program holds a registration of an external route, so that the exposure serves the registered methods alone.
+// gated reports whether the program holds a registration of an external route.
 func (e *emitter) gated() bool {
 	found := false
 	for _, f := range e.p.Files {

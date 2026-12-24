@@ -46,13 +46,21 @@ func TestEntityFormsAreChecked(t *testing.T) {
 		{"a method of an entity whose body does not use self is not called on a reference", one(pets + "$Pet.sound() -> String { return \"woof\" }\nuse($Pet a) {\n    log(a.sound())\n}\n"), []string{"call.receiver-kind"}},
 		{"a method without self creates one instance of its entity", one(pets + "$Pet.born(Int tag) -> $Pet {\n    return create $Pet { tag: tag, name: \"a\" }\n}\nuse() {\n    $Pet a = $Pet.born(1) handle {\n        Duplicate! => return\n        Rejected! => return\n    }\n    log(a.id)\n}\n"), nil},
 		{"a call of a method that loads no instance does not raise NotFound!", one(pets + "$Pet.born(Int tag) -> $Pet {\n    return create $Pet { tag: tag, name: \"a\" }\n}\nuse() {\n    $Pet a = $Pet.born(1) handle {\n        NotFound! => return\n    }\n    log(a.id)\n}\n"), []string{"handle.dead-arm"}},
-		{"a method without self creates no second instance", one(pets + "$Pet.litter() {\n    create $Pet { tag: 1, name: \"a\" }\n    create $Pet { tag: 2, name: \"b\" }\n}\n"), []string{"limit.unsupported-syntax"}},
-		{"a method without self creates no instance in a loop", one(pets + "$Pet.litter(Int n) {\n    for i in range(n) {\n        create $Pet { tag: i, name: \"a\" }\n    }\n}\n"), []string{"limit.unsupported-syntax"}},
-		{"a method that creates an instance changes no participant", one(pets + "$Pet.born($Pet parent, Int tag) {\n    parent.food -= 1\n    create $Pet { tag: tag, name: \"a\" }\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a method without self creates two instances", one(pets + "$Pet.litter() {\n    create $Pet { tag: 1, name: \"a\" }\n    create $Pet { tag: 2, name: \"b\" }\n}\n"), nil},
+		{"a method without self creates an instance in each execution of a loop", one(pets + "$Pet.litter(Int n) {\n    for i in range(n) {\n        create $Pet { tag: i, name: \"a\" }\n    }\n}\n"), nil},
+		{"a method that creates an instance changes a participant", one(pets + "$Pet.born($Pet parent, Int tag) {\n    parent.food -= 1\n    create $Pet { tag: tag, name: \"a\" }\n}\n"), nil},
 		{"a method without self creates no instance of another entity", one(pets + "$Owner { String name }\n$Pet.adopt() {\n    create $Owner { name: \"a\" }\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a method with self creates no instance of another entity", one(pets + "$Owner { String name }\n$Pet.adopt() {\n    create $Owner { name: self.name }\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a closure in a method looks up no instance", one(pets + "$Pet.later(Int tag) {\n    () -> Bool there = () => has($Pet, tag: tag)\n    log(there())\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a method looks up no instance of another entity", one(pets + "$Owner { unique String name }\n$Pet.owned() -> Bool { return has($Owner, name: self.name) }\n"), []string{"limit.unsupported-syntax"}},
+		{"an invariant looks up no instance", one(pets + "$Pet.__invariants() -> Bool { return has($Pet, tag: self.tag) }\n"), []string{"limit.unsupported-syntax"}},
+		{"a call of a method that looks up an instance raises NotFound!", one(pets + "$Pet.named(Int tag) -> String {\n    $Pet b = $Pet[tag: tag] handle {\n        NotFound! => return \"\"\n    }\n    return b.name\n}\nuse() {\n    String s = $Pet.named(1) handle {\n        NotFound! => resume \"\"\n    }\n    log(s)\n}\n"), nil},
+		{"a method without self that looks up an instance publishes an event", one(pets + "Pets~> {\n    Seen { Int tag }\n}\n$Pet.see(Int tag) {\n    $Pet b = $Pet[tag: tag]\n    Pets~>Seen { tag: b.tag }\n}\n"), nil},
+		{"a closure in a method creates no instance", one(pets + "$Pet.later(Int tag) {\n    () -> $Pet born = () => create $Pet { tag: tag, name: \"a\" }\n    log(born())\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"an invariant creates no instance", one(pets + "$Pet.twin() { create $Pet { tag: self.tag + 1, name: self.name } }\n$Pet.__invariants() -> Bool {\n    self.twin()\n    return true\n}\n"), []string{"limit.unsupported-syntax"}},
 		{"a method without self that creates no instance publishes no event", one(pets + "Pets~> {\n    Seen { Int tag }\n}\n$Pet.see(Int tag) {\n    Pets~>Seen { tag: tag }\n}\n"), []string{"limit.unsupported-syntax"}},
 		{"a call of a method that stores through a struct method on a field raises the failures of a commit", one("Counter { Int n }\nCounter.bump() { self.n += 1 }\n$Pet { Counter meals }\n$Pet.feed() { self.meals.bump() }\nuse($Pet a) {\n    a.feed() handle {\n        Duplicate! => log(1)\n    }\n}\n"), nil},
-		{"an entity that declares a field id stores to it in its methods", one("$Pet { Int id }\n$Pet.move(Int to) { self.id = to }\n"), nil},
+		{"an entity declares no field with the name of its built-in identifier", one("$Pet { Int id }\n"), []string{"member.duplicate-declaration"}},
 		{"a get-or-create with a then block as the value of an assignment is a limit", one(pets + "use($Pet a) {\n    a = $Pet[tag: 1] else create $Pet { name: \"a\" } then {\n        log(1)\n    }\n    log(a.id)\n}\n"), []string{"limit.unsupported-syntax"}},
 		{"a get-or-create that supplies its unique field in the initializer list is rejected", one(pets + "use() {\n    $Pet a = $Pet[tag: 1] else create $Pet { tag: 1, name: \"a\" }\n    log(a.id)\n}\n"), []string{"call.duplicate-argument"}},
 		{"a get-or-create that leaves a field without a default out is rejected", one(pets + "use() {\n    $Pet a = $Pet[tag: 1] else create $Pet {}\n    log(a.id)\n}\n"), []string{"call.missing-argument"}},
@@ -61,9 +69,9 @@ func TestEntityFormsAreChecked(t *testing.T) {
 		{"a get-or-create with a positional initializer is a limit", one(pets + "use() {\n    $Pet a = $Pet[tag: 1] else create $Pet { \"a\" }\n    log(a.id)\n}\n"), []string{"limit.unsupported-syntax"}},
 		{"a get-or-create creates an instance of the entity that it looks up", one(pets + "$Owner { String name }\nuse() {\n    $Pet a = $Pet[tag: 1] else create $Owner { name: \"a\" }\n    log(a.id)\n}\n"), []string{"type.mismatch"}},
 		{"a method of an entity calls a method of its entity on self", one(pets + "$Pet.twice(Int n) -> Int {\n    self.eat(n)\n    self.eat(n)\n    return self.food()\n}\n"), nil},
-		{"a method of an entity creates no instance", one(pets + "$Pet.twin() {\n    create $Pet { tag: self.tag + 1, name: self.name }\n}\n"), []string{"limit.unsupported-syntax"}},
-		{"a method of an entity looks up no instance", one(pets + "$Pet.other() -> Bool {\n    $Pet b = $Pet[tag: 2]\n    return b == self\n}\n"), []string{"limit.unsupported-syntax"}},
-		{"a method of an entity calls no method on another reference", one(pets + "$Pet.feed($Pet# other) {\n    $Pet me = self\n    me.eat(1)\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a method with self creates an instance of its entity", one(pets + "$Pet.twin() {\n    create $Pet { tag: self.tag + 1, name: self.name }\n}\n"), nil},
+		{"a method of an entity looks up an instance of the entity", one(pets + "$Pet.other() -> Bool {\n    $Pet b = $Pet[tag: 2]\n    return b == self\n}\n"), nil},
+		{"a method of an entity calls a method on a local variable that holds an instance", one(pets + "$Pet.feed($Pet# other) {\n    $Pet me = self\n    me.eat(1)\n}\n"), nil},
 		{"a method of an entity reads no clock", one(pets + "$Pet.late() -> Bool {\n    DateTime t = r::Clock.time()\n    return t > 2026-01-01T00:00:00Z\n}\n"), []string{"limit.unsupported-syntax"}},
 		{"a call of a method raises NotFound!", one(pets + "use($Pet a) {\n    Int n = a.food() handle {\n        NotFound! => resume 0\n    }\n    log(n)\n}\n"), nil},
 		{"a call of a method that stores to a field raises the failures of a commit", one(pets + "use($Pet a) {\n    a.eat(1) handle {\n        Duplicate! => log(1)\n        Frozen! => log(2)\n        Rejected! => log(3)\n    }\n}\n"), nil},
@@ -74,7 +82,7 @@ func TestEntityFormsAreChecked(t *testing.T) {
 		{"a lookup with get does not yield an entity", one(pets + "use() {\n    $Pet a = $Pet.get(tag: 1)\n    log(a.id)\n}\n"), []string{"type.mismatch"}},
 		{"a lookup with get does not raise NotFound!", one(pets + "use($Pet a) {\n    $Pet? b = $Pet.get(tag: 1) handle {\n        NotFound! => resume none\n    }\n    log(b == none)\n}\n"), []string{"handle.dead-arm"}},
 		{"a method without self does not have the name of a lookup", one(pets + "$Pet.get(Int n) -> Int { return n }\n"), []string{"limit.unsupported-syntax"}},
-		{"a method of an entity tests for no instance", one(pets + "$Pet.other() -> Bool {\n    return has($Pet, tag: self.tag + 1)\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a method of an entity tests for an instance of the entity", one(pets + "$Pet.other() -> Bool {\n    return has($Pet, tag: self.tag + 1)\n}\n"), nil},
 		{"a variable _ for a lookup stays unread and is declared again", one(pets + "use() {\n    $Pet _ = $Pet[tag: 1]\n    $Pet _, Bool _ = $Pet[tag: 2] else create $Pet { name: \"a\" }\n}\n"), nil},
 		{"a lookup raises NotFound! and not Duplicate!", one(pets + "use($Pet a) {\n    $Pet b = $Pet[tag: 1] handle {\n        NotFound! => resume a\n        Duplicate! => resume a\n    }\n    log(b == a)\n}\n"), []string{"handle.dead-arm"}},
 		{"a result of a service method that is an identity takes an entity", one(pets + "@Shop {}\n@Shop.find(Int tag) -> $Pet# {\n    return $Pet[tag: tag]\n}\n"), nil},
@@ -94,12 +102,12 @@ func TestTransactionInstancesAreChecked(t *testing.T) {
 	rows := []row{
 		{"a field of a participant is read and stored in the methods of the entity", one(pets + "$Pet.share($Pet with, $Pet[] all) {\n    with.food += self.food\n    for p in all {\n        p.food += 1\n    }\n    all[0].food = 0\n}\n"), nil},
 		{"a method of the entity is called on a participant in the transaction of the caller", one(pets + "$Pet.share($Pet with, $Pet[] all) {\n    with.eat(1)\n    all[0].eat(1)\n    for p in all {\n        p.eat(1)\n    }\n}\n"), nil},
-		{"a method of the entity is called on no local name of an instance", one(pets + "$Pet.share($Pet with) {\n    $Pet held = with\n    held.eat(1)\n}\n"), []string{"limit.unsupported-syntax"}},
+		{"a method of the entity is called on a local variable that holds an instance", one(pets + "$Pet.share($Pet with) {\n    $Pet held = with\n    held.eat(1)\n}\n"), nil},
 		{"a call of a method with a participant raises the failures of a commit", one(pets + "$Pet.heavier($Pet than) -> Bool { return self.food > than.food }\nuse($Pet a) {\n    Bool h = a.heavier(a) handle {\n        Frozen! => resume false\n    }\n    log(h)\n}\n"), nil},
 		{"a lifecycle transition stands on self and on a participant", one(pets + "$Pet.close($Pet other, $Pet[] all) {\n    self.freeze()\n    other.archive()\n    all[0].freeze()\n}\n"), nil},
 		{"a call of a method that holds a lifecycle transition raises the failures of a commit", one(pets + "$Pet.close() { self.freeze() }\nuse($Pet a) {\n    a.close() handle {\n        Frozen! => log(1)\n    }\n}\n"), nil},
 		{"a lifecycle transition stands in no function outside the entity", one(pets + "use($Pet a) {\n    a.freeze()\n}\n"), []string{"member.unknown"}},
-		{"a lifecycle transition stands on no local name of an instance", one(pets + "$Pet.close() {\n    $Pet me = self\n    me.archive()\n}\n"), []string{"member.unknown"}},
+		{"a lifecycle transition stands on a local variable that holds an instance", one(pets + "$Pet.close() {\n    $Pet me = self\n    me.archive()\n}\n"), nil},
 		{"a lifecycle transition takes no argument", one(pets + "$Pet.close() { self.freeze(1) }\n"), []string{"call.extra-argument"}},
 		{"a lifecycle transition has no value", one(pets + "$Pet.close() -> Int {\n    Int n = self.freeze()\n    return n\n}\n"), []string{"expression.arity"}},
 		{"a method of an entity does not declare the name of a lifecycle transition", one(pets + "$Pet.archive() { self.food = 0 }\n"), []string{"limit.unsupported-syntax"}},
@@ -131,6 +139,73 @@ func TestMethodReadsFieldsReachedByInstance(t *testing.T) {
 			}
 			if got := c.p.Reads(m); !slices.Equal(got, wants[m.Name]) {
 				t.Errorf("the fields that %s reads = %q, want %q", m.Name, got, wants[m.Name])
+			}
+		}
+	}
+}
+
+func TestDeltaFieldsAreMentionedInDeltaStoresAlone(t *testing.T) {
+	const text = "$Page {\n    unique Int number\n    Int views = 0\n    Int8 small = 0\n    Float ratio = 0.0\n    Int limit = 9\n    String title = \"\"\n}\n" +
+		"$Page.view() { self.views += 1 }\n" +
+		"$Page.kernel() { self.views = self.views - 2 }\n" +
+		"$Page.both($Page other) {\n    self.views += 1\n    other.small -= 1\n    self.title = \"t\"\n}\n" +
+		"$Page.read() -> Int {\n    self.views += 1\n    return self.views\n}\n" +
+		"$Page.twice() { self.views += self.views }\n" +
+		"$Page.reversed() { self.views = 1 - self.views }\n" +
+		"$Page.plain() { self.views = 5 }\n" +
+		"$Page.joined() {\n    self.views += 1\n    self.read()\n}\n" +
+		"$Page.float() { self.ratio += 1.0 }\n" +
+		"$Page.key() { self.number += 1 }\n" +
+		"$Page.other($Page from) { self.views = from.views + 1 }\n" +
+		"$Page.add(Int n) { self.views += n }\n" +
+		"$Page.book(Int n) -> Bool {\n    if self.views + n > self.limit { return false }\n    self.add(n)\n    return true\n}\n" +
+		"$Page.through() { self.add(1) }\n"
+	c, diags := checked(one(text))
+	if len(diags) > 0 {
+		t.Fatalf("the program is rejected: %v", diags)
+	}
+	wants := map[string][]string{"view": {"views"}, "kernel": {"views"}, "both": {"small", "views"}, "add": {"views"}, "through": {"views"}}
+	for _, f := range c.p.Files {
+		for _, d := range f.Decls {
+			m, ok := d.(*syntax.Func)
+			if !ok {
+				continue
+			}
+			if got := c.p.Deltas(m); !slices.Equal(got, wants[m.Name]) {
+				t.Errorf("the fields that %s adds to = %q, want %q", m.Name, got, wants[m.Name])
+			}
+		}
+	}
+}
+
+func TestStructMethodChangesReceiverByStoreOrCall(t *testing.T) {
+	const text = "Part { Int n }\n" +
+		"Part.read() -> Int { return self.n }\n" +
+		"Part.set() { self.n = 1 }\n" +
+		"Whole {\n    Part part\n    Part[] parts\n    Int n\n}\n" +
+		"Whole.read() -> Int { return self.part.read() + self.n }\n" +
+		"Whole.add() { self.n += 1 }\n" +
+		"Whole.element() { self.parts[0].n = 2 }\n" +
+		"Whole.through() { self.part.set() }\n" +
+		"Whole.twice() { self.through() }\n" +
+		"Whole.local() -> Int {\n    Part p = self.part\n    p.set()\n    return p.n\n}\n" +
+		"Whole.even(Int k) -> Bool {\n    if k == 0 { return true }\n    return self.odd(k - 1)\n}\n" +
+		"Whole.odd(Int k) -> Bool {\n    if k == 0 {\n        self.n = 0\n        return false\n    }\n    return self.even(k - 1)\n}\n"
+	c, diags := checked(one(text))
+	if len(diags) > 0 {
+		t.Fatalf("the program is rejected: %v", diags)
+	}
+	c.p.Settle()
+	wants := map[string]bool{"Part.set": true, "Whole.add": true, "Whole.element": true, "Whole.through": true, "Whole.twice": true, "Whole.even": true, "Whole.odd": true}
+	for _, f := range c.p.Files {
+		for _, d := range f.Decls {
+			m, ok := d.(*syntax.Func)
+			if !ok {
+				continue
+			}
+			name := c.p.Table.Of(m).Owner.Name + "." + m.Name
+			if got := c.p.Mutator(m); got != wants[name] {
+				t.Errorf("%s changes its receiver = %t, want %t", name, got, wants[name])
 			}
 		}
 	}

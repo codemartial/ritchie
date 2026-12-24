@@ -1,0 +1,115 @@
+// All the tubes of one submission. Samples decides when the submission is
+// complete and whether a test can still be added to it.
+
+// One tube of the submission. `lines` are the tests it was collected for, and
+// `added` counts the tests that a clinician added to it later.
+Entry {
+    Label label
+    Line[] lines
+    Int added = 0
+    Bool open
+}
+
+$Samples {
+    unique $Request# request
+    TestCode[] asked          // the tests that the clinician asked for
+    Line[] waiting          // the tests that have no tube yet
+    Entry[] tubes = []
+    Bool complete = false
+}
+
+$Samples.tubes() -> Label[] {
+    Label[] out = []
+    for e in self.tubes { out = append(out, e.label) }
+    return out
+}
+
+$Samples.complete() -> Bool { return self.complete }
+$Samples.waiting() -> Line[] { return self.waiting }
+
+$Samples._entry(Label label) -> Int {
+    for i in range(count(self.tubes)) { if self.tubes[i].label == label { return i } }
+    return -1
+}
+
+// A new tube takes every waiting test of its kind. A repeated call with the
+// same label returns the same tests.
+$Samples.collect(Label label, Kind kind, VolumeUL volume) -> Line[] {
+    Int at = self._entry(label)
+    if at >= 0 { return self.tubes[at].lines }
+    Line[] taken = []
+    Line[] left = []
+    VolumeUL needed = 0
+    for l in self.waiting {
+        if l.kind == kind {
+            Line x = l
+            x.tube = label
+            taken = append(taken, x)
+            needed += l.volume
+        } else {
+            left = append(left, l)
+        }
+    }
+    if needed > volume { return InsufficientVolume! { label: label, needed: needed, left: volume } }
+    self.waiting = left
+    self.tubes = append(self.tubes, Entry { label: label, lines: taken, open: count(taken) > 0 })
+    return taken
+}
+
+// Whether the clinician may still add a test.
+$Samples.mayAdd(Int number, TestCode code) {
+    if self.complete { return Closed! { number: number } }
+    if not contains(self.asked, code) and count(self.asked) >= MAX_TESTS {
+        return TestCount! { tests: count(self.asked) + 1 }
+    }
+}
+
+// Adds a test to a tube, or to the waiting tests when `label` is empty. The
+// tube is open again until its result includes the added test.
+$Samples.add(Int number, Line line, Label label) {
+    if contains(self.asked, line.code) { return }
+    self.mayAdd(number, line.code)
+    self.asked = append(self.asked, line.code)
+    if label == "" {
+        self.waiting = append(self.waiting, line)
+        return
+    }
+    Int i = self._entry(label)
+    self.tubes[i].added += 1
+    self.tubes[i].open = true
+}
+
+// A test needs a fresh tube, and keeps its progress while it waits.
+$Samples.wait(Line line) {
+    for l in self.waiting { if l.code == line.code { return } }
+    Line x = line
+    x.tube = ""
+    self.waiting = append(self.waiting, x)
+}
+
+// A tube is complete. A completion from before the latest added test is ignored.
+$Samples.finish(Label label, Int added) {
+    Int i = self._entry(label)
+    if self.tubes[i].added != added { return }
+    self.tubes[i].open = false
+    self._close()
+}
+
+$Samples._close() {
+    if self.complete or count(self.waiting) > 0 { return }
+    for e in self.tubes { if e.open { return } }
+    self.complete = true
+    Lab~>Completed { request: self.request }
+}
+
+$Samples._waiting(TestCode code) -> Int {
+    for i in range(count(self.waiting)) { if self.waiting[i].code == code { return i } }
+    return NotOrdered! { code: code }
+}
+
+// The turnaround has passed for a test that waits for a fresh tube.
+$Samples.due(TestCode code) -> Bool {
+    Int i = self._waiting(code)
+    self.waiting[i].late = true
+    return true
+}

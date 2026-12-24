@@ -16,26 +16,38 @@ import (
 	"ritchie.dev/internal/gen"
 	"ritchie.dev/internal/limits"
 	"ritchie.dev/internal/lower"
+	"ritchie.dev/internal/parallel"
 	"ritchie.dev/internal/project"
 	"ritchie.dev/internal/source"
 	"ritchie.dev/internal/syntax"
 )
 
-// sourceSet is a selected source set, where name is the name of its artifact and compilation fills in its Go program, its main routine, whether it has resident units, and its provider and target composition.
+// sourceSet is a selected source set with what compilation fills in for it.
 type sourceSet struct {
 	files     []*source.File
 	name      string
 	main      *syntax.Func
 	units     bool
-	gosrc     []byte
+	code      *gen.Output
 	providers []byte
 	target    []byte
+	source    string
+	key       string
+	exe       string
 }
 
-// compile selects and compiles the source set of an invocation, returning nil with the exit status when it is rejected or fails.
+// compile selects and compiles the source set of an invocation.
 func (inv *invocation) compile() (*sourceSet, int) {
-	set, kernel, status := inv.lowered()
+	set, status := inv.selected()
 	if set == nil {
+		return nil, status
+	}
+	set.source, set.key = inv.source, inv.key(set)
+	if openCache().recall(set) {
+		return set, ExitOK
+	}
+	kernel, status := inv.lower(set)
+	if kernel == nil {
 		return nil, status
 	}
 	set.main = mainOf(kernel)
@@ -44,21 +56,20 @@ func (inv *invocation) compile() (*sourceSet, int) {
 	if set.main == nil && !set.units {
 		return set, ExitOK
 	}
-	src, err := gen.Program(kernel, opts)
+	code, err := gen.Program(kernel, opts)
 	if err != nil {
 		return nil, inv.failure(err.Error())
 	}
-	set.gosrc, set.providers = src, inv.h.Providers
+	set.code, set.providers = code, inv.h.Providers
 	if set.units {
 		set.target = inv.h.Target
-		if len(set.target) == 0 {
-			set.target = []byte(monolithTarget)
-		}
 	}
 	return set, ExitOK
 }
 
-const monolithTarget = "package main\n\nimport (\n\t\"ritchie.dev/monolith\"\n\t\"ritchie.dev/rlr\"\n)\n\nfunc init() { rlr.InstallTarget(monolith.New) }\n"
+const hosting = "func init() {\n\trlr.InstallTarget(monolith.New)\n\trlr.InstallTransport(exposure.Serve)\n}\n"
+
+const monolithTarget = "package main\n\nimport (\n\t\"ritchie.dev/monolith\"\n\t\"ritchie.dev/rlr\"\n\t\"ritchie.dev/rlr/exposure\"\n)\n\n" + hosting
 
 // options are the generation inputs of a compiled source set under the host.
 func (inv *invocation) options(set *sourceSet) gen.Options {
@@ -70,7 +81,31 @@ func errNotCompile(args []string) error {
 	return fmt.Errorf("the arguments %v are not a compile command", args)
 }
 
-// Inspect selects and checks the source set of a compile command's arguments and returns the inventory that its build would carry, or the diagnostics that reject it.
+// Checked is a source set that passed every check, as the source program and as the kernel program that it lowers to.
+type Checked struct {
+	Name   string
+	Source *check.Program
+	Kernel *check.Program
+}
+
+// Load selects and checks the source set of a compile command and returns both of its programs.
+func Load(args []string, h Host) (*Checked, []diagnostics.Record, error) {
+	inv, _ := parse(args, h, false)
+	if inv == nil {
+		return nil, nil, errNotCompile(args)
+	}
+	set, diags, err := inv.load()
+	if err != nil || len(diags) > 0 {
+		return nil, diags, err
+	}
+	checked, kernel, diags, err := pipeline(set.files, inv.checks(), inv.h.Sequential)
+	if err != nil || len(diags) > 0 {
+		return nil, diags, err
+	}
+	return &Checked{Name: set.name, Source: checked, Kernel: kernel}, nil, nil
+}
+
+// Inspect selects and checks the source set of a compile command and returns the inventory of its build.
 func Inspect(args []string, h Host) (gen.Inventory, []diagnostics.Record, error) {
 	inv, _ := parse(args, h, false)
 	if inv == nil {
@@ -80,7 +115,7 @@ func Inspect(args []string, h Host) (gen.Inventory, []diagnostics.Record, error)
 	if err != nil || len(diags) > 0 {
 		return gen.Inventory{}, diags, err
 	}
-	kernel, diags, err := pipeline(set.files, inv.checks(), inv.h.Sequential)
+	_, kernel, diags, err := pipeline(set.files, inv.checks(), inv.h.Sequential)
 	if err != nil || len(diags) > 0 {
 		return gen.Inventory{}, diags, err
 	}
@@ -89,51 +124,55 @@ func Inspect(args []string, h Host) (gen.Inventory, []diagnostics.Record, error)
 	return inventory, nil, nil
 }
 
-// lowered selects the source set of an invocation and runs it through every stage before generation, returning nil with the exit status when it is rejected or fails.
-func (inv *invocation) lowered() (*sourceSet, *check.Program, int) {
+// selected returns the source set of an invocation, or nil with the exit status when it is rejected or cannot be read.
+func (inv *invocation) selected() (*sourceSet, int) {
 	set, diags, err := inv.load()
 	if err != nil {
-		return nil, nil, inv.failure(err.Error())
+		return nil, inv.failure(err.Error())
 	}
 	if len(diags) > 0 {
-		return nil, nil, inv.reject(diags)
+		return nil, inv.reject(diags)
 	}
-	kernel, diags, err := pipeline(set.files, inv.checks(), inv.h.Sequential)
+	return set, ExitOK
+}
+
+// lower runs a source set through every stage before generation.
+func (inv *invocation) lower(set *sourceSet) (*check.Program, int) {
+	_, kernel, diags, err := pipeline(set.files, inv.checks(), inv.h.Sequential)
 	if err != nil {
-		return nil, nil, inv.failure(err.Error())
+		return nil, inv.failure(err.Error())
 	}
 	if len(diags) > 0 {
-		return nil, nil, inv.reject(diags)
+		return nil, inv.reject(diags)
 	}
-	return set, kernel, ExitOK
+	return kernel, ExitOK
 }
 
-// checks are the checker options of an invocation, with the declarations of the fixture of its host.
-func (inv *invocation) checks() check.Options {
-	return check.Options{Debug: inv.debug, Mutating: inv.h.Mutating, Entities: inv.h.Entities}
-}
+// checks are the checker options of an invocation.
+func (inv *invocation) checks() check.Options { return check.Options{Debug: inv.debug} }
 
-// pipeline runs a source set through every stage before generation under the schedule of the build and returns the checked kernel program, stopping at the first stage that reports.
-func pipeline(files []*source.File, opts check.Options, sequential bool) (*check.Program, []diagnostics.Record, error) {
-	var trees []*syntax.File
-	var diags []diagnostics.Record
-	for _, f := range files {
-		tree, ds := syntax.Parse(f)
-		trees = append(trees, tree)
-		diags = append(diags, ds...)
-	}
-	if len(diags) > 0 {
+// pipeline runs a source set through every stage before generation and returns its checked source and kernel programs.
+func pipeline(files []*source.File, opts check.Options, sequential bool) (checked, kernel *check.Program, diags []diagnostics.Record, err error) {
+	trees := make([]*syntax.File, len(files))
+	faults := make([][]diagnostics.Record, len(files))
+	parallel.Do(len(files), func(i int) { trees[i], faults[i] = syntax.Parse(files[i]) })
+	if diags := slices.Concat(faults...); len(diags) > 0 {
 		diagnostics.Sort(diags)
-		return nil, diags, nil
+		return nil, nil, diags, nil
 	}
-	checked, diags, err := check.Check(trees, opts)
+	checked, diags, err = check.Check(trees, opts)
 	if err != nil || len(diags) > 0 {
-		return nil, diags, err
+		return nil, nil, diags, err
 	}
-	if diags := limits.Check(checked); len(diags) > 0 {
-		return nil, diags, nil
+	lowered := lower.Run(checked, sequential)
+	if len(lowered.Diags) > 0 {
+		return nil, nil, lowered.Diags, nil
 	}
-	return lower.Lower(checked, sequential)
+	if diags := limits.Check(checked, lowered); len(diags) > 0 {
+		return nil, nil, diags, nil
+	}
+	kernel, diags, err = lowered.Check()
+	return checked, kernel, diags, err
 }
 
 // mainOf returns the main routine of a program, or nil.
@@ -148,7 +187,7 @@ func mainOf(p *check.Program) *syntax.Func {
 	return nil
 }
 
-// load selects the source set of an invocation from the project found from the working directory, from a named project file, or from ad-hoc source files.
+// load selects the source set of an invocation from a project or from ad-hoc source files.
 func (inv *invocation) load() (*sourceSet, []diagnostics.Record, error) {
 	switch {
 	case len(inv.inputs) == 0:
@@ -214,7 +253,7 @@ func (inv *invocation) path(p string) string {
 	return filepath.Join(inv.h.Dir, p)
 }
 
-// discover finds the project of the working directory: the first directory toward the root that contains exactly one project file.
+// discover finds the project of the working directory.
 func discover(dir string) (string, error) {
 	for d := dir; ; d = filepath.Dir(d) {
 		found, _ := filepath.Glob(filepath.Join(d, "*"+project.Suffix))

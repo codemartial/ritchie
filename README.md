@@ -1,101 +1,106 @@
 # Ritchie
 
-Ritchie is a programming language for distributed applications. It
-targets an abstract machine that models a distributed system rather
-than a single computer. Thus Ritchie programs are decomposable at
-deployment time, whether they are deployed as one monolithic process or
-distributed across a cluster.
+Ritchie is a programming language for distributed business applications. It
+targets an abstract machine that models a distributed system rather than a
+single computer. Thus Ritchie programs are decomposable at deployment time,
+whether they are deployed as one monolithic process or distributed across a
+cluster.
 
-The abstract machine is documented in [RITE](docs/rite.md) (Reliable
-Interaction with Typed Endpoints). RITE incorporates the conceptual
-building blocks of distributed systems, such as stateless services,
-transactional state, query views, event streams and a service mesh. It
-also defines interaction modes between these components following
-established reliability patterns.
+## Goals
 
-Ritchie gives the syntactic form to RITE's concepts. Its compiler
-provides the enforcement of the RITE model and ensures that even in a
-monolithic form, the components are distinct and ready for deployment
-into a distributed topology. The compiler lowers each program to a
-small kernel language and generates Go, which it builds into a native
-executable.
+- An abstract machine for standardising distributed system components and their interactions ([RITE](docs/rite.md))
+- A programming language that enforces the said programming model
+- 
+- An executable representation for distributed application architecture
+- Clean separation of functional, non-functional and operational concerns
 
-Ritchie is also designed to be a productive general-purpose
-programming language for business applications. It includes built-in
-types for decimal numbers, civil dates and times, timestamps, and
-durations, among other conveniences. It has value semantics for local
-types. It has sequential, single-threaded local execution while
-providing concurrent invocation handling and automatic concurrency for
-remote interactions to reduce latency. A remote read does not hold up
-the statements after it, and the program waits for its result where
-the value is used. Remote mutations run in written order, because they
-change state that other units observe.
+## The Project
+
+The abstract machine, [RITE](docs/rite.md) (Reliable Interaction with Typed
+Endpoints), incorporates the conceptual building blocks of distributed systems,
+such as stateless services, transactional state, query views, event streams and
+a service mesh. It also defines interaction modes between these components
+following established reliability patterns.
+
+Ritchie gives the syntactic form to RITE's concepts. Its compiler provides the
+enforcement of the RITE model and ensures that even in a monolithic form, the
+components are distinct and ready for deployment into a distributed topology.
+The compiler lowers each program to a small kernel language and generates Go,
+which it builds into a native executable.
+
+## Features
+
+Ritchie is designed to be a productive general-purpose programming language
+for business applications. Its features include
+
+- fully managed memory model with value semantics for local types
+- archetypes for remote services, persistent data, queries and event streams
+- a novel error handling model that combines the structural convenience of exceptions with predictable control flow of inline errors
+- dual-class error handling, with clean separation between domain errors and runtime errors
+- built-in types for decimal numbers, civil dates and times, timestamps, and durations
+- automatic concurrency with eager dispatch and mutation-aware dataflow scheduling of remote operations
+
+## Status
+
+Ritchie is in active, early-stage development. The complete, proposed feature
+set is as documented in the [reference](docs/ritchie-reference/). The
+implemented feature set is as documented in the [skill](skill/SKILL.md). Ritchie
+programs currently compile into a modular monolith.
 
 This repository holds the [compiler](src/), the [language
 reference](docs/ritchie-reference/), the [RITE document](docs/rite.md),
 and an [agent skill](skill/SKILL.md) for writing Ritchie.
 
-## Status
-
-Ritchie is in active, early-stage development. The complete, proposed
-feature set is as documented in the
-[reference](docs/ritchie-reference/).  The implemented feature set is
-as documented in the [skill](skill/SKILL.md). Ritchie programs
-currently compile into a modular monolith.
-
 ## A first program
 
 ```ritchie
-Missing! { String item }
-
-priceOf([String: Decimal] prices, String item) -> Decimal {
-    Decimal? price = prices.get(item)
-    if price {
-        return price
-    }
-    return Missing! { item: item }
+$User {
+    unique String name
 }
 
-main() {
-    [String: Decimal] prices = ["tea": 3.50, "cake": 4.25]
-    Decimal total = priceOf(prices, "tea") + priceOf(prices, "cake")
-    print(f"total {total}")
-    Decimal extra = priceOf(prices, "scone") handle Missing! => 0.00
-    print(f"extra {extra}")
+$User.name() -> String {
+    return self.name
+}
+
+@Greeter { }
+
+@Greeter.sayHello(String toWhom) -> String {
+    $User u = $User[name: toWhom]
+        else create $User{} then {
+            return f"Hello new user {u.name()}"
+        }
+    return f"Hello registered user {u.name()}"
 }
 ```
 
-`Missing!` is an error type, and returning one of its values raises it.
-`handle` recovers the statement it follows, so the missing price becomes
-`0.00`. `Decimal` is decimal arithmetic, so the prices add exactly. The
-program prints:
+| SOURCE FORM	| MEANING |
+|-------------|---------|
+|`$User`	|Persistent state with durable identity.|
+|`$User.name()` | Behaviour that owns access to entity state.|
+|`else create`	|Atomic get-or-create.|
+|`@Greeter`	|A stateless networked application boundary.|
+|`@Greeter.sayHello()`|	An API endpoint of the Greeter service.|
 
-```text
-total 7.75
-extra 0.00
 ```
 
 ## Building and running
 
-Building the Ritchie compiler needs Go 1.27, and the compiler uses the
-Go standard library only. The Ritchie compiler translates a program to
-Go and builds the result with the `go` command, so `ritchie compile`
-and `ritchie run` need Go 1.27 on the `PATH`. The executable that
-`ritchie compile` creates is a normal binary that does not require the
-Go toolchain.
+Building the Ritchie compiler needs Go 1.27. The installation holds the
+compiled language runtime and the Go tools that build a program, so
+`ritchie compile` and `ritchie run` do not need Go. The executable that
+`ritchie compile` creates is a normal binary.
 
 ```sh
 go -C src test ./...
-go -C src install ./cmd/ritchie
-cp src/bin/rcc src/bin/rcrun "$(dirname "$(command -v ritchie)")"
+go -C src run ./cmd/ritchie-build --prefix "$HOME/.local"
 rcrun program.ri
 ```
 
-`go -C src install ./cmd/ritchie` installs the `ritchie` command, with
-the subcommands `compile`, `run`, and `kernel print`. The scripts
-`rcc` and `rcrun` under [`src/bin/`](src/bin/) run `ritchie compile` and `ritchie
-run` from the directory that holds them, so they are copied beside
-`ritchie`. `rcrun -` reads one source file from standard input, and
+`ritchie-build` installs the `ritchie` command, with the subcommands
+`compile`, `run`, and `kernel print`, in `bin/` under the prefix, and the
+compiled runtime in `lib/ritchie/`. The directory `bin/` must be on the
+`PATH`. The scripts `rcc` and `rcrun` beside `ritchie` run `ritchie compile`
+and `ritchie run`. `rcrun -` reads one source file from standard input, and
 `rcrun --help` lists the options. `print` writes to standard output,
 and `log` and error reports write to standard error.
 

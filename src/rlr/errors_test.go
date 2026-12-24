@@ -14,6 +14,12 @@ type payload struct {
 	note string
 }
 
+// setLocations makes locs the only location descriptors of the test program.
+func setLocations(locs []LocationMeta) {
+	locations = nil
+	RegisterLocations(locs)
+}
+
 // installMetadata registers metadata for error tests.
 func installMetadata(t *testing.T) {
 	t.Helper()
@@ -28,7 +34,7 @@ func installMetadata(t *testing.T) {
 			}},
 		{Module: "app", Name: "Quiet!"},
 	})
-	RegisterLocations([]LocationMeta{
+	setLocations([]LocationMeta{
 		{Module: "lib", Function: "deep"},
 		{Module: "lib", Function: "mid"},
 		{Module: "app", Function: "caller"},
@@ -310,7 +316,7 @@ func TestRunReportsReturnedErrorOnce(t *testing.T) {
 
 func TestRecoveryRaiseSelectsChain(t *testing.T) {
 	RegisterErrorTypes([]ErrorTypeMeta{{Name: "Caught!"}, {Name: "Fresh!"}})
-	RegisterLocations([]LocationMeta{{Function: "deep"}, {Function: "arm"}})
+	setLocations([]LocationMeta{{Function: "deep"}, {Function: "arm"}})
 	defer RegisterErrorTypes(nil)
 	caught := Raise(NewError(FirstDeclared, nil), 0, "")
 	fresh := NewError(FirstDeclared+1, nil)
@@ -337,7 +343,7 @@ func TestRecoveryRaiseSelectsChain(t *testing.T) {
 
 func TestReportUnrecoveredWritesOneReport(t *testing.T) {
 	RegisterErrorTypes([]ErrorTypeMeta{{Name: "Side!"}})
-	RegisterLocations([]LocationMeta{{Function: "deep"}, {Function: "arm"}})
+	setLocations([]LocationMeta{{Function: "deep"}, {Function: "arm"}})
 	defer RegisterErrorTypes(nil)
 	out, _ := stubProcess(t)
 	e := Bubble(Raise(NewError(FirstDeclared, nil), 0, ""), 1)
@@ -393,7 +399,7 @@ func TestSnapshotRendersRoutineAndArgs(t *testing.T) {
 
 func TestLocationRevisionRendersAsSuffix(t *testing.T) {
 	installMetadata(t)
-	RegisterLocations([]LocationMeta{{Module: "lib", Function: "deep", Revision: "r7"}})
+	setLocations([]LocationMeta{{Module: "lib", Function: "deep", Revision: "r7"}})
 	if got := locationText(0); got != "lib::deep @ r7" {
 		t.Errorf("locationText = %q, want the revision suffix", got)
 	}

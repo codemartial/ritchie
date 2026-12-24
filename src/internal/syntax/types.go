@@ -5,7 +5,7 @@ import (
 	"ritchie.dev/internal/diagnostics"
 )
 
-// parseType parses a type: a named type with its nullable and array suffixes, a function type, a dictionary type, or the future type of the kernel, which the word future before < begins.
+// parseType parses a type with its suffixes, including the future type of the kernel.
 func (p *parser) parseType() Type {
 	p.descend()
 	defer p.ascend()
@@ -18,6 +18,8 @@ func (p *parser) parseType() Type {
 		var results []Type
 		if p.got(Arrow) {
 			results = p.returnType()
+		} else {
+			p.suffixedFuncType(start)
 		}
 		return &FuncType{Origin: p.org(start, FuncTypeNode), Params: params, Results: results}
 	case LBracket:
@@ -39,7 +41,7 @@ func (p *parser) parseType() Type {
 	return p.arraySuffixes(start, p.named())
 }
 
-// arraySuffixes parses the nullable and array suffixes after an element type, each array dynamic or with a length written as an integer literal or a constant name.
+// arraySuffixes parses the nullable and array suffixes after an element type.
 func (p *parser) arraySuffixes(start int, t Type) Type {
 	for p.at(LBracket) || p.at(Question) {
 		if p.got(Question) {

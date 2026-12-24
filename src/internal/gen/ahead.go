@@ -12,13 +12,13 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// kept is where the body of a loop finds what an iteration computed ahead for a send, a statement, or a match: the Go variable of the record of the iteration and the number of the node in the entry of the loop.
+// kept is where the body of a loop finds what an iteration computed ahead for a send, a statement, or a match.
 type kept struct {
 	rec string
 	n   int
 }
 
-// pipelined reports whether a routine or closure body holds, outside its closures, a loop of the table of loops whose reads run ahead.
+// pipelined reports whether a routine or closure body holds a loop whose reads run ahead.
 func (e *emitter) pipelined(body *syntax.Block) bool {
 	found := false
 	syntax.Inspect(body, func(n syntax.Node) bool {
@@ -38,7 +38,12 @@ func (f *fn) valueType(s syntax.Stmt) syntax.Type {
 	if d, ok := s.(*syntax.VarDecl); ok {
 		return f.e.p.LocalType(d.Targets[0])
 	}
-	return f.e.p.LocalType(f.e.p.Local(s.(*syntax.Store).Targets[0]))
+	target := s.(*syntax.Store).Targets[0].(*syntax.Name)
+	d := f.e.p.Local(target)
+	if loop, ok := d.(*syntax.IterFor); ok {
+		return f.e.p.LoopVarTypes(loop)[slices.Index(loop.Vars, target.Name)]
+	}
+	return f.e.p.LocalType(d)
 }
 
 // valueName returns the Go variable of the local that a statement of an entry stores a value to.
@@ -49,7 +54,7 @@ func valueName(s syntax.Stmt) string {
 	return localName(s.(*syntax.Store).Targets[0].(*syntax.Name).Name)
 }
 
-// pipeline writes an iterator loop whose reads run ahead as the type of the record that an iteration keeps, with the count of the values that it computed ahead, each value, the arm that each match selected, and the task of each send, and as one Go loop over the iterations of rlr.Ahead, which calls the function written by lead for each element at most the window of the runtime ahead of the body, where an array is walked by index, so that the body reads each element when it reaches it, and the entries of a dictionary and the values of a range are kept with their iteration.
+// pipeline writes an iterator loop whose reads run ahead as the type of the record that an iteration keeps.
 func (f *fn) pipeline(s *syntax.IterFor, a *check.Ahead) {
 	f.e.serial++
 	typ := fmt.Sprintf("k%d", f.e.serial)
@@ -122,7 +127,7 @@ func (f *fn) pipeline(s *syntax.IterFor, a *check.Ahead) {
 	f.goLoop(header, s.Label, s.Body, func() { bind(f, true) })
 }
 
-// leads writes, in the function that runs ahead for one iteration, what a statement list of the body computes and sends ahead: each statement of the entry that stores a value, with the value kept in the record, each match of the entry, with the arm that it selects kept and the statements of that arm, and each send of the entry, where an exit of the iteration ends the function, as the failure of an operation does.
+// leads writes what a statement list of the body computes and sends ahead in the function that runs ahead.
 func (f *fn) leads(stmts []syntax.Stmt) {
 	for _, s := range stmts {
 		switch s := s.(type) {
@@ -182,7 +187,7 @@ func armStmts(arm *syntax.Arm) []syntax.Stmt {
 	return []syntax.Stmt{arm.Body}
 }
 
-// selection writes the selection of an arm of a match without an outcome into a Go variable, which receives the number of the first arm whose condition holds and keeps its value when none holds.
+// selection writes the selection of an arm of a match without an outcome into a Go variable.
 func (f *fn) selection(s *syntax.Match, sel string) {
 	number := map[syntax.Stmt]int{}
 	for i, arm := range s.Arms {
@@ -198,7 +203,7 @@ func (f *fn) selection(s *syntax.Match, sel string) {
 	f.cases(s.Arms, t, func() string { return subject }, pick)
 }
 
-// selected writes a match of an entry in the body of its loop: the arm that the iteration selected ahead, or the selection when the iteration did not reach the match ahead, and the body of that arm.
+// selected writes a match of an entry in the body of its loop.
 func (f *fn) selected(s *syntax.Match, k kept) {
 	sel := f.temp()
 	f.line("%s := %s.m%d", sel, k.rec, k.n)
@@ -212,14 +217,14 @@ func (f *fn) selected(s *syntax.Match, k kept) {
 	f.line("}")
 }
 
-// taken writes a statement of an entry in the body of its loop, which takes the value that the iteration computed ahead, or stores the value as written when the iteration did not reach the statement ahead.
+// taken writes a statement of an entry in the body of its loop.
 func (f *fn) taken(s syntax.Stmt, k kept, write func()) {
 	f.line("if %s.n >= %d {\n%s = %s.v%d\n} else {", k.rec, k.n, valueName(s), k.rec, k.n)
 	write()
 	f.line("}")
 }
 
-// adopted writes a send of an entry in the body of its loop and returns its task: the read that the iteration sent ahead, which becomes a read of the routine here, or the read that write dispatches when the iteration sent none ahead.
+// adopted writes a send of an entry in the body of its loop and returns its task.
 func (f *fn) adopted(k kept, write func() string) string {
 	task := f.temp()
 	f.line("%s := %s.s%d", task, k.rec, k.n)

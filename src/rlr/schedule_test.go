@@ -18,7 +18,7 @@ func clientScope() *Scope {
 	rt := mesh.New(nil, func([]mesh.Hosted) mesh.Realization {
 		return &echoRealization{units: map[mesh.Locator]mesh.Hosted{}}
 	}, io.Discard)
-	return &Scope{inv: rt.Client(time.Minute)}
+	return newScope(rt.Client(time.Minute))
 }
 
 // awaitClosed fails the test when a channel is not closed within the patience of the tests.

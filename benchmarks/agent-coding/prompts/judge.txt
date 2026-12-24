@@ -1,0 +1,1 @@
+Follow the instructions in @JUDGE@ with these values: LANG = @LANG@; RUBRIC = @RUBRIC@; STEPS = @STEPS@; FINAL = @FINAL@; SNAPS = @SNAPS@. The demo of the final program printed "@DEMO@" and "@MS@". Read only the files named here and under those directories. Reply in exactly the form the instructions give.

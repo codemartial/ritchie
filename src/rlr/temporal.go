@@ -517,7 +517,7 @@ func DivDuration(d Duration, n int64) (Duration, Fault) {
 
 const exactFloatNanos = 1 << 53
 
-// RatioDuration is the Float ratio of two Durations, the binary64 value nearest the exact quotient: two spans of at most exactFloatNanos nanoseconds are both binary64 values and divide as Floats, which rounds the exact quotient once, and every other pair divides as a rational.
+// RatioDuration is the Float ratio of two Durations, the binary64 value nearest the exact quotient.
 func RatioDuration(a, b Duration) (float64, Fault) {
 	if b.Payload() == 0 {
 		return 0, DivisionByZero

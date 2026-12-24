@@ -16,7 +16,6 @@ func messagingUnit() Application {
 func TestFullChannelRejectsMessage(t *testing.T) {
 	app := messagingUnit()
 	m := bindMessages(&app, 2, 1)
-	m.pause = time.Millisecond
 	send := app.Units[0].Methods[1].Invoke
 	var rejected int
 	for i := range 5 {
@@ -32,7 +31,7 @@ func TestFullChannelRejectsMessage(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var received []any
-	m.start(func(dst Locator, method string, mutates bool, args []any, _ time.Duration, _ string) (string, Category) {
+	m.start(func(dst Locator, method string, mutates bool, args []any, _ time.Duration) (string, Category) {
 		mu.Lock()
 		defer mu.Unlock()
 		if dst.Unit != "@Audit" || method != "record" || !mutates {
@@ -49,30 +48,27 @@ func TestFullChannelRejectsMessage(t *testing.T) {
 	}
 }
 
-func TestTechnicalFailureRetriesDomainNot(t *testing.T) {
+func TestMessageExecutesOnceWhateverItsOutcome(t *testing.T) {
 	app := messagingUnit()
 	m := bindMessages(&app, 8, 2)
-	m.pause = time.Millisecond
 	var mu sync.Mutex
-	attempts := map[any]int{}
-	m.start(func(_ Locator, _ string, _ bool, args []any, _ time.Duration, _ string) (string, Category) {
+	executions := map[any]int{}
+	m.start(func(_ Locator, _ string, _ bool, args []any, _ time.Duration) (string, Category) {
 		mu.Lock()
 		defer mu.Unlock()
-		attempts[args[0]]++
+		executions[args[0]]++
 		switch args[0] {
 		case "domain":
 			return "Bad!", Verdict
 		case "down":
 			return Unavailable.Name(), RequestFailure
-		case "recovers":
-			if attempts[args[0]] < 3 {
-				return Unavailable.Name(), RequestFailure
-			}
+		case "unknown":
+			return Unverified.Name(), ResponseFailure
 		}
 		return "", Verdict
 	})
 	send := app.Units[0].Methods[1].Invoke
-	for _, kind := range []string{"ok", "domain", "down", "recovers"} {
+	for _, kind := range []string{"ok", "domain", "down", "unknown"} {
 		if _, err := send(nil, []any{kind}); err != nil {
 			t.Fatal(err)
 		}
@@ -81,8 +77,8 @@ func TestTechnicalFailureRetriesDomainNot(t *testing.T) {
 	m.quiesce(func() { others++ })
 	mu.Lock()
 	defer mu.Unlock()
-	if attempts["ok"] != 1 || attempts["domain"] != 1 || attempts["down"] != messageAttempts || attempts["recovers"] != 3 {
-		t.Errorf("the attempts are %v", attempts)
+	if executions["ok"] != 1 || executions["domain"] != 1 || executions["down"] != 1 || executions["unknown"] != 1 {
+		t.Errorf("the executions per message are %v, want one for each", executions)
 	}
 	if others == 0 {
 		t.Error("the wait did not wait for the other work of the application")

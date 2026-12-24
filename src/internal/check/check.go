@@ -14,9 +14,10 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// Program is a checked source set with the types, callees, and raise sets attached to its nodes, and, for a kernel program, the table of operand modes and, under the schedule with reads in flight, the table of the iterator loops whose reads run ahead.
+// Program is a checked source set with the types and callees attached to its nodes.
 type Program struct {
 	Files   []*syntax.File
+	Unread  []diagnostics.Record
 	Table   *resolve.Table
 	Graph   *CallGraph
 	Marks   Marks
@@ -33,6 +34,7 @@ type Program struct {
 	cancellations map[*syntax.Call]*Cancellation
 	constant      map[syntax.Expr]syntax.Expr
 	collections   map[syntax.Expr]*Constant
+	wide          map[syntax.Expr]bool
 	values        map[syntax.Node]*Constant
 	defaults      map[syntax.Node]syntax.Expr
 	chains        map[*syntax.Chain][]*Operation
@@ -41,14 +43,17 @@ type Program struct {
 	narrowed      map[syntax.Expr]bool
 	bindings      map[syntax.Expr]*binding
 	stored        map[syntax.Expr]*binding
-	noop          map[*syntax.Arm]map[string]bool
+	noop          map[*syntax.Arm]map[variable]bool
+	cursors       map[syntax.Node]bool
 	recovered     map[*syntax.Handled][]syntax.Type
 	raises        map[Node]RaiseSet
 	sites         map[syntax.Expr]RaiseSet
 	escapes       map[syntax.Stmt]RaiseSet
 	cyclic        map[*resolve.Entry]bool
 	parts         map[*syntax.Param]bool
-	creates       map[*syntax.Func]bool
+	members       map[syntax.Expr]bool
+	extents       map[*syntax.Func]extent
+	mutators      map[*syntax.Func]bool
 
 	columns      map[*resolve.Entry][]*syntax.Field
 	queryRows    map[*syntax.Query]*resolve.Entry
@@ -56,7 +61,7 @@ type Program struct {
 	queryRoots   map[*syntax.Name]QueryRoot
 }
 
-// Recovered returns the result types of the one statement that a handler recovers, or nil for a handler on a block or a loop, or on a statement without results.
+// Recovered returns the result types of the one statement that a handler recovers, or nil when it has none.
 func (p *Program) Recovered(s *syntax.Handled) []syntax.Type { return p.recovered[s] }
 
 // TypeOf returns the type attached to a single-valued expression, or nil.
@@ -68,10 +73,13 @@ func (p *Program) Results(x syntax.Expr) []syntax.Type { return p.results[x] }
 // Constant returns the literal of an expression that is a constant expression with a scalar value, or nil.
 func (p *Program) Constant(x syntax.Expr) syntax.Expr { return p.constant[x] }
 
-// Collection reports whether an expression is a constant expression whose value is a collection, which the kernel holds as the name of its constant, as its literal, or as its operation.
+// Wide reports whether an expression of the type Int stands in one expression with narrower integers.
+func (p *Program) Wide(x syntax.Expr) bool { return p.wide[x] }
+
+// Collection reports whether an expression is a constant expression whose value is a collection.
 func (p *Program) Collection(x syntax.Expr) bool { return p.collections[x] != nil }
 
-// Retained reports whether an expression is a constant operation whose value is a collection, which the kernel keeps and which raises nothing, because the compiler has evaluated it.
+// Retained reports whether an expression is a constant operation whose value is a collection.
 func (p *Program) Retained(x syntax.Expr) bool {
 	if p.collections[x] == nil {
 		return false
@@ -83,7 +91,7 @@ func (p *Program) Retained(x syntax.Expr) bool {
 	return true
 }
 
-// ReadsConstant reports whether an expression is a path of field and index selections that starts at a constant whose value is a collection, which no statement writes.
+// ReadsConstant reports whether an expression is a selection path that starts at a constant collection.
 func (p *Program) ReadsConstant(x syntax.Expr) bool {
 	for {
 		switch y := x.(type) {
@@ -99,7 +107,7 @@ func (p *Program) ReadsConstant(x syntax.Expr) bool {
 	}
 }
 
-// Value returns the evaluated value of a module constant, of a local constant declaration, or of a target of a declaration of several local constants, or nil for a constant whose evaluation failed.
+// Value returns the evaluated value of a constant, or nil for a constant whose evaluation failed.
 func (p *Program) Value(d syntax.Node) *Constant { return p.values[d] }
 
 // Default returns the literal of the evaluated default of a parameter or of a field.
@@ -107,6 +115,9 @@ func (p *Program) Default(n syntax.Node) syntax.Expr { return p.defaults[n] }
 
 // LocalType returns the canonical type of a variable target, a parameter, or a loop variable declared in a body.
 func (p *Program) LocalType(n syntax.Node) syntax.Type { return p.locals[n] }
+
+// Cursor reports whether a variable target holds the cursor of a loop over a query.
+func (p *Program) Cursor(t *syntax.VarTarget) bool { return p.cursors[t] }
 
 // LoopVarTypes returns the canonical type of each variable of an iterator loop, in declaration order.
 func (p *Program) LoopVarTypes(s *syntax.IterFor) []syntax.Type { return p.loopVars[s] }
@@ -120,10 +131,31 @@ func (p *Program) Raises(n Node) RaiseSet { return p.raises[n] }
 // Site returns the raise set of a call expression after inference.
 func (p *Program) Site(x syntax.Expr) RaiseSet { return p.sites[x] }
 
-// Escapes returns the errors that can leave a statement unselected by its own arms, which reach an enclosing handler or the caller of the routine.
+// CanFail reports whether an expression holds an operation that can fail outside its closures.
+func (p *Program) CanFail(x syntax.Expr) bool {
+	found := false
+	syntax.Inspect(x, func(n syntax.Node) bool {
+		if _, ok := n.(*syntax.Closure); ok || found {
+			return false
+		}
+		e, ok := n.(syntax.Expr)
+		if !ok {
+			return true
+		}
+		if p.constant[e] != nil || p.collections[e] != nil {
+			return false
+		}
+		k := p.callees[e]
+		found = k != nil && !k.message && (k.op == nil || len(k.op.Row.Faults) > 0)
+		return !found
+	})
+	return found
+}
+
+// Escapes returns the errors that can leave a statement unselected by its own arms.
 func (p *Program) Escapes(s syntax.Stmt) RaiseSet { return p.escapes[s] }
 
-// Local returns the declaration of the local that a plain name refers to at a read or as the target of a store: a variable target, a parameter, an arm, a local constant, or an iterator loop, or nil for any other name.
+// Local returns the declaration of the local that a plain name refers to at a read or as the target of a store.
 func (p *Program) Local(x syntax.Expr) syntax.Node {
 	if b := p.bindings[x]; b != nil {
 		return b.decl
@@ -148,7 +180,7 @@ func (p *Program) Operation(x syntax.Expr) *Operation {
 	return nil
 }
 
-// ChangesReceiver reports whether a method call can change the place of its receiver: a call of an instance method of a struct, or of a built-in method that changes its receiver.
+// ChangesReceiver reports whether a method call can change the place of its receiver.
 func (p *Program) ChangesReceiver(x *syntax.MethodCall) bool {
 	k := p.callees[x]
 	switch {
@@ -160,7 +192,7 @@ func (p *Program) ChangesReceiver(x *syntax.MethodCall) bool {
 	return k.kind == syntax.StructMethod
 }
 
-// PlaceSelectors returns the index and key selectors of the receiver path of a declared method call, innermost first, when the path selects an element or entry whose resolution belongs to the call, or nil.
+// PlaceSelectors returns the index and key selectors of the receiver path of a declared method call, innermost first.
 func (p *Program) PlaceSelectors(x *syntax.MethodCall) []*syntax.IndexRead {
 	k := p.callees[x]
 	if k == nil || k.fn == nil || k.entry == nil || k.entry.Level == resolve.TypeLevel {
@@ -183,11 +215,9 @@ func (p *Program) PlaceSelectors(x *syntax.MethodCall) []*syntax.IndexRead {
 	}
 }
 
-// Options selects the rules that a compile command relaxes and holds the declarations of a fixture: the service methods that it declares mutating, each written as its service name, a dot, and its method name, and the services that it declares as entity-type targets, each written as its name.
+// Options holds the rules that a compile command relaxes.
 type Options struct {
-	Debug    bool
-	Mutating []string
-	Entities []string
+	Debug bool
 }
 
 // progress is the state of a declaration-level constant expression through its one evaluation, which rejects cycles.
@@ -200,7 +230,7 @@ const (
 	failed
 )
 
-// checker holds the state of one check of a source set, where settled, path, and held are the progress, the chain, and the values of the demands for declaration-level constant expressions, evaluated remembers each evaluation of an expression of a body that gave a value or reported a fault, and defect is the first internal error of the constant evaluator.
+// checker holds the state of one check of a source set.
 type checker struct {
 	owning     *routine
 	p          *Program
@@ -219,14 +249,18 @@ type checker struct {
 	live       map[origin]bool
 	seen       map[origin]bool
 	deadAt     map[origin]*syntax.Arm
+	headerArm  map[origin]bool
 	handlerArm map[*syntax.Arm]bool
 	unselected int
+	pending    []later
+	ints       []syntax.Expr
+	thin       bool
 	domain     map[string]bool
 	deferred   map[syntax.Expr]deferredValue
 	viewing    map[*resolve.Entry]bool
 }
 
-// deferredValue is the scope and routine of a contextual value of a block or loop handler arm, which is typed against each statement the arm recovers once raise sets are known.
+// deferredValue is the scope and routine of a contextual value of a block or loop handler arm.
 type deferredValue struct {
 	sc *scope
 	r  *routine
@@ -244,7 +278,7 @@ func keyOf(o syntax.Origin) origin {
 	return origin{file: o.File.Path, index: o.File.Index, start: o.Start, end: o.End}
 }
 
-// Check collects the declarations of a source set, types it in reporting mode, and performs every check, returning the program with its diagnostics, where the diagnostics of the collection end the check, and the internal error of a defect of the constant evaluator.
+// Check collects and types the declarations of a source set and returns the program with its diagnostics.
 func Check(files []*syntax.File, opts Options) (*Program, []diagnostics.Record, error) {
 	c := newChecker(files, false)
 	c.debug = opts.Debug
@@ -255,20 +289,23 @@ func Check(files []*syntax.File, opts Options) (*Program, []diagnostics.Record, 
 	c.run()
 	if len(c.faults) == 0 && len(c.diags) == 0 {
 		c.unreadLocals()
+		c.p.Unread, c.faults = c.faults, nil
+		diagnostics.Sort(c.p.Unread)
 	}
 	diags := append(c.faults, c.diags...)
 	diagnostics.Sort(diags)
 	return c.p, diags, c.defect
 }
 
-// collect builds the declaration table of the source set, where the checker evaluates each constant that a fixed array type writes as its length.
+// collect builds the declaration table of the source set.
 func (c *checker) collect() []diagnostics.Record {
 	t, diags := resolve.Collect(c.p.Files, c.length)
+	t.Kernel = c.kernel
 	c.p.Table = t
 	return diags
 }
 
-// unreadLocals reports each declared local variable and optional arm binding that no statement reads in a program without another fault, as Go rejects it, where loop variables, parameters, the binding a typed match arm requires, a variable that the parser names, and the binding _ may stay unread.
+// unreadLocals reports each declared local variable and optional arm variable that no statement reads.
 func (c *checker) unreadLocals() {
 	for _, b := range c.readable {
 		if t, ok := b.decl.(*syntax.VarTarget); ok && t.Implied {
@@ -286,7 +323,7 @@ func (c *checker) mustRead(b *binding) *binding {
 	return b
 }
 
-// CheckKernel collects the declarations of a kernel program and types it in silent mode under the declarations of a fixture, where a fault of the collection or of the typing is an internal error, and performs the kernel checks.
+// CheckKernel collects and types a kernel program in silent mode and performs the kernel checks.
 func CheckKernel(files []*syntax.File, opts Options) (*Program, []diagnostics.Record, error) {
 	c := newChecker(files, true)
 	c.p.Options = opts
@@ -311,7 +348,7 @@ func internal(what string, diags []diagnostics.Record) error {
 	for _, d := range diags {
 		parts = append(parts, fmt.Sprintf("%s at %s:%d:%d: %s", d.Reason, d.Path, d.Span.Start.Line, d.Span.Start.Column, d.Message))
 	}
-	return fmt.Errorf("internal error: %s: %s", what, strings.Join(parts, "; "))
+	return fmt.Errorf("internal error: %s: %s", what, strings.Join(parts, ". "))
 }
 
 func newChecker(files []*syntax.File, kernel bool) *checker {
@@ -327,6 +364,7 @@ func newChecker(files []*syntax.File, kernel bool) *checker {
 			cancellations: map[*syntax.Call]*Cancellation{},
 			constant:      map[syntax.Expr]syntax.Expr{},
 			collections:   map[syntax.Expr]*Constant{},
+			wide:          map[syntax.Expr]bool{},
 			values:        map[syntax.Node]*Constant{},
 			defaults:      map[syntax.Node]syntax.Expr{},
 			chains:        map[*syntax.Chain][]*Operation{},
@@ -335,9 +373,11 @@ func newChecker(files []*syntax.File, kernel bool) *checker {
 			narrowed:      map[syntax.Expr]bool{},
 			bindings:      map[syntax.Expr]*binding{},
 			parts:         map[*syntax.Param]bool{},
-			creates:       map[*syntax.Func]bool{},
+			members:       map[syntax.Expr]bool{},
+			extents:       map[*syntax.Func]extent{},
 			stored:        map[syntax.Expr]*binding{},
-			noop:          map[*syntax.Arm]map[string]bool{},
+			noop:          map[*syntax.Arm]map[variable]bool{},
+			cursors:       map[syntax.Node]bool{},
 			recovered:     map[*syntax.Handled][]syntax.Type{},
 			raises:        map[Node]RaiseSet{},
 			sites:         map[syntax.Expr]RaiseSet{},
@@ -357,13 +397,14 @@ func newChecker(files []*syntax.File, kernel bool) *checker {
 		live:       map[origin]bool{},
 		seen:       map[origin]bool{},
 		deadAt:     map[origin]*syntax.Arm{},
+		headerArm:  map[origin]bool{},
 		handlerArm: map[*syntax.Arm]bool{},
 		deferred:   map[syntax.Expr]deferredValue{},
 		viewing:    map[*resolve.Entry]bool{},
 	}
 }
 
-// run types every declaration, builds the call graph, infers raise sets, and performs the kernel checks, where every declaration-level constant expression is settled before a body is typed, so that a body meets each constant with its value, and the backing values of the enums are typed before those, because the display of an enum member reads them.
+// run types every declaration, infers the raise sets, and performs the kernel checks.
 func (c *checker) run() {
 	c.declarations(func(d syntax.Decl) {
 		if d, ok := d.(*syntax.Enum); ok {
@@ -377,11 +418,14 @@ func (c *checker) run() {
 			c.routine(d, c.p.Table.Of(d), d.Where().File.Module)
 		}
 	})
+	c.members()
 	c.p.Graph = &CallGraph{Nodes: c.nodes, Edges: c.edges}
 	c.domain = domainErrors(c.p.Table)
-	c.inferRaises()
-	c.reportRaises()
-	c.p.Marks = c.p.Graph.marks(c.mutating, c.entity)
+	if c.kernel {
+		c.inferRaises()
+		c.reportRaises()
+	}
+	c.p.Marks = c.p.Graph.marks(c.mutating)
 	c.transactions()
 }
 
@@ -394,30 +438,22 @@ func (c *checker) declarations(visit func(syntax.Decl)) {
 	}
 }
 
-// mutating reports whether a fixture declares a service method mutating, or whether a routine is an entity method that has a participant or whose body can change an instance of its transaction.
+// mutating reports whether a routine is an entity method that can change an instance of its transaction.
 func (c *checker) mutating(fn *syntax.Func) bool {
 	e := c.p.Table.Of(fn)
-	if e == nil || e.Owner == nil {
+	if e == nil || e.Routine != resolve.EntityMethod || fn.Body == nil {
 		return false
 	}
-	if e.Routine == resolve.EntityMethod && fn.Body != nil {
-		return c.p.declaresParticipant(fn) || c.stores(fn.Body, true)
-	}
-	return slices.Contains(c.p.Options.Mutating, strings.TrimPrefix(e.Owner.Name, "@")+"."+fn.Name)
+	return c.stores(fn.Body)
 }
 
-// reactor reports whether a service method is a reactor.
-func (c *checker) reactor(e *resolve.Entry) bool {
+// consumer reports whether a service method is a consumer.
+func (c *checker) consumer(e *resolve.Entry) bool {
 	if e == nil || e.Owner == nil {
 		return false
 	}
 	fn, ok := e.Decl.(*syntax.Func)
-	return ok && Reactor(fn)
-}
-
-// entity reports whether a fixture declares a service as an entity-type target.
-func (c *checker) entity(e *resolve.Entry) bool {
-	return slices.Contains(c.p.Options.Entities, strings.TrimPrefix(e.Name, "@"))
+	return ok && Consumer(fn)
 }
 
 // fault reports a name, type, or arity fault of the typer at a span.
@@ -449,7 +485,7 @@ func (c *checker) reportAt(n syntax.Node, reason, message string) {
 	c.report(o, o.Start, o.End, reason, message)
 }
 
-// reportName reports a kernel-check diagnostic at the first occurrence of a name in a node's origin at or after an offset.
+// reportName reports a kernel-check diagnostic at the first occurrence of a name at or after an offset.
 func (c *checker) reportName(n syntax.Node, from int, name, reason, message string) {
 	o := n.Where()
 	start, end := o.NameSpan(from, name)
@@ -464,7 +500,7 @@ func (c *checker) attach(x syntax.Expr, t syntax.Type) syntax.Type {
 	return t
 }
 
-// initializers settles the constant expressions of one top-level declaration: the value of a constant, the defaults of fields, and the defaults of parameters.
+// initializers settles the constant expressions of one top-level declaration.
 func (c *checker) initializers(d syntax.Decl) {
 	switch d := d.(type) {
 	case *syntax.Func:
@@ -492,7 +528,7 @@ func (c *checker) initializers(d syntax.Decl) {
 	}
 }
 
-// initializer types a declaration-level constant expression of a module under its declared type, in a scope that holds the parameters beside a parameter default and no other name, and reports whether it has a type, where an expression of a form that no constant expression holds is reported and not typed, and where the check that the value stands where the declared type is required is made only when asked for, because the check of a constant against a fixed array type reads its value.
+// initializer types a declaration-level constant expression of a module under its declared type.
 func (c *checker) initializer(x syntax.Expr, want syntax.Type, module string, params []*syntax.Param, assigned bool) bool {
 	if x == nil || want == nil {
 		return false
@@ -515,7 +551,7 @@ func (c *checker) initializer(x syntax.Expr, want syntax.Type, module string, pa
 	return c.TypeOf(x, sc, r, want) != nil
 }
 
-// settle evaluates a declaration-level constant expression once, rejecting a cycle of declarations that depend on each other.
+// settle evaluates a declaration-level constant expression once.
 func (c *checker) settle(n, ref syntax.Node, eval func() (value, bool)) (value, bool) {
 	switch c.settled[n] {
 	case done:
@@ -542,7 +578,7 @@ func (c *checker) settle(n, ref syntax.Node, eval func() (value, bool)) (value, 
 	return v, true
 }
 
-// global returns the value of a module constant, or nil when it has none, where the first demand for the value types the initializer under the declared type, evaluates it, fixes the dynamic array lengths of the declared type by the value, and then checks the initializer against that type.
+// global returns the value of a module constant, or nil when it has none.
 func (c *checker) global(d *syntax.Const, ref syntax.Node) *Constant {
 	t := c.p.Table
 	module := d.Where().File.Module
@@ -579,7 +615,7 @@ func (c *checker) fieldDefault(f *syntax.Field, ref syntax.Node) (value, bool) {
 	})
 }
 
-// defaulted types and evaluates the default of a field or of a parameter under its declared type and records its literal.
+// defaulted types and evaluates the default of a field or of a parameter and records its literal.
 func (c *checker) defaulted(n syntax.Node, x syntax.Expr, want syntax.Type, params []*syntax.Param) (value, bool) {
 	module := x.Where().File.Module
 	if !c.initializer(x, want, module, params, true) || c.settled[n] == failed {
@@ -610,7 +646,7 @@ func (c *checker) paramDefaults(params []*syntax.Param) {
 	}
 }
 
-// length evaluates the constant that a fixed array type of a module writes as its length, and returns the literal of its value, which is a signed integer that is not negative, or the faults of its evaluation.
+// length evaluates the constant that a fixed array type writes as its length and returns its literal.
 func (c *checker) length(t *resolve.Table, x *syntax.Name, module string) (syntax.Expr, []diagnostics.Record) {
 	c.p.Table = t
 	from := len(c.faults)
@@ -634,7 +670,7 @@ func (c *checker) length(t *resolve.Table, x *syntax.Name, module string) (synta
 	return lit, diags
 }
 
-// enumValues checks that every member of an enum carries a backing value or none does, and that the backing values share one type.
+// enumValues checks that the members of an enum all carry backing values of one type or carry none.
 func (c *checker) enumValues(d *syntax.Enum) {
 	var backing syntax.Type
 	backed := len(d.Members) > 0 && d.Members[0].Value != nil

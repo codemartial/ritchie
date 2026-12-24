@@ -13,13 +13,22 @@ import (
 	"ritchie.dev/rlr/mesh"
 )
 
-// Scope is the part of an invocation under which one routine sends its calls, with the context of the task whose body the routine runs in, which is nil outside a task and whose cancellation ends every wait under the scope.
+// Scope is the part of an invocation under which one routine sends its calls.
 type Scope struct {
-	inv *mesh.Invocation
-	ctx context.Context
+	inv    *mesh.Invocation
+	ctx    context.Context
+	copies *copies
+	local  map[UUId]Instance
+	wants  bool
+	later  []UUId
+	given  []Instance
+	stale  []UUId
 }
 
-// cancelled returns the channel that is closed when the task of the scope is cancelled, which is nil outside a task and for no scope.
+// newScope returns the scope of an invocation that holds no copy.
+func newScope(inv *mesh.Invocation) *Scope { return &Scope{inv: inv, copies: &copies{}} }
+
+// cancelled returns the channel that is closed when the task of the scope is cancelled.
 func (s *Scope) cancelled() <-chan struct{} {
 	if s == nil || s.ctx == nil {
 		return nil
@@ -27,7 +36,7 @@ func (s *Scope) cancelled() <-chan struct{} {
 	return s.ctx.Done()
 }
 
-// stopped returns the channel that is closed when the cancel signal of the caller of the invocation arrives, which is nil for no scope.
+// stopped returns the channel that is closed when the cancel signal of the caller of the invocation arrives.
 func (s *Scope) stopped() <-chan struct{} {
 	if s == nil || s.inv == nil {
 		return nil
@@ -35,7 +44,7 @@ func (s *Scope) stopped() <-chan struct{} {
 	return s.inv.Stopped()
 }
 
-// halted reports whether the cancel signal of the caller has arrived or the task of the scope is cancelled, after which the scope sends no call.
+// halted reports whether the cancel signal of the caller has arrived or the task of the scope is cancelled.
 func (s *Scope) halted() bool {
 	select {
 	case <-s.stopped():
@@ -47,7 +56,7 @@ func (s *Scope) halted() bool {
 	}
 }
 
-// Ended returns the failure of an invocation that its budget or a cancel signal has ended, as a call that the invocation does not send returns it, and nil for an invocation that still executes.
+// Ended returns the failure of an invocation that its budget or a cancel signal has ended, or nil.
 func (s *Scope) Ended(mutates bool) error {
 	if s == nil || !s.halted() {
 		return nil
@@ -58,32 +67,22 @@ func (s *Scope) Ended(mutates bool) error {
 // Invocation is the record a generated routine carries so that it can call services as part of its own invocation.
 type Invocation = *Scope
 
-// Identity returns the identity of the interaction that the invocation of the scope executes, which is empty for an invocation that cannot mutate and for no scope.
-func (s *Scope) Identity() string {
-	if s == nil || s.inv == nil {
-		return ""
-	}
-	return s.inv.Identity
-}
-
-// Cause returns the identity of the invocation that issued the invocation of the scope, which is empty for no scope.
-func (s *Scope) Cause() string {
-	if s == nil || s.inv == nil {
-		return ""
-	}
-	return s.inv.Cause
-}
-
-// Call sends one remote call and waits for its outcome, where a halted scope does not send the call and its outcome is that of a call that was not sent.
+// Call sends one remote call and waits for its outcome.
 func (s *Scope) Call(dst Locator, method string, mutates bool, args []any) ([]any, error) {
-	if s.halted() {
-		return nil, failureOf(mesh.Expired(), mutates)
-	}
-	r, _ := s.inv.Start(dst, method, mutates, args).Settle(s.inv.Stopped(), s.cancelled())
-	return r.AppResponse.Results, failureOf(r, mutates)
+	r, err := s.send(dst, mutates, mesh.Request{Method: method, Args: args})
+	return r.Results, err
 }
 
-// Task is a read that a routine sent, or the body of a reader that it started, and has not waited for, with the handler that decides how a failure ends it, where a read has a call, a body has the channel that receives its outcome and the function that cancels its context, a body that ran in place and a task that the group did not start have their outcome from the start, a task that the routine has begun to wait for is awaited, and a task that a loop sent ahead of its send is ahead until the body adopts it, and keeps a failure that it reported before as early.
+// send sends a request and returns the final response of its handler with the error that the caller receives.
+func (s *Scope) send(dst Locator, mutates bool, req mesh.Request) (mesh.AppResponse, error) {
+	if s.halted() {
+		return mesh.AppResponse{}, failureOf(mesh.Expired(), mutates)
+	}
+	r, _ := s.inv.StartRequest(dst, mutates, req).Settle(s.inv.Stopped(), s.cancelled())
+	return r.AppResponse, failureOf(r, mutates)
+}
+
+// Task is a read that a routine sent, or the body of a reader that it started, and has not waited for.
 type Task struct {
 	group     *Group
 	call      *mesh.Call
@@ -113,7 +112,7 @@ type failure struct {
 	err  error
 }
 
-// Group holds the tasks that one activation of a routine has created and has not waited for, in the order of their creation, and which the goroutine of the activation alone uses with its tasks, except for the failures that a task that ends reports under the mutex with their count and the channel that tells the activation of one, and which is failed once a task has ended with a failure that its handler does not select, after which every exit of the routine lies at or before that task and the group starts no task.
+// Group holds the tasks that one activation of a routine has created and has not waited for, in creation order.
 type Group struct {
 	scope  *Scope
 	tasks  []*Task
@@ -128,7 +127,7 @@ type Group struct {
 // Open opens the group of a routine body.
 func Open(inv Invocation) *Group { return &Group{scope: inv} }
 
-// report records, from the goroutine that ended a task, that the task ended with a failure, and tells an activation that waits.
+// report records that a task ended with a failure and tells an activation that waits.
 func (g *Group) report(t *Task, err error) {
 	g.mu.Lock()
 	g.failures = append(g.failures, failure{t, err})
@@ -143,7 +142,7 @@ func (g *Group) report(t *Task, err error) {
 	}
 }
 
-// waker returns the channel that tells the activation of a reported failure while it waits for a task beside others, which a group with one task does not need, because the failure of a task can cancel only another task.
+// waker returns the channel that tells the activation of a reported failure while it waits for a task beside others.
 func (g *Group) waker() <-chan struct{} {
 	if len(g.tasks) < 2 {
 		return nil
@@ -158,7 +157,7 @@ func (g *Group) waker() <-chan struct{} {
 	return wake
 }
 
-// sweep takes the reported failures and, for each that the handler of its task does not select, cancels the tasks created after that task, because the routine leaves at or before it and the exit cancels them, where the cancelled tasks are always the last of the group, so that each task is cancelled once, where the failure of a task that the routine has begun to wait for cancels none, because that wait takes the failure, as an outcome that an arm can select or as the exit of the routine, and where the failure of a task that is ahead is kept on the task, because the task is no read of the routine yet.
+// sweep takes the reported failures and cancels the tasks created after each task whose handler selects none.
 func (g *Group) sweep() {
 	if g.reported.Load() == 0 {
 		return
@@ -193,7 +192,7 @@ func (g *Group) sweep() {
 	}
 }
 
-// starts reports whether the group starts a new task, which it does not after a task has failed or when its scope is halted.
+// starts reports whether the group starts a new task.
 func (g *Group) starts() bool {
 	g.sweep()
 	return !g.failed && !g.scope.halted()
@@ -206,14 +205,14 @@ func (g *Group) settled(o outcome) *Task {
 	return t
 }
 
-// unsent adds to the group the task of a read or a body that the group does not start, whose outcome is that of a read that was not sent.
+// unsent adds to the group the task of a read or a body that the group does not start.
 func (g *Group) unsent() *Task {
 	t := g.settled(outcome{err: failureOf(mesh.Expired(), false)})
 	t.abandoned = true
 	return t
 }
 
-// Read sends a read and returns its task, whose response the routine has not waited for, where a group that starts no task does not send the read.
+// Read sends a read and returns its task, whose response the routine has not waited for.
 func (g *Group) Read(dst Locator, method string, args []any) *Task {
 	if !g.starts() {
 		return g.unsent()
@@ -233,7 +232,7 @@ func (g *Group) watch(t *Task) func(mesh.Response) {
 	}
 }
 
-// Run starts the body of a reader as a task of the group and returns the task, whose outcome the routine has not waited for, where a group that starts no task does not start the body.
+// Run starts the body of a reader as a task of the group and returns the task.
 func (g *Group) Run(body func(Invocation) ([]any, error)) *Task {
 	if !g.starts() {
 		return g.unsent()
@@ -243,7 +242,7 @@ func (g *Group) Run(body func(Invocation) ([]any, error)) *Task {
 	return t
 }
 
-// run starts the body of a reader on a goroutine of its own, under a scope whose context the cancellation of the task cancels, and returns its task, where the body shares no storage with the routine, so the goroutine needs no lock, and sends one outcome to a channel with room for it, so the goroutine ends whether or not the routine waits, and where a host fault of the body is contained as the fault of an entry is: its defect report is written, and the failure of the task is the Rejected! that the caller of a remote read receives when the handler of the read faults.
+// run starts the body of a reader on a goroutine of its own and returns its task.
 func (g *Group) run(body func(Invocation) ([]any, error)) *Task {
 	parent := g.scope.ctx
 	if parent == nil {
@@ -251,7 +250,7 @@ func (g *Group) run(body func(Invocation) ([]any, error)) *Task {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	t := &Task{group: g, ended: make(chan outcome, 1), cancel: cancel}
-	scope := &Scope{inv: g.scope.inv, ctx: ctx}
+	scope := &Scope{inv: g.scope.inv, ctx: ctx, copies: g.scope.copies}
 	go func() {
 		o := outcome{err: NewError(Rejected.TypeID(), nil)}
 		guarded(g.scope.inv.Contains(), func() int {
@@ -267,7 +266,7 @@ func (g *Group) run(body func(Invocation) ([]any, error)) *Task {
 	return t
 }
 
-// RunAtOnce starts the body of a reader that the routine waits for before it sends anything else, where a group that holds no other task runs the body in place under its own scope, because no task can overlap it or be cancelled by it, and returns a task that holds the outcome.
+// RunAtOnce starts the body of a reader that the routine waits for before it sends anything else.
 func (g *Group) RunAtOnce(body func(Invocation) ([]any, error)) *Task {
 	if len(g.tasks) > 0 || !g.starts() {
 		return g.Run(body)
@@ -276,10 +275,10 @@ func (g *Group) RunAtOnce(body func(Invocation) ([]any, error)) *Task {
 	return g.settled(outcome{results: results, err: err})
 }
 
-// Handle gives a task the handler of its call, which returns for a failure the results that an arm supplies, or the failure that stays: the failure itself when no arm selects it, and the exit of an arm that leaves the routine.
+// Handle gives a task the handler of its call.
 func (t *Task) Handle(handler func(error) ([]any, error)) { t.handler = handler }
 
-// exit is the failure of a task whose handler arm leaves the routine with values, which a wait of the routine turns into its return.
+// exit is the failure of a task whose handler arm leaves the routine with values.
 type exit struct{ values []any }
 
 // Error names the exit for a report, which a routine that acts on every exit does not write.
@@ -297,10 +296,10 @@ func Left(err error) ([]any, bool) {
 	return e.values, true
 }
 
-// Total records that the handler of a task selects every failure, so that the task cannot fail and a use of the results of a later task does not wait for it.
+// Total records that the handler of a task selects every failure.
 func (t *Task) Total() { t.total = true }
 
-// abandon cancels a task that the routine has not waited for and leaves it in its group, so that a wait for it takes the earlier tasks first.
+// abandon cancels a task that the routine has not waited for and leaves it in its group.
 func (t *Task) abandon() {
 	t.abandoned = true
 	switch {
@@ -312,7 +311,7 @@ func (t *Task) abandon() {
 	}
 }
 
-// before returns the first task that the group created before a task, has not waited for, and that can fail, or nil when there is none.
+// before returns the first task that can fail and that the group created before a task and has not waited for.
 func (g *Group) before(t *Task) *Task {
 	for _, e := range g.tasks {
 		if e == t {
@@ -325,7 +324,7 @@ func (g *Group) before(t *Task) *Task {
 	return nil
 }
 
-// Earlier records that the routine has begun to wait for a task, waits for every task that can fail and that the group created before the task and has not waited for, in the order of creation, and returns the first failure in that order.
+// Earlier records that the routine has begun to wait for a task.
 func (t *Task) Earlier() error {
 	t.awaited = true
 	for !t.done {
@@ -340,7 +339,7 @@ func (t *Task) Earlier() error {
 	return nil
 }
 
-// Join waits for every task that the group created before a task, in the order of creation, and then for the task, and returns the first failure in that order.
+// Join waits for every task that the group created before a task, then for the task, and returns the first failure.
 func (t *Task) Join() error {
 	if err := t.Earlier(); err != nil {
 		return err
@@ -354,7 +353,7 @@ func (t *Task) Outcome() ([]any, error) {
 	return t.results, err
 }
 
-// finish waits for the body of a task and returns its results or its failure, where a cancel signal of the caller or the cancellation of the scope of the routine cancels the body and is the failure, and where a reported failure makes the group cancel the tasks that it dooms.
+// finish waits for the body of a task and returns its results or its failure.
 func (t *Task) finish() ([]any, error) {
 	scope := t.group.scope
 	for {
@@ -373,7 +372,7 @@ func (t *Task) finish() ([]any, error) {
 	}
 }
 
-// respond waits for the response of the read of a task, where a reported failure makes the group cancel the tasks that it dooms.
+// respond waits for the response of the read of a task.
 func (t *Task) respond() mesh.Response {
 	scope := t.group.scope
 	for {
@@ -383,7 +382,7 @@ func (t *Task) respond() mesh.Response {
 	}
 }
 
-// settle waits for the outcome of a task once, takes the task out of its group, and returns its failure, where a failure that the handler of the task selects becomes the results that the handler supplies or the exit of the arm that leaves the routine.
+// settle waits for the outcome of a task once, takes the task out of its group, and returns its failure.
 func (t *Task) settle() error {
 	if t.done {
 		return t.err
@@ -430,7 +429,7 @@ func (g *Group) Cancel() {
 	g.tasks = nil
 }
 
-// Future is the value of a local that can hold the result of a read: the value itself, or the task and the position of the result that the value comes from.
+// Future is the value of a local that can hold the result of a read.
 type Future[T any] struct {
 	V    T
 	task *Task
@@ -443,7 +442,7 @@ func Ready[T any](v T) Future[T] { return Future[T]{V: v} }
 // Pending returns the future of the result of a task at a position.
 func Pending[T any](t *Task, at int) Future[T] { return Future[T]{task: t, at: at} }
 
-// Wait waits for the response that a future comes from and makes the future hold its value, copied by clone when the value shares storage, or returns the failure of the response.
+// Wait waits for the response that a future comes from and makes the future hold its value.
 func (f *Future[T]) Wait(clone func(T) T) error {
 	if f.task == nil {
 		return nil
@@ -459,7 +458,7 @@ func (f *Future[T]) Wait(clone func(T) T) error {
 	return nil
 }
 
-// Copy returns a future that a move puts into a second place, with a known value copied by clone when it shares storage.
+// Copy returns a future that a move puts into a second place.
 func (f Future[T]) Copy(clone func(T) T) Future[T] {
 	if f.task == nil && clone != nil {
 		f.V = clone(f.V)
@@ -467,7 +466,7 @@ func (f Future[T]) Copy(clone func(T) T) Future[T] {
 	return f
 }
 
-// Futures is the value of a local array whose elements can hold the results of reads: the elements, and for each element that is not known the future that it comes from.
+// Futures is the value of a local array whose elements can hold the results of reads.
 type Futures[T any] struct {
 	V       []T
 	pending []Future[T]
@@ -513,7 +512,7 @@ func (a Futures[T]) At(i int64, clone func(T) T) Future[T] {
 	return Ready(a.V[i]).Copy(clone)
 }
 
-// Wait waits for each element that is not known, in the order of the elements, and makes the array hold its values, or returns the first failure.
+// Wait waits for each element that is not known, in order, and makes the array hold its values.
 func (a *Futures[T]) Wait(clone func(T) T) error {
 	for i := range a.pending {
 		if a.pending[i].task == nil {
@@ -528,7 +527,7 @@ func (a *Futures[T]) Wait(clone func(T) T) error {
 	return nil
 }
 
-// Copy returns an array of futures that a move puts into a second place, with its known elements copied by clone when they share storage.
+// Copy returns an array of futures that a move puts into a second place.
 func (a Futures[T]) Copy(clone func(T) T) Futures[T] {
 	out := Futures[T]{V: slices.Clone(a.V), pending: slices.Clone(a.pending)}
 	if clone != nil {
@@ -539,13 +538,13 @@ func (a Futures[T]) Copy(clone func(T) T) Futures[T] {
 	return out
 }
 
-// FutureMap is the value of a local dictionary whose values can hold the results of reads: the Go map of the dictionary, which holds an entry with no value for each value that is not known, and for each such value the future that it comes from with the function that makes the entry of the value.
+// FutureMap is the value of a local dictionary whose values can hold the results of reads.
 type FutureMap[P comparable, E, V any] struct {
 	V       map[P]E
 	pending map[P]pendingEntry[E, V]
 }
 
-// pendingEntry is the future of a value of a dictionary with the function that makes the entry of the dictionary from the value.
+// pendingEntry is the future of a value of a dictionary with the function that makes its entry from the value.
 type pendingEntry[E, V any] struct {
 	future Future[V]
 	entry  func(V) E
@@ -554,7 +553,7 @@ type pendingEntry[E, V any] struct {
 // ReadyMap returns the dictionary of futures of a known dictionary.
 func ReadyMap[P comparable, E, V any](m map[P]E) FutureMap[P, E, V] { return FutureMap[P, E, V]{V: m} }
 
-// EntryOfKeyed returns the function that makes the entry stored under the projected key p from a value, retaining the key value of an entry already there.
+// EntryOfKeyed returns the function that makes the entry stored under the projected key p from a value.
 func EntryOfKeyed[P comparable, K, V any](m map[P]Keyed[K, V], p P, k K) func(V) Keyed[K, V] {
 	if entry, found := m[p]; found {
 		k = entry.Key
@@ -580,7 +579,7 @@ func (d *FutureMap[P, E, V]) Set(p P, f Future[V], entry func(V) E) {
 	}
 }
 
-// At returns the future of the value under a key that the caller has checked, where known is the value that the entry of the key holds.
+// At returns the future of the value under a key that the caller has checked.
 func (d FutureMap[P, E, V]) At(p P, known V, clone func(V) V) Future[V] {
 	if e, ok := d.pending[p]; ok {
 		return e.future
@@ -588,7 +587,7 @@ func (d FutureMap[P, E, V]) At(p P, known V, clone func(V) V) Future[V] {
 	return Ready(known).Copy(clone)
 }
 
-// Wait waits for each value that is not known and makes the dictionary hold its values, or returns the first failure, which is the failure of the read that the routine created first, because the wait for a future takes every earlier read first.
+// Wait waits for each value that is not known and makes the dictionary hold its values, or returns the first failure.
 func (d *FutureMap[P, E, V]) Wait(clone func(V) V) error {
 	for p, e := range d.pending {
 		if err := e.future.Wait(clone); err != nil {

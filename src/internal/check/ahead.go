@@ -10,7 +10,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// Ahead is the entry of an iterator loop in the table of loops whose reads run ahead, which gives each send that is dispatched ahead, each declaration and store of the body that computes what those sends need, and each match whose arm the walk ahead selects its number in the order of the body, where a declaration without a value has the number zero and Vars reports whether the walk ahead reads the loop variables.
+// Ahead is the entry of an iterator loop in the table of loops whose reads run ahead.
 type Ahead struct {
 	Sends   map[*syntax.Send]int
 	Values  map[syntax.Stmt]int
@@ -18,7 +18,7 @@ type Ahead struct {
 	Vars    bool
 }
 
-// RunAhead returns the table of the iterator loops whose reads run ahead, which holds a loop when its body holds no effect and at least one send whose arguments, arm values, and enclosing branch conditions are fixed early.
+// RunAhead returns the table of the iterator loops whose reads run ahead.
 func (p *Program) RunAhead() map[*syntax.IterFor]*Ahead {
 	table := map[*syntax.IterFor]*Ahead{}
 	pure := p.pure()
@@ -43,7 +43,7 @@ func (p *Program) RunAhead() map[*syntax.IterFor]*Ahead {
 	return table
 }
 
-// pure returns the routines whose call yields a value that depends on its arguments alone and always ends: a routine whose body holds no loop without an iterator and calls only built-ins that yield a value and are neither an effect nor an impurity root, and routines that are pure, so that no routine of a call cycle is pure.
+// pure returns the routines whose call yields a value that depends on its arguments alone and always ends.
 func (p *Program) pure() map[Node]bool {
 	out := map[Node]bool{}
 	for changed := true; changed; {
@@ -76,7 +76,7 @@ func computes(r *builtin.Row) bool {
 	return !r.Effect && !r.Standalone && !r.ResultNone && !r.Ref
 }
 
-// lead is the analysis of one iterator loop, which holds the declarations and the stored variables of its body, whether the body stores self, which locals of the body and whether the loop variables are fixed early, and what the walk of the body met under branch conditions that are fixed early and outside every nested loop, in the order of the body.
+// lead is the analysis of one iterator loop.
 type lead struct {
 	p        *Program
 	loop     *syntax.IterFor
@@ -85,11 +85,10 @@ type lead struct {
 	stored   map[syntax.Node]bool
 	self     bool
 	fixed    map[syntax.Node]bool
-	vars     bool
 	met      []met
 }
 
-// met is one statement, send, or exit that the walk of a loop body met, with the matches that enclose it, where a statement that stores a value to a local has the declaration of the local and the value.
+// met is one statement, send, or exit that the walk of a loop body met, with the matches that enclose it.
 type met struct {
 	node  syntax.Node
 	decl  syntax.Node
@@ -97,7 +96,7 @@ type met struct {
 	under []*syntax.Match
 }
 
-// root returns the declaration of the local that a path of field and index selections starts at, or nil, and whether the path starts at self.
+// root returns the declaration of the local that a selection path starts at, and whether the path starts at self.
 func (p *Program) root(x syntax.Expr) (syntax.Node, bool) {
 	for {
 		switch y := x.(type) {
@@ -165,7 +164,8 @@ func (l *lead) analyze() *Ahead {
 		return nil
 	}
 	source, self := p.root(l.loop.Source)
-	l.vars = !l.stored[l.loop] && !(self && l.self) && !(source != nil && l.stored[source])
+	l.declared[l.loop] = true
+	l.fixed[l.loop] = !(self && l.self) && !(source != nil && l.stored[source])
 	for d, part := range changed {
 		if part {
 			delete(l.fixed, d)
@@ -177,7 +177,7 @@ func (l *lead) analyze() *Ahead {
 	return l.table()
 }
 
-// simple returns the declaration of the local that a statement stores one value to as a whole, and the value, which is nil for a declaration without one, or no declaration for any other statement.
+// simple returns the declaration of the local that a statement stores one value to as a whole, and the value.
 func (l *lead) simple(s syntax.Stmt) (syntax.Node, syntax.Expr) {
 	switch s := s.(type) {
 	case *syntax.VarDecl:
@@ -196,7 +196,7 @@ func (l *lead) simple(s syntax.Stmt) (syntax.Node, syntax.Expr) {
 	return nil, nil
 }
 
-// settle removes from the locals that are fixed early each local that a statement list stores a value to that is not fixed early, or stores under a branch condition that is not fixed early or in a nested loop, which fixed reports for the list, and reports whether it removed one.
+// settle removes each local that a statement list stores late from the locals fixed early, and reports a removal.
 func (l *lead) settle(stmts []syntax.Stmt, fixed bool) bool {
 	changed := false
 	drop := func(d syntax.Node) {
@@ -251,7 +251,7 @@ func stmtsOf(s syntax.Stmt) []syntax.Stmt {
 	return []syntax.Stmt{s}
 }
 
-// selects reports whether a match selects its arm by conditions that are fixed early: a match without a subject or over a value, whose arms are case arms and one any arm, and whose subject and candidates are fixed early.
+// selects reports whether a match selects its arm by conditions that are fixed early.
 func (l *lead) selects(s *syntax.Match) bool {
 	if s.Subject != nil && (len(s.Arms) == 1 && s.Arms[0].Kind == syntax.AnyArm || !l.fixedValue(s.Subject)) {
 		return false
@@ -267,7 +267,7 @@ func (l *lead) selects(s *syntax.Match) bool {
 	return true
 }
 
-// fixedValue reports whether a value is fixed early: a literal, a variable that the body does not store, a loop variable or a local of the body that is fixed early, or the result of an operation without an effect, without a wait, and without an impurity root over values that are fixed early, where no operand is a place that its operation consumes, because the operation would change, ahead of the iterations in front of it, storage that those iterations read.
+// fixedValue reports whether a value is fixed early.
 func (l *lead) fixedValue(x syntax.Expr) bool {
 	p := l.p
 	if _, ok := p.placeOf(x); ok && p.Modes.Of(x) == Consume {
@@ -289,8 +289,6 @@ func (l *lead) fixedValue(x syntax.Expr) bool {
 			return false
 		case d == nil:
 			return true
-		case d == l.loop:
-			return l.vars
 		case l.declared[d]:
 			return l.fixed[d]
 		}
@@ -323,7 +321,7 @@ func (l *lead) fixedValue(x syntax.Expr) bool {
 	return false
 }
 
-// computed reports whether a call is an operation whose result depends on its operands alone: a call of a built-in that computes, or of a pure routine that is no method on a receiver.
+// computed reports whether a call is an operation whose result depends on its operands alone.
 func (l *lead) computed(x syntax.Expr) bool {
 	k := l.p.callees[x]
 	switch {
@@ -335,7 +333,7 @@ func (l *lead) computed(x syntax.Expr) bool {
 	return k.fn != nil && k.kind != syntax.StructMethod && l.pure[Node{Func: k.fn}]
 }
 
-// walk records what a statement list holds under branch conditions that are fixed early and outside every nested loop: each statement that stores a value to a local that is fixed early, each match that selects, each send whose arguments and arm values are fixed early, and each exit, with the matches that enclose it.
+// walk records what a statement list holds under branch conditions that are fixed early and outside every nested loop.
 func (l *lead) walk(stmts []syntax.Stmt, under []*syntax.Match) {
 	for _, s := range stmts {
 		var own []syntax.Expr
@@ -405,9 +403,9 @@ func (l *lead) sent(x *syntax.Send) bool {
 	})
 }
 
-// table returns the entry of the loop from what the walk met, or nil when the walk met no send, where the entry holds the sends, the statements that store to a local of the body that a send, a match of the entry, or another such statement reads, and the matches that enclose a send, an exit, or such a statement.
+// table returns the entry of the loop from what the walk met, or nil when the walk met no send.
 func (l *lead) table() *Ahead {
-	a := &Ahead{Sends: map[*syntax.Send]int{}, Values: map[syntax.Stmt]int{}, Matches: map[*syntax.Match]int{}, Vars: l.vars}
+	a := &Ahead{Sends: map[*syntax.Send]int{}, Values: map[syntax.Stmt]int{}, Matches: map[*syntax.Match]int{}, Vars: l.fixed[l.loop]}
 	need := map[syntax.Node]bool{}
 	reads := func(x syntax.Node) {
 		if x == nil {

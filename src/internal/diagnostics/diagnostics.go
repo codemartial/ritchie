@@ -69,6 +69,7 @@ const (
 	CallUnknownFunction        = "call.unknown-function"
 	CallReceiverKind           = "call.receiver-kind"
 	MethodReceiverNotOwned     = "method.receiver-not-owned"
+	EntityExcludedOperation    = "entity.excluded-operation"
 	MethodDuplicateDeclaration = "method.duplicate-declaration"
 	MemberUnknown              = "member.unknown"
 	MemberDuplicateDeclaration = "member.duplicate-declaration"
@@ -201,40 +202,35 @@ func Code(text string) string {
 	return strconv.Quote(text)
 }
 
-// sentenceLine puts one line in sentence form, splitting clauses, rewriting words, and capitalizing only in the prose around the code tokens that Code quotes, so that every code token keeps the exact text the source gives it.
+// sentenceLine puts one line in sentence form and keeps the exact text of every code token.
 func sentenceLine(message string) string {
-	var parts []string
-	for _, clause := range clauses(message) {
-		segs := segments(strings.TrimSpace(clause))
-		if len(segs) == 0 {
+	segs := segments(strings.TrimSpace(message))
+	if len(segs) == 0 {
+		return ""
+	}
+	if first := &segs[0]; !first.code && strings.HasPrefix(first.text, "expected ") {
+		first.text = "add " + strings.TrimPrefix(first.text, "expected ")
+	}
+	var out strings.Builder
+	for i, seg := range segs {
+		if seg.code {
+			out.WriteString(seg.text)
 			continue
 		}
-		if first := &segs[0]; !first.code && strings.HasPrefix(first.text, "expected ") {
-			first.text = "add " + strings.TrimPrefix(first.text, "expected ")
-		}
-		var out strings.Builder
-		for i, seg := range segs {
-			if seg.code {
-				out.WriteString(seg.text)
-				continue
+		text := prose.Replace(seg.text)
+		if i == 0 {
+			r, size := utf8.DecodeRuneInString(text)
+			if unicode.IsLower(r) {
+				text = string(unicode.ToUpper(r)) + text[size:]
 			}
-			text := prose.Replace(seg.text)
-			if i == 0 {
-				r, size := utf8.DecodeRuneInString(text)
-				if unicode.IsLower(r) {
-					text = string(unicode.ToUpper(r)) + text[size:]
-				}
-			}
-			out.WriteString(text)
 		}
-		part := out.String()
-		last := segs[len(segs)-1]
-		if last.code || !strings.ContainsAny(part[len(part)-1:], ".!?") {
-			part += "."
-		}
-		parts = append(parts, part)
+		out.WriteString(text)
 	}
-	return strings.Join(parts, " ")
+	line := out.String()
+	if last := segs[len(segs)-1]; last.code || !strings.ContainsAny(line[len(line)-1:], ".!?") {
+		line += "."
+	}
+	return line
 }
 
 var prose = strings.NewReplacer(
@@ -254,26 +250,26 @@ type segment struct {
 	code bool
 }
 
-// segments splits a clause into prose runs and the quoted code tokens that Code writes.
-func segments(clause string) []segment {
+// segments splits a line into prose runs and the quoted code tokens that Code writes.
+func segments(line string) []segment {
 	var out []segment
-	for clause != "" {
-		i := strings.IndexByte(clause, '"')
+	for line != "" {
+		i := strings.IndexByte(line, '"')
 		if i < 0 {
-			out = append(out, segment{text: clause})
+			out = append(out, segment{text: line})
 			break
 		}
 		if i > 0 {
-			out = append(out, segment{text: clause[:i]})
+			out = append(out, segment{text: line[:i]})
 		}
-		n := quoted(clause[i:])
-		out = append(out, segment{text: clause[i : i+n], code: true})
-		clause = clause[i+n:]
+		n := quoted(line[i:])
+		out = append(out, segment{text: line[i : i+n], code: true})
+		line = line[i+n:]
 	}
 	return out
 }
 
-// quoted returns the length of the Go-quoted string at the start of text, or the rest of the text when the quote does not close.
+// quoted returns the length of the Go-quoted string at the start of text.
 func quoted(text string) int {
 	for i := 1; i < len(text); i++ {
 		switch text[i] {
@@ -284,23 +280,6 @@ func quoted(text string) int {
 		}
 	}
 	return len(text)
-}
-
-// clauses splits a line at each clause separator outside a code token.
-func clauses(line string) []string {
-	var out []string
-	from := 0
-	for i := 0; i < len(line); i++ {
-		switch {
-		case line[i] == '"':
-			i += quoted(line[i:]) - 1
-		case strings.HasPrefix(line[i:], "; "):
-			out = append(out, line[from:i])
-			from = i + 2
-			i++
-		}
-	}
-	return append(out, line[from:])
 }
 
 func Sort(records []Record) {

@@ -34,10 +34,10 @@ main() {
     Timers~>Reminder.cancel(2)
     $Pulse p = create $Pulse { name: "clock" }
     Timers~>Beat { name: "clock" } every 50ms
-    for p.beats() < 3 {
+    for $Pulse[p.id].beats() < 3 {
         r::Clock.sleep(10ms)
     }
     // Three more periods pass without a beat.
     r::Clock.sleep(150ms)
-    print(f"beats: {p.beats()}")
+    print(f"beats: {$Pulse[p.id].beats()}")
 }

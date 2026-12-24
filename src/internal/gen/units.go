@@ -17,7 +17,7 @@ import (
 
 const invocation = "inv"
 
-// Options are the build inputs of one generation, where Publication and Publications are the publication of the root modules and of each dependency module, Route is the module component of the routes of a program without modules, and EveryCopy reports whether the test facility asks for every copy, which withholds the table of operand modes.
+// Options are the build inputs of one generation.
 type Options struct {
 	Main         *syntax.Func
 	Publication  string
@@ -26,7 +26,7 @@ type Options struct {
 	EveryCopy    bool
 }
 
-// Unit is one resident unit of the application with its methods in declaration order and the units its methods call, where the field Entity, Query, or Stream holds the declaration of a unit of that kind and a service has none of the three.
+// Unit is one resident unit of the application with its methods in declaration order and the units its methods call.
 type Unit struct {
 	Locator rlr.Locator
 	Module  string
@@ -46,10 +46,9 @@ type Inventory struct {
 	EntryCalls []rlr.Locator
 }
 
-// Units derives the inventory of a checked kernel program: one unit per service declaration and per entity declaration of the modules that the root modules reach, one call per unit that a method reaches through the local routines it calls.
+// Units derives the inventory of a checked kernel program.
 func Units(p *check.Program, opts Options) Inventory {
-	e := &emitter{p: p, t: p.Table, opts: opts}
-	return e.inventory()
+	return (&program{}).emitter(p, opts, mainHome).inventory()
 }
 
 // inventory derives the inventory of the program being generated.
@@ -115,7 +114,7 @@ func (e *emitter) inventory() Inventory {
 	return inv
 }
 
-// closure returns the modules that the root modules reach, where a root module is one that no dependency publication supplies.
+// closure returns the modules that the root modules reach.
 func (e *emitter) closure() map[string]bool {
 	reached := map[string]bool{}
 	var visit func(string)
@@ -136,7 +135,7 @@ func (e *emitter) closure() map[string]bool {
 	return reached
 }
 
-// reached returns the Locators of the services and entities that the routines call, directly or through the local routines they call, in order of first call, where a creation, a lookup, and a get-or-create call the unit of their entity.
+// reached returns the Locators of the services and entities that the routines call.
 func (e *emitter) reached(roots []*syntax.Func) []rlr.Locator {
 	var out []rlr.Locator
 	seen := map[*resolve.Entry]bool{}
@@ -211,7 +210,7 @@ func (e *emitter) unitMethod(fn *syntax.Func) bool {
 
 var unitOperation = &syntax.Func{}
 
-// remote reports whether a call of a callee from the routine crosses a unit boundary, which holds for a service method, for a creation, a lookup, or a get-or-create, whose callee is unitOperation because the unit of the entity serves it and no declared method does, and for a method of an entity unless the routine is itself a method of an entity, whose calls of methods of its entity execute in its own transaction.
+// remote reports whether a call of a callee from the routine crosses a unit boundary.
 func (f *fn) remote(callee *syntax.Func) bool {
 	switch {
 	case callee == nil:
@@ -229,7 +228,7 @@ func (f *fn) remote(callee *syntax.Func) bool {
 	return en.Routine == resolve.ServiceMethod
 }
 
-// locatorOf returns the Locator of a service, which identifies the service by its publication, its module, and its name.
+// locatorOf returns the Locator of a service.
 func (e *emitter) locatorOf(en *resolve.Entry) rlr.Locator {
 	publication, dependency := e.opts.Publications[en.Module]
 	if !dependency {
@@ -243,7 +242,7 @@ func locator(l rlr.Locator) string {
 	return fmt.Sprintf("rlr.Locator{Publication: %q, Module: %q, Unit: %q}", l.Publication, l.Module, l.Unit)
 }
 
-// serviceCall writes a call of a service method whose response the caller obtains at the call: a dispatch of the copied arguments by the Locator of the service.
+// serviceCall writes a call of a service method whose response the caller obtains at the call.
 func (f *fn) serviceCall(x *syntax.ServiceCall, keep bool) attempt {
 	callee := f.e.p.CalleeOf(x).Func()
 	results := f.e.p.Results(x)
@@ -265,7 +264,7 @@ func (f *fn) serviceCall(x *syntax.ServiceCall, keep bool) attempt {
 	return a
 }
 
-// application writes the application of a program with resident units and the main function, which starts the units on the installed target and runs the entry as their client.
+// application writes the application of a program with resident units and the main function.
 func (e *emitter) application(out *strings.Builder, inv Inventory) {
 	main := "nil"
 	module := ""
@@ -278,35 +277,39 @@ func (e *emitter) application(out *strings.Builder, inv Inventory) {
 	} else {
 		out.WriteString("func main() {\nrlr.Start(application())\n}\n\n")
 	}
-	fmt.Fprintf(out, "func application() rlr.Application {\nreturn rlr.Application{Module: %q, Main: %s, Gated: %t, Units: []rlr.UnitSpec{\n", module, main, e.gated())
+	fmt.Fprintf(out, "func application() rlr.Application {\nreturn rlr.Application{Module: %q, Main: %s, Gated: %t, Units: rlr.Units([]func() rlr.UnitSpec{\n", module, main, e.gated())
 	for _, u := range inv.Units {
-		if u.Entity != nil {
-			e.entityUnit(out, u)
-			continue
-		}
-		if u.Query != nil {
-			fmt.Fprintf(out, "{Locator: %s, Module: %q, Kind: \"query\", Route: %q, Methods: %s.Operations()},\n", locator(u.Locator), u.Module, u.Route, queryVar(u.Query))
-			continue
-		}
-		if u.Stream != nil {
-			e.streamUnit(out, u)
-			continue
-		}
+		fmt.Fprintf(out, "%s,\n", unitName(u.Module, u.Name))
+	}
+	out.WriteString("})}\n}\n\n")
+}
+
+// unit writes the function that returns the specification of one unit of the application.
+func (e *emitter) unit(u *Unit) {
+	var out strings.Builder
+	switch {
+	case u.Entity != nil:
+		e.entityUnit(&out, u)
+	case u.Query != nil:
+		fmt.Fprintf(&out, "{Locator: %s, Module: %q, Kind: \"query\", Route: %q, Methods: %s.Operations()}", locator(u.Locator), u.Module, u.Route, queryVar(u.Query))
+	case u.Stream != nil:
+		e.streamUnit(&out, u)
+	default:
 		calls := make([]string, len(u.Calls))
 		for i, c := range u.Calls {
 			calls[i] = locator(c)
 		}
-		fmt.Fprintf(out, "{Locator: %s, Module: %q, Kind: \"service\", Route: %q, Calls: []rlr.Locator{%s}, Methods: []rlr.Method{\n", locator(u.Locator), u.Module, u.Route, strings.Join(calls, ", "))
+		fmt.Fprintf(&out, "{Locator: %s, Module: %q, Kind: \"service\", Route: %q, Calls: []rlr.Locator{%s}, Methods: []rlr.Method{\n", locator(u.Locator), u.Module, u.Route, strings.Join(calls, ", "))
 		for _, m := range u.Methods {
-			e.method(out, m, nil)
-			e.accepting(out, m)
+			e.method(&out, m, nil)
+			e.accepting(&out, m)
 		}
-		out.WriteString("}},\n")
+		out.WriteString("}}")
 	}
-	out.WriteString("}}\n}\n\n")
+	fmt.Fprintf(&e.decls, "//go:noinline\nfunc %s() rlr.UnitSpec {\nreturn rlr.UnitSpec%s\n}\n\n", unitName(u.Module, u.Name), out.String())
 }
 
-// wiring writes the main function of a program that declares an entity, a stream, or a reactor, which opens the store of the program with the lines that state its declarations, binds each unit of the application to the store, with the event log of the stream unit as the log that the entity units append to, and arranges that a program that does not serve closes the store after its work has ended, where a step that fails before the start ends the process with status 2.
+// wiring writes the main function of a program that declares an entity, a stream, or a consumer.
 func (e *emitter) wiring(out *strings.Builder) {
 	lines := e.entityLines()
 	for _, en := range e.streams() {
@@ -317,77 +320,90 @@ func (e *emitter) wiring(out *strings.Builder) {
 	out.WriteString("func main() {\napp := application()\n")
 	out.WriteString("prepared := func(step string, err error) {\nif err != nil {\nos.Stderr.WriteString(\"ritchie runtime: cannot \" + step + \": \" + err.Error() + \"\\n\")\nos.Exit(2)\n}\n}\n")
 	fmt.Fprintf(out, "path := rlr.DataPath(%q)\nst, err := store.Open(path, %#v)\nprepared(\"open the data of the program at \"+path, err)\n", e.opts.Route, lines)
-	out.WriteString("app.Replies = entity.Replies(st)\nlog, err := stream.Bind(st, &app)\nprepared(\"prepare the event log\", err)\n")
-	e.consumers(out)
+	out.WriteString("log, err := stream.Bind(st, &app)\nprepared(\"prepare the event log\", err)\n")
+	e.connect(out)
 	e.opened(out)
-	for _, d := range e.queries() {
-		fmt.Fprintf(out, "%s.Open(st)\n", queryVar(e.t.Of(d)))
+	if queries := e.queries(); len(queries) > 0 {
+		out.WriteString("for _, query := range []*view.Unit{\n")
+		for _, d := range queries {
+			fmt.Fprintf(out, "%s,\n", queryVar(e.t.Of(d)))
+		}
+		out.WriteString("} {\nquery.Open(st)\n}\n")
 	}
+	out.WriteString("log.Dispatch(&app)\n")
 	out.WriteString("app.Close = func() {\nlog.Stop()\nif err := st.Close(); err != nil {\nos.Stderr.WriteString(\"ritchie runtime: cannot close the data of the program at \" + path + \": \" + err.Error() + \"\\n\")\n}\n}\n")
 	out.WriteString("rlr.Start(app)\n}\n\n")
 }
 
-// method writes the published form of one method of a unit: its parameters, its invocation over boxed arguments, and its codec, which a reactor does not have, because the event log alone invokes it, where the decoder evaluates each default as an expression, so that every invocation receives its own copy of an aggregate default, and where the invocation of a method of an entity executes on the instance that its first argument identifies.
+// method writes the published form of one method of a unit.
 func (e *emitter) method(out *strings.Builder, m *syntax.Func, entity *resolve.Entry) {
 	e.at = m
-	var names, flags, args, declared, cases, vals []string
-	defaulted := false
+	var args, params []string
 	for i, p := range m.Params {
 		t := e.t.Type(p.Type)
-		g := e.goType(t)
-		names = append(names, strconv.Quote(p.Name))
-		args = append(args, fmt.Sprintf("args[%d].(%s)", i, g))
-		v := fmt.Sprintf("v%d", i)
-		vals = append(vals, v)
-		declaration := fmt.Sprintf("var %s %s", v, g)
+		args = append(args, fmt.Sprintf("args[%d].(%s)", i, e.goType(t)))
+		if check.Consumer(m) {
+			continue
+		}
+		param := fmt.Sprintf("{Name: %q, Decode: %s", p.Name, e.anyDecoder(t))
 		if p.Default != nil {
 			f := &fn{e: e, out: &strings.Builder{}, module: m.Where().File.Module}
 			f.push()
 			value := f.values([]syntax.Expr{p.Default}, []syntax.Type{t})[0]
-			declaration = f.out.String() + declaration + " = " + value
-			defaulted = true
+			param += fmt.Sprintf(", Default: func() any {\n%svar v %s = %s\nreturn v\n}", f.out.String(), e.goType(t), value)
 		}
-		declared = append(declared, declaration)
-		flags = append(flags, strconv.FormatBool(p.Default != nil))
-		if !check.Reactor(m) {
-			cases = append(cases, fmt.Sprintf("case %d:\n%s, err = %s(in)", i, v, e.decoder(t)))
-		}
+		params = append(params, "rlr.Param"+param+"}")
 	}
-	results := resultNames(len(m.Results))
-	var encoded, decoded, declaredResults []string
-	for i, r := range m.Results {
-		t := e.t.Type(r)
-		declaredResults = append(declaredResults, fmt.Sprintf("var %s %s", results[i], e.goType(t)))
-		encoded = append(encoded, e.display(t, fmt.Sprintf("results[%d].(%s)", i, e.goType(t))))
-		decoded = append(decoded, fmt.Sprintf("case %d:\nr%d, err = %s(in)", i, i, e.decoder(t)))
-	}
-	call := e.funcName(m) + "(" + strings.Join(append([]string{invocation}, args...), ", ") + ")"
-	optional := "nil"
-	if defaulted {
-		optional = "[]bool{" + strings.Join(flags, ", ") + "}"
-	}
-	fmt.Fprintf(out, "{Name: %q, Mutates: %t, Private: %t,\n", m.Name, e.p.Marks.Mutates(m), check.Reactor(m))
+	fmt.Fprintf(out, "{Name: %q, Mutates: %t, Private: %t,\n", m.Name, e.p.Marks.Mutates(m), check.Consumer(m))
 	if entity != nil {
-		fmt.Fprintf(out, "Invoke: func(inv rlr.Invocation, args []any) ([]any, error) {\n%s\n},\n", e.entityMethod(entity, m))
+		body := fmt.Sprintf("func(inv rlr.Invocation, args []any) ([]any, error) {\n%s\n}", e.entityMethod(entity, m))
+		if e.reader(m) {
+			name := readerName(entity.Module, entity.Name, m.Name)
+			fmt.Fprintf(&e.decls, "//go:noinline\nfunc %s%s\n\n", name, strings.TrimPrefix(body, "func"))
+			body = name
+		}
+		fmt.Fprintf(out, "Invoke: %s,\n", body)
 	} else {
-		fmt.Fprintf(out, "Invoke: func(inv rlr.Invocation, args []any) ([]any, error) {\n%s := %s\nif err != nil {\nreturn nil, err\n}\nreturn []any{%s}, nil\n},\n",
-			strings.Join(append(results, "err"), ", "), call, strings.Join(results, ", "))
+		results := resultNames(len(m.Results))
+		fmt.Fprintf(out, "Invoke: func(inv rlr.Invocation, args []any) ([]any, error) {\n%s := %s(%s)\nif err != nil {\nreturn nil, err\n}\nreturn []any{%s}, nil\n},\n",
+			strings.Join(append(results, "err"), ", "), e.funcName(m), strings.Join(append([]string{invocation}, args...), ", "), strings.Join(results, ", "))
 	}
-	if check.Reactor(m) {
+	if check.Consumer(m) {
 		out.WriteString("},\n")
 		return
 	}
-	fmt.Fprintf(out, "Decode: func(in *rlr.Tokens) ([]any, error) {\n%s\nerr := rlr.DecodeObject(in, []string{%s}, %s, func(i int) (err error) {\nswitch i {\n%s\n}\nreturn err\n})\nif err != nil {\nreturn nil, err\n}\nreturn []any{%s}, nil\n},\n",
-		strings.Join(declared, "\n"), strings.Join(names, ", "), optional, strings.Join(cases, "\n"), strings.Join(vals, ", "))
-	fmt.Fprintf(out, "Encode: func(results []any) []any {\nreturn []any{%s}\n},\n", strings.Join(encoded, ", "))
-	if len(results) > 0 {
-		fmt.Fprintf(out, "Results: func(in *rlr.Tokens) ([]any, error) {\n%s\nerr := rlr.DecodeResults(in, %d, func(i int) (err error) {\nswitch i {\n%s\n}\nreturn err\n})\nif err != nil {\nreturn nil, err\n}\nreturn []any{%s}, nil\n},\n",
-			strings.Join(declaredResults, "\n"), len(results), strings.Join(decoded, "\n"), strings.Join(results, ", "))
+	form, decode := e.resultCodec(m)
+	fmt.Fprintf(out, "Decode: rlr.Params(%s),\nEncode: %s,\n", strings.Join(params, ", "), form)
+	if decode != "nil" {
+		fmt.Fprintf(out, "Results: %s,\n", decode)
 	}
 	out.WriteString("},\n")
 }
 
-// persistent reports whether the program declares an entity, a stream, or a reactor, for which the generated program opens the store.
+// anyDecoder returns the Go decoder of the JSON form of a boundary value of a type, whose result is an any.
+func (e *emitter) anyDecoder(t syntax.Type) string {
+	return "rlr.Boxed[" + e.goType(t) + "](" + e.decoder(t) + ")"
+}
+
+// resultCodec returns the Go functions that encode and decode the results of a method.
+func (e *emitter) resultCodec(m *syntax.Func) (form, decode string) {
+	var forms, decoders []string
+	for _, r := range m.Results {
+		t := e.t.Type(r)
+		shown := "nil"
+		if !e.plainDisplay(t) {
+			shown = "rlr.Shown(" + e.embedFn(t) + ")"
+		}
+		forms = append(forms, shown)
+		decoders = append(decoders, e.anyDecoder(t))
+	}
+	if len(decoders) == 0 {
+		return "rlr.Forms()", "nil"
+	}
+	return "rlr.Forms(" + strings.Join(forms, ", ") + ")", "rlr.Returned(" + strings.Join(decoders, ", ") + ")"
+}
+
+// persistent reports whether the program declares an entity, a stream, or a consumer.
 func (e *emitter) persistent() bool {
 	return len(e.entities())+len(e.streams()) > 0
 }
@@ -446,10 +462,10 @@ func (e *emitter) decoder(t syntax.Type) string {
 	return "nil"
 }
 
-// structDecoder returns the name of the Go function that decodes the JSON object of a struct value, every field of which the object holds, reading each field as the text reaches it and writing the function once per struct so that a recursive struct decodes through it.
+// structDecoder returns the name of the Go function that decodes the JSON object of a struct value.
 func (e *emitter) structDecoder(en *resolve.Entry) string {
 	g := typeName(en.Module, en.Name)
-	name := decoderName(en.Module, en.Name)
+	name := decoderName(e.home, en.Module, en.Name)
 	if e.decoding[en] {
 		return name
 	}

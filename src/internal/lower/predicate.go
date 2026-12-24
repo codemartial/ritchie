@@ -99,7 +99,7 @@ func reads(n syntax.Node, local string) bool {
 	return found
 }
 
-// nestArms lays out lowered arms, and the first arm whose candidates have a prelude, and every arm after it, move into a nested match inside an any arm, after that prelude.
+// nestArms lays out lowered arms and moves the arms from the first one with a prelude into a nested match.
 func nestArms(o syntax.Origin, subject func() syntax.Expr, arms []loweredArm) []*syntax.Arm {
 	var out []*syntax.Arm
 	for i, a := range arms {
@@ -140,7 +140,7 @@ func (l *lowerer) arm(arm *syntax.Arm, convert func(syntax.Expr) syntax.Expr) lo
 	return loweredArm{arm: out, pre: pre}
 }
 
-// hasPrelude reports whether lowering an expression hoists statements: it contains a form that a rewrite turns into a match.
+// hasPrelude reports whether lowering an expression hoists statements.
 func hasPrelude(x syntax.Expr) bool {
 	found := false
 	syntax.Inspect(x, func(n syntax.Node) bool {
@@ -161,7 +161,7 @@ func isBool(t syntax.Type) bool {
 	return ok && n.Module == "" && n.Name == "Bool"
 }
 
-// armType returns the type of an arm as the kernel program writes it, where the name of an event in a match on a value of a stream becomes the type of the event.
+// armType returns the type of an arm as the kernel program writes it.
 func (l *lowerer) armType(arm *syntax.Arm) syntax.Type {
 	if t := l.p.Table.Type(arm.Type); syntax.EventType(t) && !syntax.EventType(arm.Type) {
 		return written(t, l.module, arm.Type.Where())

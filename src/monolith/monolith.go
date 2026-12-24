@@ -21,10 +21,10 @@ type UnitConfig struct {
 // Config is the configuration of a target.
 type Config struct {
 	Capacity int
-
-	Reserve time.Duration
-	Sink    mesh.Sink
-	Units   map[mesh.Locator]UnitConfig
+	Budget   time.Duration
+	HopLoss  time.Duration
+	Sink     mesh.Sink
+	Units    map[mesh.Locator]UnitConfig
 }
 
 // New is the target under the production configuration.
@@ -32,11 +32,12 @@ func New(units []mesh.Hosted) mesh.Realization { return Start(Config{}, units) }
 
 // Target hosts the units of one application.
 type Target struct {
-	units map[mesh.Locator]*unit
-	sink  mesh.Sink
+	units      map[mesh.Locator]*unit
+	sink       mesh.Sink
+	allocation mesh.Allocation
 }
 
-// Start constructs every unit.
+// Start constructs every unit and takes a budget or a hop loss that cfg omits from the environment.
 func Start(cfg Config, units []mesh.Hosted) *Target {
 	if cfg.Capacity <= 0 {
 		cfg.Capacity = DefaultCapacity
@@ -44,9 +45,22 @@ func Start(cfg Config, units []mesh.Hosted) *Target {
 	if cfg.Sink == nil {
 		cfg.Sink = discard{}
 	}
-	t := &Target{units: make(map[mesh.Locator]*unit, len(units)), sink: cfg.Sink}
+	for _, p := range []struct {
+		value    *time.Duration
+		env      string
+		fallback time.Duration
+	}{{&cfg.Budget, mesh.EntryBudgetEnv, mesh.DefaultBudget}, {&cfg.HopLoss, mesh.HopLossEnv, mesh.DefaultHopLoss}} {
+		if *p.value > 0 {
+			continue
+		}
+		*p.value = p.fallback
+		if d, set, err := mesh.Milliseconds(p.env); set && err == nil {
+			*p.value = d
+		}
+	}
+	t := &Target{units: make(map[mesh.Locator]*unit, len(units)), sink: cfg.Sink, allocation: mesh.Allocation{Entry: cfg.Budget, HopLoss: cfg.HopLoss}}
 	for _, h := range units {
-		u := &unit{locator: h.Locator, serve: h.Serve, capacity: cfg.Capacity, reserve: cfg.Reserve, sink: cfg.Sink}
+		u := &unit{locator: h.Locator, serve: h.Serve, capacity: cfg.Capacity, sink: cfg.Sink}
 		if own := cfg.Units[h.Locator]; own.Capacity > 0 {
 			u.capacity = own.Capacity
 		}
@@ -70,12 +84,14 @@ func (t *Target) Locate(l mesh.Locator) (mesh.Unit, bool) {
 // Telemetry is the sink of records that belong to no unit.
 func (t *Target) Telemetry() mesh.Sink { return t.sink }
 
+// Allocate returns the configured budget parameters for every invocation.
+func (t *Target) Allocate(mesh.Envelope) mesh.Allocation { return t.allocation }
+
 // unit is one hosted unit.
 type unit struct {
 	locator  mesh.Locator
 	serve    func(mesh.Request) mesh.Response
 	capacity int
-	reserve  time.Duration
 	sink     mesh.Sink
 
 	mu      sync.Mutex
@@ -97,6 +113,7 @@ type job struct {
 	deadline time.Time
 	state    atomic.Uint32
 	stop     chan struct{}
+	halt     sync.Once
 }
 
 func (u *unit) Telemetry() mesh.Sink { return u.sink }
@@ -104,7 +121,7 @@ func (u *unit) Telemetry() mesh.Sink { return u.sink }
 // Invoke hands the request to the unit and returns at once.
 func (u *unit) Invoke(req mesh.Request) mesh.Response {
 	reply := make(chan mesh.Response, 1)
-	usable := req.Envelope.Budget - u.reserve
+	usable := req.Envelope.Budget
 	if usable <= 0 {
 		return u.produced(req, mesh.Expired())
 	}
@@ -135,6 +152,10 @@ func (u *unit) Invoke(req mesh.Request) mesh.Response {
 		if j.state.CompareAndSwap(jobQueued, jobExpired) {
 			return u.produced(req, mesh.Expired())
 		}
+		j.halt.Do(func() { close(j.stop) })
+		r := <-reply
+		r.Expired = !r.Done && r.Clean
+		return r
 	case <-j.stop:
 		if j.state.CompareAndSwap(jobQueued, jobExpired) {
 			return u.produced(req, mesh.Declined())
@@ -143,14 +164,14 @@ func (u *unit) Invoke(req mesh.Request) mesh.Response {
 	return <-reply
 }
 
-// Cancel delivers the cancel signal of a caller to the invocation that the envelope identifies, which is not started when it waits for a slot and stops at its next demand point otherwise.
+// Cancel delivers the cancel signal of a caller to the invocation that the envelope identifies.
 func (u *unit) Cancel(env mesh.Envelope) {
 	u.mu.Lock()
 	j := u.jobs[env.Attempt]
 	u.mu.Unlock()
 	if j != nil {
 		u.sink.Record(mesh.Record{Kind: mesh.CancelReceived, Envelope: env})
-		close(j.stop)
+		j.halt.Do(func() { close(j.stop) })
 	}
 }
 

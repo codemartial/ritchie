@@ -38,6 +38,11 @@ var host func([]mesh.Hosted) mesh.Realization
 // InstallTarget installs the target of the process.
 func InstallTarget(build func([]mesh.Hosted) mesh.Realization) { host = build }
 
+var transport func(x mesh.Exposure, address string) error
+
+// InstallTransport installs the transport that serves the exposure of the process.
+func InstallTransport(serve func(x mesh.Exposure, address string) error) { transport = serve }
+
 const ServeOption = "--serve"
 
 const DefaultServePort = 7824
@@ -46,7 +51,7 @@ const DataOption = "--data"
 
 const ListenOption = "--listen"
 
-// ListenAddress returns the address that the last listen option among args gives, and whether one gives any, where the option gives a host and a port on which the exposure listens in place of a port of the loopback interface, and asks to serve.
+// ListenAddress returns the address that the last listen option among args gives, and whether one gives any.
 func ListenAddress(args []string) (address string, given bool) {
 	for _, a := range args {
 		if text, found := strings.CutPrefix(a, ListenOption+"="); found {
@@ -56,7 +61,7 @@ func ListenAddress(args []string) (address string, given bool) {
 	return address, given
 }
 
-// DataPath returns the path of the database file of a program: the path that the last data option among the arguments of the process gives, or the file of the program's name with the suffix .db in the working directory, where an empty path, which a data option without a path and a program without a name give, selects a database in memory.
+// DataPath returns the path of the database file of a program.
 func DataPath(program string) string {
 	path := ""
 	if program != "" && program != "-" {
@@ -73,7 +78,7 @@ func DataPath(program string) string {
 // ServeAddress is the loopback address of the local exposure on port.
 func ServeAddress(port int) string { return "127.0.0.1:" + strconv.Itoa(port) }
 
-// ServePort reads the serve options among args and reports whether any asks to serve, where port is the port that an option names or 0 when none names one, and the error states a port outside 1 to 65535 or a second, different port.
+// ServePort reads the serve options among args and reports whether any asks to serve.
 func ServePort(args []string) (port int, serve bool, err error) {
 	for _, a := range args {
 		if a == ServeOption {
@@ -142,11 +147,8 @@ func Start(app Application) {
 		messages := bindMessages(&app, limits.capacity, limits.workers)
 		rt := newRuntime(app, host)
 		rt.Limit = limits.limit
-		activate := func(dst Locator, method string, mutates bool, args []any, budget time.Duration, identity string) (string, Category) {
-			scope := &Scope{inv: rt.Trigger(budget)}
-			if identity != "" {
-				scope.inv.Identity = identity
-			}
+		activate := func(dst Locator, method string, mutates bool, args []any, budget time.Duration) (string, Category) {
+			scope := newScope(rt.Client(budget))
 			_, err := scope.Call(dst, method, mutates, args)
 			name := outcomeName(err)
 			if name == Rejected.Name() && !Broken(err) {
@@ -159,7 +161,7 @@ func Start(app Application) {
 			app.Started(activate)
 		}
 		if serve {
-			if err := expose(rt, app, limits.budget, address); err != nil {
+			if err := expose(rt, app, address); err != nil {
 				if listen {
 					io.WriteString(Diag, "ritchie runtime: cannot serve on "+address+": "+err.Error()+"\n")
 					return 2
@@ -169,7 +171,7 @@ func Start(app Application) {
 			}
 		}
 		if app.Main != nil {
-			client := &Scope{inv: rt.Entry(limits.budget)}
+			client := newScope(rt.Entry())
 			status := enter(app.Module, func() error { return app.Main(client) })
 			if !serve {
 				messages.quiesce(app.Settle)
@@ -183,7 +185,7 @@ func Start(app Application) {
 	}))
 }
 
-// configured reads the settings and reports an invalid value, after which no entry runs, or settles the reporting level, where level 0 discards the diagnostic output.
+// configured reads the settings and reports an invalid value.
 func configured() (settings, bool) {
 	s, err := readSettings()
 	if err != nil {
@@ -199,7 +201,7 @@ func configured() (settings, bool) {
 
 const ClockEnv = "RITCHIE_CLOCK"
 
-// prepare installs the system clock and entropy sources when none are installed, before any program code runs, where the environment variable RITCHIE_CLOCK substitutes a clock that reads the given instant at this point and advances from it.
+// prepare installs the system clock and entropy sources when none are installed, before any program code runs.
 func prepare() {
 	if now == nil {
 		now = time.Now
@@ -223,7 +225,7 @@ func prepare() {
 
 const ParentEnv = "RITCHIE_PARENT"
 
-// watchParent ends the process when the command that started it, whose process id the environment variable ParentEnv holds, is no longer its parent, so that a command killed by a timeout leaves no running program.
+// watchParent ends the process when the command that started it.
 func watchParent() {
 	parent, err := strconv.Atoi(os.Getenv(ParentEnv))
 	if err != nil || parent != os.Getppid() {
@@ -247,7 +249,7 @@ func enter(module string, main func() error) int {
 	return 0
 }
 
-// guarded converts host faults from an entry, or from the body of a task, into defect reports when contains is set, and otherwise lets a host fault end the process with its own stack.
+// guarded converts host faults from an entry or from the body of a task into defect reports when contains is set.
 func guarded(contains bool, entry func() int) (status int) {
 	defer func() {
 		if !contains {
@@ -264,7 +266,7 @@ func guarded(contains bool, entry func() int) (status int) {
 	return entry()
 }
 
-// awaitSignal blocks until an interrupt or termination signal and reports the conventional status of a process that signal ended.
+// awaitSignal blocks until an interrupt or termination signal and reports the status of a process that it ended.
 func awaitSignal() int {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)

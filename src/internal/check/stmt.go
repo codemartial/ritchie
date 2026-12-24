@@ -65,7 +65,7 @@ func (c *checker) routine(fn *syntax.Func, e *resolve.Entry, module string) {
 	c.body(fn.Body, sc, r, newFlow())
 }
 
-// body walks a routine body from the given flow facts and checks that a valued routine cannot complete without a return.
+// body walks a routine body and checks that a valued routine cannot complete without a return.
 func (c *checker) body(b *syntax.Block, sc *scope, r *routine, f flow) {
 	r.facts = &f
 	for _, s := range b.Stmts {
@@ -107,7 +107,7 @@ func (c *checker) stmt(s syntax.Stmt, sc *scope, r *routine, f flow) flow {
 	case *syntax.For:
 		return c.forLoop(s, &loop{label: s.Label, node: s}, sc, r, f)
 	case *syntax.CondFor:
-		return c.condFor(s, nil, sc, r, f)
+		return c.condFor(s, nil, sc, newScope(sc), r, f)
 	case *syntax.IterFor:
 		return c.iterFor(s, nil, sc, newScope(sc), r, f)
 	case *syntax.Break:
@@ -139,7 +139,7 @@ func (c *checker) block(b *syntax.Block, sc *scope, r *routine, f flow) flow {
 	return f
 }
 
-// declare introduces a name in a scope, rejecting a second introduction in the same scope or of a parameter in the outermost scope.
+// declare introduces a name in a scope and rejects a second introduction in the same scope.
 func (c *checker) declare(sc *scope, from int, b *binding) {
 	if sc.declared(b.name) {
 		c.faultName(b.decl, from, b.name, diagnostics.NameDuplicateName, fmt.Sprintf("%s is declared more than once in this scope", diagnostics.Code(b.name)))
@@ -150,6 +150,9 @@ func (c *checker) declare(sc *scope, from int, b *binding) {
 
 // varDecl types a variable declaration: its written types, its value list, and the names it introduces together.
 func (c *checker) varDecl(s *syntax.VarDecl, sc *scope, r *routine, f flow) flow {
+	if q := syntax.RowRead(s); q != nil {
+		return c.rowDecl(s.Targets[0], q, sc, r, f)
+	}
 	distinct := map[syntax.Type]bool{}
 	for _, t := range s.Targets {
 		distinct[t.Type] = true
@@ -179,6 +182,9 @@ func (c *checker) varDecl(s *syntax.VarDecl, sc *scope, r *routine, f flow) flow
 	if ok && len(s.Values) > 0 {
 		ok = c.valueList(s.Values, types, sc, r)
 	}
+	if opensCursor(s.Values) {
+		c.p.cursors[s.Targets[0]] = true
+	}
 	for i, t := range s.Targets {
 		f.drop(t.Name, "after the declaration of "+t.Name+" at "+where(t))
 		if types[i] == nil {
@@ -195,7 +201,37 @@ func (c *checker) varDecl(s *syntax.VarDecl, sc *scope, r *routine, f flow) flow
 	return f
 }
 
-// constTargets types a declaration of several local constants, whose value list is one constant call with a result for each target or one constant expression for each, and evaluates it.
+// opensCursor reports whether a value list is the step that opens a cursor.
+func opensCursor(values []syntax.Expr) bool {
+	if len(values) != 1 {
+		return false
+	}
+	q, ok := values[0].(*syntax.QueryCall)
+	return ok && q.Step == syntax.CursorOpen
+}
+
+// rowDecl types the declaration of the variable of a loop over a query.
+func (c *checker) rowDecl(t *syntax.VarTarget, q *syntax.QueryCall, sc *scope, r *routine, f flow) flow {
+	b := &binding{name: t.Name, decl: t, param: true}
+	if results, ok := c.results(q, sc, r, nil); ok {
+		b.typ = results[0]
+		if row := b.typ.(*syntax.Named); t.Type == nil {
+			written := &syntax.Named{Origin: t.Origin, Module: row.Module, Name: row.Name}
+			c.p.Table.Fix(written, row)
+			t.Type = written
+		}
+		if want := c.resolveType(t.Type, r.module); want != nil && !Same(want, b.typ) {
+			c.mismatch(q, b.typ, want)
+		}
+		c.p.locals[t] = b.typ
+	}
+	f.drop(t.Name, "after the declaration of "+t.Name+" at "+where(t))
+	c.declare(sc, t.Start, b)
+	f.assigned[b] = true
+	return f
+}
+
+// constTargets types a declaration of several local constants.
 func (c *checker) constTargets(s *syntax.VarDecl, types []syntax.Type, ok bool, sc *scope, r *routine, f flow) flow {
 	values := make([]*Constant, len(s.Targets))
 	if ok && c.valueList(s.Values, types, sc, r) {
@@ -229,7 +265,7 @@ func (c *checker) constTargets(s *syntax.VarDecl, types []syntax.Type, ok bool, 
 	return f
 }
 
-// valueList types the values of a declaration or store against the target types: one call of the same arity, or one value per target.
+// valueList types the values of a declaration or store against the target types.
 func (c *checker) valueList(values []syntax.Expr, types []syntax.Type, sc *scope, r *routine) bool {
 	if len(values) == 1 && len(types) > 1 || len(values) == 1 && isCall(values[0]) {
 		results, ok := c.results(values[0], sc, r, types)
@@ -244,7 +280,15 @@ func (c *checker) valueList(values []syntax.Expr, types []syntax.Type, sc *scope
 				c.faultAt(values[0], diagnostics.ExpressionArity, "the call yields no value")
 				return false
 			}
-			c.faultAt(values[0], diagnostics.VariableArity, fmt.Sprintf("%d values are supplied for %d targets", len(results), len(types)))
+			message := supply(len(values), len(types))
+			if isCall(values[0]) {
+				returned := showAll(results)
+				if len(results) > 1 {
+					returned = "(" + returned + ")"
+				}
+				message = fmt.Sprintf("%s returns %s, which gives %s for %s", c.called(values[0]), diagnostics.Code(returned), counted(len(results), "value"), counted(len(types), "target"))
+			}
+			c.faultAt(values[0], diagnostics.VariableArity, message)
 			return false
 		}
 		ok = true
@@ -265,7 +309,7 @@ func (c *checker) valueList(values []syntax.Expr, types []syntax.Type, sc *scope
 		}
 		if valid {
 			o := values[0].Where()
-			c.fault(o, o.Start, values[len(values)-1].Where().End, diagnostics.VariableArity, fmt.Sprintf("%d values are supplied for %d targets", len(values), len(types)))
+			c.fault(o, o.Start, values[len(values)-1].Where().End, diagnostics.VariableArity, supply(len(values), len(types)))
 		}
 		return false
 	}
@@ -276,6 +320,39 @@ func (c *checker) valueList(values []syntax.Expr, types []syntax.Type, sc *scope
 		}
 	}
 	return ok
+}
+
+// counted writes a number with its noun, in the plural for every number but one.
+func counted(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// supply states that a value list has another length than the list of its targets.
+func supply(values, targets int) string {
+	verb := "are"
+	if values == 1 {
+		verb = "is"
+	}
+	return fmt.Sprintf("%s %s supplied for %s", counted(values, "value"), verb, counted(targets, "target"))
+}
+
+// called returns the text that states what a call reaches, where a built-in function has the types of its arguments.
+func (c *checker) called(x syntax.Expr) string {
+	k := c.p.callees[x]
+	switch {
+	case k != nil && k.fn != nil:
+		return diagnostics.Code(routineName(k.entry))
+	case k != nil && k.op != nil && k.op.Row.Form == builtin.Function:
+		var args []syntax.Type
+		for _, a := range k.op.Arguments {
+			args = append(args, prune(a.From))
+		}
+		return diagnostics.Code(k.op.Row.Name + "(" + showAll(args) + ")")
+	}
+	return "the call"
 }
 
 // assignable checks a typed single value against the type its position requires.
@@ -326,6 +403,7 @@ func (c *checker) store(s *syntax.Store, sc *scope, r *routine, f flow) flow {
 	types := make([]syntax.Type, len(s.Targets))
 	roots := make([]*binding, len(s.Targets))
 	ok := true
+	reported := len(c.faults) + len(c.diags)
 	for i, x := range s.Targets {
 		types[i], roots[i] = c.target(x, sc, r, false)
 		if types[i] == nil {
@@ -335,6 +413,7 @@ func (c *checker) store(s *syntax.Store, sc *scope, r *routine, f flow) flow {
 	if ok {
 		ok = c.valueList(s.Values, types, sc, r)
 	}
+	rejected := len(c.faults)+len(c.diags) > reported
 	for i, x := range s.Targets {
 		var value syntax.Type
 		switch {
@@ -348,17 +427,18 @@ func (c *checker) store(s *syntax.Store, sc *scope, r *routine, f flow) flow {
 			c.p.callees[x] = &callee{kind: syntax.BuiltinFunction, op: c.indexed("[]=", c.p.types[ix.X], c.p.types[ix.Index], value)}
 		}
 		c.stored(f, x, value)
-		if roots[i] != nil && ok {
-			if _, bare := x.(*syntax.Name); bare {
-				f.assigned[roots[i]] = true
-				f.stores[roots[i]] = true
+		if _, bare := x.(*syntax.Name); bare && roots[i] != nil && (ok || rejected) {
+			if ok && opensCursor(s.Values) {
+				c.p.cursors[roots[i].decl] = true
 			}
+			f.assigned[roots[i]] = true
+			f.stores[roots[i]] = true
 		}
 	}
 	return f
 }
 
-// stored applies a store to a target: the target's path and every path under it lose their presence, and a tracked path holds a value afterwards when the stored value has a type that is not nullable.
+// stored applies a store to a target, after which the target's path and every path under it lose their presence.
 func (c *checker) stored(f flow, x syntax.Expr, value syntax.Type) {
 	path := c.pathOf(x)
 	if path == "" {
@@ -375,17 +455,14 @@ func (c *checker) stored(f flow, x syntax.Expr, value syntax.Type) {
 	}
 }
 
-// identityOf reports whether a type is the identity of the entity type that another type is, which is the type of the identifier that every entity has, where an entity type that declares a field id has that field in its methods.
+// identityOf reports whether a type is the identity of the entity type that another type is.
 func (c *checker) identityOf(reference syntax.Type, id *syntax.Named) bool {
 	n, ok := reference.(*syntax.Named)
 	if !ok || n.Module != id.Module || n.Name+"#" != id.Name {
 		return false
 	}
 	e := c.p.Table.Lookup(id.Module, id.Name)
-	if e == nil || e.Kind != resolve.EntityKind || !e.Identity {
-		return false
-	}
-	return !slices.ContainsFunc(resolve.FieldsOf(e.Decl), func(f *syntax.Field) bool { return f.Name == "id" })
+	return e != nil && e.Kind == resolve.EntityKind && e.Identity
 }
 
 // present reports whether a value of a type always holds a value: it is known and not nullable.
@@ -394,7 +471,7 @@ func present(t syntax.Type) bool {
 	return t != nil && !nullable && !isNone(t)
 }
 
-// target types an assignment target and returns its type with the variable at its root, reporting a constant root, an error field, or a non-mutand.
+// target types an assignment target and returns its type with the variable at its root.
 func (c *checker) target(x syntax.Expr, sc *scope, r *routine, read bool) (syntax.Type, *binding) {
 	switch x := x.(type) {
 	case *syntax.Name:
@@ -475,7 +552,7 @@ func (c *checker) target(x syntax.Expr, sc *scope, r *routine, read bool) (synta
 	return nil, nil
 }
 
-// prefix returns the type of the prefix of a target, narrowed to its value type when the prefix is a nullable path known present.
+// prefix returns the type of the prefix of a target.
 func (c *checker) prefix(x syntax.Expr, t syntax.Type, r *routine) syntax.Type {
 	return c.attach(x, c.narrowed(x, t, r))
 }
@@ -486,9 +563,9 @@ func (c *checker) compoundStore(s *syntax.CompoundStore, sc *scope, r *routine, 
 	if t == nil {
 		return f
 	}
-	if root != nil && !root.param && !f.assigned[root] {
+	if root != nil && !root.param && f.live && !f.assigned[root] {
 		if n, ok := s.Target.(*syntax.Name); ok {
-			c.reportAt(n, diagnostics.VariableUseBeforeAssign, diagnostics.Code(n.Name)+" cannot be read while unassigned")
+			c.reportAt(n, diagnostics.VariableUseBeforeAssign, diagnostics.Code(sourceName(n))+" cannot be read while unassigned")
 		}
 	}
 	if _, bare := s.Target.(*syntax.Name); bare && root != nil {
@@ -527,7 +604,7 @@ func (c *checker) compoundStore(s *syntax.CompoundStore, sc *scope, r *routine, 
 	return f
 }
 
-// loopBody walks the body of a loop from facts it owns, with the loop on the loop stack, and returns the facts at the end of the body, where the body's scope is the given one when the loop declares variables in it.
+// loopBody walks the body of a loop from facts it owns and returns the facts at the end of the body.
 func (c *checker) loopBody(l *loop, body *syntax.Block, sc *scope, r *routine, f flow, shared bool) flow {
 	r.loops = append(r.loops, l)
 	out := f
@@ -555,11 +632,12 @@ func (c *checker) label(l *loop, r *routine) {
 func (c *checker) forLoop(s *syntax.For, l *loop, sc *scope, r *routine, f flow) flow {
 	c.label(l, r)
 	c.fixedPoint(l, r, f, func(head flow) flow { return c.loopBody(l, s.Body, sc, r, head, false) })
-	return meetAll(l.breaks)
+	return meetAll(append(l.breaks, f.dead()))
 }
 
-// condFor walks a condition loop, where a compile-time condition keeps only its selected path and the condition is typed at the head of each walk of the body.
-func (c *checker) condFor(s *syntax.CondFor, l *loop, sc *scope, r *routine, f flow) flow {
+// condFor walks a condition loop, whose condition is typed at the head of each walk of the body.
+func (c *checker) condFor(s *syntax.CondFor, l *loop, sc, inner *scope, r *routine, f flow) flow {
+	rows := syntax.RowLoop(s) != nil
 	if l == nil {
 		l = &loop{label: s.Label, node: s}
 	}
@@ -579,11 +657,17 @@ func (c *checker) condFor(s *syntax.CondFor, l *loop, sc *scope, r *routine, f f
 			yes, no = c.narrow(s.Cond, head)
 			known, value = c.constBool(s.Cond, sc, r)
 		}
+		if rows {
+			inner.names = map[string]*binding{}
+			return c.loopBody(l, s.Body, inner, r, yes, true)
+		}
 		return c.loopBody(l, s.Body, sc, r, yes, false)
 	})
 	switch {
+	case rows:
+		return meetAll(append(l.breaks, no.edge("on the path that ends the loop at "+where(s))))
 	case known && value:
-		return meetAll(l.breaks)
+		return meetAll(append(l.breaks, f.dead()))
 	case known:
 		return head
 	}
@@ -600,7 +684,7 @@ func (c *checker) constBool(x syntax.Expr, sc *scope, r *routine) (bool, bool) {
 	return lit.Kind == syntax.KwTrue || lit.Kind == syntax.KwFalse, lit.Kind == syntax.KwTrue
 }
 
-// constantOf returns the literal of an expression that is a constant expression with a scalar value, evaluating it once and recording a value that is a collection, or nil.
+// constantOf returns the literal of a constant expression with a scalar value, or nil.
 func (c *checker) constantOf(x syntax.Expr, sc *scope, r *routine) syntax.Expr {
 	if v, done := c.p.constant[x]; done {
 		return v
@@ -608,7 +692,7 @@ func (c *checker) constantOf(x syntax.Expr, sc *scope, r *routine) syntax.Expr {
 	if c.p.collections[x] != nil || !c.constantForm(x, sc) {
 		return nil
 	}
-	e := evaluation{c: c, module: r.module}
+	e := evaluation{c: c, module: r.module, protected: r.handlers > 0}
 	v, ok := e.eval(x)
 	c.p.constant[x] = nil
 	if !ok {
@@ -630,7 +714,7 @@ func (c *checker) constantOf(x syntax.Expr, sc *scope, r *routine) syntax.Expr {
 	return c.p.constant[x]
 }
 
-// record records the value of a constant expression: the literal of a scalar value, and the value itself of a collection.
+// record records the value of a constant expression.
 func (c *checker) record(x syntax.Expr, k *Constant) {
 	switch {
 	case k == nil:
@@ -647,7 +731,7 @@ func (c *checker) unevaluated(x syntax.Expr) bool {
 	return done && v == nil && c.p.collections[x] == nil
 }
 
-// constantForm reports whether an expression is a constant expression by its form: literals, constants, operators over them, and built-in operations that admit constant values.
+// constantForm reports whether an expression is a constant expression by its form.
 func (c *checker) constantForm(x syntax.Expr, sc *scope) bool {
 	switch x := x.(type) {
 	case *syntax.Lit:
@@ -721,7 +805,7 @@ func (c *checker) constantForm(x syntax.Expr, sc *scope) bool {
 	return false
 }
 
-// iterFor walks an iterator loop over an array, a dictionary, or a range source, declaring its variables in the given inner scope.
+// iterFor walks an iterator loop and declares its variables in the given inner scope.
 func (c *checker) iterFor(s *syntax.IterFor, l *loop, sc, inner *scope, r *routine, f flow) flow {
 	if l == nil {
 		l = &loop{label: s.Label, node: s}
@@ -731,7 +815,9 @@ func (c *checker) iterFor(s *syntax.IterFor, l *loop, sc, inner *scope, r *routi
 	if call, ok := s.Source.(*syntax.Call); ok {
 		if callee, ok := call.Callee.(*syntax.Name); ok && callee.Name == "range" && callee.Owner == nil && callee.Module == "" && sc.lookup("range") == nil && c.p.Table.Scope(r.module, "range") == nil {
 			isRange = true
-			results, ok := c.builtinCall(call, builtin.Lookup(builtin.Function, "range"), c.argValues(call.Args, nil), nil, sc, r, nil)
+			results, ok := c.root(nil, func() ([]syntax.Type, bool) {
+				return c.builtinCall(call, builtin.Lookup(builtin.Function, "range"), c.argValues(call.Args, nil), nil, sc, r, nil)
+			})
 			if ok {
 				elems = results
 			}
@@ -993,16 +1079,16 @@ func (c *checker) ifStmt(s *syntax.If, sc *scope, r *routine, f flow) flow {
 	return meet(then.edge(fmt.Sprintf("on the path where %s is true", text(s.Cond))), other.edge(fmt.Sprintf("on the path where %s is false", text(s.Cond))))
 }
 
-// match walks a match statement, which is a value match, a nullable match, an outcome match on a call, or a match without a subject.
+// match walks a match statement of any of its forms.
 func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 	var subject syntax.Type
 	var outcome []syntax.Type
-	isOutcome := false
+	isOutcome, rejected := false, false
 	if s.Subject == nil {
 		subject = boolType
 	} else if fallibleForm(s.Subject) && outcomeArms(s.Arms) {
 		results, ok := c.results(s.Subject, sc, r, nil)
-		isOutcome = true
+		isOutcome, rejected = true, !ok
 		if ok {
 			outcome = results
 			if len(results) == 1 {
@@ -1062,7 +1148,7 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 			t := c.resolveType(arm.Type, r.module)
 			if t != nil {
 				switch {
-				case isOutcome && isError(t):
+				case isOutcome && isError(t), rejected:
 				case isOutcome:
 					switch {
 					case len(outcome) == 1 && Same(t, outcome[0]):
@@ -1119,6 +1205,7 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 		}
 		paths = append(paths, g.edge(armEdge(arm)))
 	}
+	covered = covered || c.bothPresences(s)
 	if !covered && !isOutcome {
 		covered = c.everyEvent(s, subject)
 	}
@@ -1129,10 +1216,46 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 			paths = append(paths, f.edge("on the path where no arm of the match at "+where(s)+" selects"))
 		}
 	}
-	return meetAll(paths)
+	return meetAll(append(paths, f.dead()))
 }
 
-// everyEvent reports whether the subject of a match without an any arm is a value of a stream, whose events the arms select one by one, and reports each event of the stream that has no arm.
+// bothPresences reports whether the arms of a match select both a value and the absence of one nullable.
+func (c *checker) bothPresences(s *syntax.Match) bool {
+	if s.Subject == nil {
+		if !c.kernel || len(s.Arms) != 2 {
+			return false
+		}
+		first, op := c.presenceTest(s.Arms[0])
+		second, other := c.presenceTest(s.Arms[1])
+		return first != "" && first == second && op != other
+	}
+	member, none := false, false
+	for _, arm := range s.Arms {
+		switch arm.Kind {
+		case syntax.CaseArm:
+			return false
+		case syntax.TypedArm:
+			member = member || c.p.locals[arm] != nil && presentMember(c.p.types[s.Subject], c.p.locals[arm])
+		case syntax.NoneArm:
+			none = true
+		}
+	}
+	return member && none
+}
+
+// presenceTest returns the path and the operator of an arm whose one candidate compares a nullable path with none.
+func (c *checker) presenceTest(arm *syntax.Arm) (path, op string) {
+	if arm.Kind != syntax.CaseArm || len(arm.Patterns) != 1 {
+		return "", ""
+	}
+	x, ok := arm.Patterns[0].(*syntax.Prim)
+	if !ok || x.Op != "==" && x.Op != "!=" || len(x.Args) != 2 || !isNoneLit(x.Args[1]) || !c.isNullable(x.Args[0]) {
+		return "", ""
+	}
+	return c.pathOf(x.Args[0]), x.Op
+}
+
+// everyEvent reports whether the subject of a match without an any arm is a value of a stream.
 func (c *checker) everyEvent(s *syntax.Match, subject syntax.Type) bool {
 	events := c.p.Table.EventsOf(subject)
 	if events == nil {
@@ -1140,7 +1263,7 @@ func (c *checker) everyEvent(s *syntax.Match, subject syntax.Type) bool {
 	}
 	stream := streamName(subject)
 	for _, e := range c.p.unselected(s, subject) {
-		c.reportAt(s, diagnostics.UnsupportedSyntax, "the match has no arm for the event "+diagnostics.Code(strings.TrimPrefix(e.Name, e.Owner.Name))+" of the stream "+diagnostics.Code(stream)+"; add an arm for the event or an "+diagnostics.Code("any")+" arm")
+		c.reportAt(s, diagnostics.UnsupportedSyntax, "the match has no arm for the event "+diagnostics.Code(strings.TrimPrefix(e.Name, e.Owner.Name))+" of the stream "+diagnostics.Code(stream)+". Add an arm for the event or an "+diagnostics.Code("any")+" arm")
 	}
 	return true
 }
@@ -1179,7 +1302,7 @@ func armEdge(arm *syntax.Arm) string {
 	return "on the path through the arm at " + where(arm)
 }
 
-// candidates types the candidates of a case arm of a match without a subject, each on the false edge of the candidates before it, and returns the facts on which the arm starts, the meet of the true edges of its candidates, leaving in rest the false edge of its last candidate, on which later arms start.
+// candidates types the candidates of a case arm of a match without a subject and returns the facts of the arm.
 func (c *checker) candidates(s *syntax.Match, arm *syntax.Arm, rest flow, sc *scope, r *routine) flow {
 	yes := rest.dead()
 	for _, p := range arm.Patterns {
@@ -1203,13 +1326,13 @@ func loopVars(s *syntax.IterFor) int {
 	return from
 }
 
-// resultsArm binds the targets of a success arm of an outcome match whose subject has several results, each at the type of its result.
+// resultsArm declares the variables of a success arm of an outcome match whose subject has several results.
 func (c *checker) resultsArm(arm *syntax.Arm, isOutcome bool, outcome []syntax.Type, inner *scope, r *routine) {
 	switch {
 	case !isOutcome:
-		c.reportAt(arm, diagnostics.MatchInvalidArm, "a list of bindings requires a call with several results as its subject")
+		c.reportAt(arm, diagnostics.MatchInvalidArm, "an arm that declares several variables requires a call with several results as its subject")
 	case outcome != nil && len(outcome) != len(arm.Targets):
-		c.reportAt(arm, diagnostics.MatchInvalidArm, fmt.Sprintf("the call yields %s and the arm binds %d results", showAll(outcome), len(arm.Targets)))
+		c.reportAt(arm, diagnostics.MatchInvalidArm, fmt.Sprintf("the call yields %s and the arm declares %d variables", showAll(outcome), len(arm.Targets)))
 	}
 	for i, target := range arm.Targets {
 		t := c.resolveType(target.Type, r.module)
@@ -1230,7 +1353,7 @@ func presentMember(success, t syntax.Type) bool {
 	return ok && Same(t, n.Elem)
 }
 
-// constantArm reads the candidates of an arm of a match without a subject: whether one is the compile-time value true, and whether every one is the compile-time value false.
+// constantArm reads the candidates of an arm of a match without a subject.
 func constantArm(patterns []syntax.Expr, constBool func(syntax.Expr) (bool, bool)) (always, never bool) {
 	never = true
 	for _, p := range patterns {
@@ -1252,7 +1375,7 @@ func showAll(types []syntax.Type) string {
 	return strings.Join(parts, ", ")
 }
 
-// fallibleForm reports whether an expression has a form whose evaluation can fail with an outcome of its own, which is a call, an operator, index, slice, or formatted string, an entity creation, lookup, or get-or-create, a query call, or the wait for a read at the place of its send.
+// fallibleForm reports whether an expression has a form whose evaluation can fail with an outcome of its own.
 func fallibleForm(x syntax.Expr) bool {
 	switch x.(type) {
 	case *syntax.Prim, *syntax.Format, *syntax.IndexRead, *syntax.Slice, *syntax.Create, *syntax.Lookup, *syntax.GetOrCreate, *syntax.QueryCall, *syntax.Publish:
@@ -1293,19 +1416,23 @@ func (c *checker) candidate(p syntax.Expr, s *syntax.Match, subject syntax.Type,
 	c.mismatch(p, t, subject)
 }
 
-// handled walks a handled statement and its arms, giving each arm the results of the statement it recovers and the loops it may transfer to.
+// handled walks a handled statement and its arms.
 func (c *checker) handled(s *syntax.Handled, sc *scope, r *routine, f flow) flow {
 	pre := f.copy()
 	var after flow
 	var l *loop
 	base := sc
+	r.handlers++
 	switch inner := s.Stmt.(type) {
 	case *syntax.For:
 		l = &loop{label: inner.Label, node: inner}
 		after = c.forLoop(inner, l, sc, r, f)
 	case *syntax.CondFor:
 		l = &loop{label: inner.Label, node: inner}
-		after = c.condFor(inner, l, sc, r, f)
+		if syntax.RowLoop(inner) != nil {
+			base = newScope(sc)
+		}
+		after = c.condFor(inner, l, sc, base, r, f)
 	case *syntax.IterFor:
 		l = &loop{label: inner.Label, node: inner}
 		base = newScope(sc)
@@ -1313,6 +1440,7 @@ func (c *checker) handled(s *syntax.Handled, sc *scope, r *routine, f flow) flow
 	default:
 		after = c.stmt(s.Stmt, sc, r, f)
 	}
+	r.handlers--
 	if len(s.Arms) == 0 {
 		o := s.Origin
 		from := o.Start + strings.LastIndex(o.File.Text[o.Start:o.End], "handle")
@@ -1362,7 +1490,11 @@ func (c *checker) handled(s *syntax.Handled, sc *scope, r *routine, f flow) flow
 		}
 		ctx := &armContext{results: results, hasValues: hasValues, outer: r.arm, compound: compound}
 		savedLoops, savedArm := r.loops, r.arm
-		for _, outer := range r.loops {
+		outside := r.loops
+		if s.Loop != nil && len(outside) > 0 {
+			outside = outside[:len(outside)-1]
+		}
+		for _, outer := range outside {
 			outer.inArm = true
 		}
 		if l != nil {
@@ -1404,7 +1536,7 @@ func (c *checker) handled(s *syntax.Handled, sc *scope, r *routine, f flow) flow
 			}
 		case arm.Body != nil:
 			for _, v := range stores.vars {
-				delete(g.stores, base.lookup(v.name))
+				delete(g.stores, v.in(base))
 			}
 			g = c.stmt(arm.Body, inner, r, g)
 			if g.live {
@@ -1417,7 +1549,7 @@ func (c *checker) handled(s *syntax.Handled, sc *scope, r *routine, f flow) flow
 			}
 		}
 		if ctx.noop {
-			c.p.noop[arm] = map[string]bool{}
+			c.p.noop[arm] = map[variable]bool{}
 			if arm.Body != nil {
 				c.p.noop[arm] = c.armAssigned(g, stores, base)
 			}
@@ -1433,7 +1565,7 @@ func (c *checker) handled(s *syntax.Handled, sc *scope, r *routine, f flow) flow
 		r.loops, r.arm = savedLoops, savedArm
 	}
 	if l != nil {
-		after = meet(after, meetAll(l.breaks[breaks:]))
+		after = meetAll(append([]flow{after}, l.breaks[breaks:]...))
 	}
 	for i, arm := range s.Arms {
 		if i < len(paths) {
@@ -1452,11 +1584,25 @@ func armValues(arm *syntax.Arm) syntax.Node {
 
 // placeStores records what a recovered statement can store: the variables, and whether it stores a place or a receiver.
 type placeStores struct {
-	vars  []*binding
+	vars  []storedVar
 	place bool
 }
 
-// valuedReturn reports whether a no-op arm can recover a return that supplies values: the protected statement is such a return, or it is a block or a loop that holds such a return whose values hold a call, which a failure of the call lets the arm recover.
+// storedVar is a variable that a recovered statement stores, or declares when declared is set.
+type storedVar struct {
+	variable
+	declared bool
+}
+
+// in returns the variable where a scope sees it, or nil where its own scope has ended or another variable shadows it.
+func (v storedVar) in(sc *scope) *binding {
+	if b := sc.lookup(v.name); b != nil && b.variable() == v.variable {
+		return b
+	}
+	return nil
+}
+
+// valuedReturn reports whether a no-op arm can recover a return that supplies values.
 func valuedReturn(s syntax.Stmt) bool {
 	if ret, ok := s.(*syntax.Return); ok {
 		return len(ret.Values) > 0
@@ -1499,7 +1645,7 @@ func (c *checker) storedPlaces(s syntax.Stmt) placeStores {
 			c.placeOf(n.Target, &out)
 		case *syntax.VarDecl:
 			for _, t := range n.Targets {
-				out.vars = append(out.vars, &binding{name: t.Name, decl: t})
+				out.vars = append(out.vars, storedVar{variable{t, t.Name}, true})
 			}
 		case *syntax.MethodCall:
 			if k := c.p.callees[n]; k != nil && k.kind == syntax.StructMethod && c.isMutand(n.Receiver) {
@@ -1517,7 +1663,9 @@ func (c *checker) storedPlaces(s syntax.Stmt) placeStores {
 func (c *checker) placeOf(x syntax.Expr, out *placeStores) {
 	switch x := x.(type) {
 	case *syntax.Name:
-		out.vars = append(out.vars, &binding{name: x.Name})
+		if b := c.p.stored[x]; b != nil {
+			out.vars = append(out.vars, storedVar{b.variable(), false})
+		}
 	default:
 		out.place = true
 	}
@@ -1538,37 +1686,37 @@ func (c *checker) isMutand(x syntax.Expr) bool {
 	return false
 }
 
-// armPath returns the facts on the path out of a brace arm that completes: the facts at the end of the arm, without each variable that the recovered statement stores and the arm does not store on every path through it, because the failure can occur before the protected store.
+// armPath returns the facts on the path out of a brace arm that completes.
 func (c *checker) armPath(f flow, stores placeStores, sc *scope) flow {
 	out := f.copy()
 	for _, v := range stores.vars {
-		if b := sc.lookup(v.name); b != nil && !out.stores[b] {
+		if b := v.in(sc); b != nil && !out.stores[b] {
 			delete(out.assigned, b)
 		}
 	}
 	return out
 }
 
-// armAssigned returns the names of the variables that a recovered statement stores and that a no-op arm assigns on every path through it that completes, given the facts at the end of the arm.
-func (c *checker) armAssigned(f flow, stores placeStores, sc *scope) map[string]bool {
-	out := map[string]bool{}
+// armAssigned returns the variables that a recovered statement stores and a no-op arm assigns on every path.
+func (c *checker) armAssigned(f flow, stores placeStores, sc *scope) map[variable]bool {
+	out := map[variable]bool{}
 	if !f.live {
 		return out
 	}
 	for _, v := range stores.vars {
-		if b := sc.lookup(v.name); v.decl == nil && b != nil && f.stores[b] {
-			out[v.name] = true
+		if b := v.in(sc); !v.declared && b != nil && f.stores[b] {
+			out[v.variable] = true
 		}
 	}
 	return out
 }
 
-// noopPath returns the facts after a no-op arm: those given, with every variable the recovered statement can store removed, and without the paths that the statement can end.
+// noopPath returns the facts after a no-op arm.
 func (c *checker) noopPath(f flow, stores placeStores, s syntax.Stmt) flow {
 	out := c.ended(f, s)
 	for b := range out.assigned {
 		for _, v := range stores.vars {
-			if v.name == b.name {
+			if v.variable == b.variable() {
 				delete(out.assigned, b)
 			}
 		}
@@ -1576,7 +1724,7 @@ func (c *checker) noopPath(f flow, stores placeStores, s syntax.Stmt) flow {
 	return out
 }
 
-// ended returns the facts on which every arm of a handler on a statement starts: those given, without every path that a store, a declaration, or a struct method call inside the statement can end, because the failure can occur at any point of the statement.
+// ended returns the facts on which every arm of a handler on a statement starts.
 func (c *checker) ended(f flow, s syntax.Stmt) flow {
 	out := f.copy()
 	why := func(what string, n syntax.Node) string {
@@ -1606,7 +1754,7 @@ func (c *checker) ended(f flow, s syntax.Stmt) flow {
 	return out
 }
 
-// statementResults returns the result types of a statement that a handler recovers, and whether the statement has results at all.
+// statementResults returns the result types of a statement that a handler recovers, and whether it has results.
 func (c *checker) statementResults(s syntax.Stmt) ([]syntax.Type, bool) {
 	switch s := s.(type) {
 	case *syntax.VarDecl:
@@ -1652,7 +1800,7 @@ func (c *checker) statementResults(s syntax.Stmt) ([]syntax.Type, bool) {
 	return nil, false
 }
 
-// valueTypes returns the types that the values of a return or resume supply, where a call supplies every result it yields.
+// valueTypes returns the types that the values of a return or resume supply.
 func (c *checker) valueTypes(values []syntax.Expr) []syntax.Type {
 	var out []syntax.Type
 	for _, v := range values {
@@ -1665,7 +1813,7 @@ func (c *checker) valueTypes(values []syntax.Expr) []syntax.Type {
 	return out
 }
 
-// region returns the region block of a statement: the statement itself when it is a region, or the only statement of a block that holds one region, which is how phase A protects one recovered statement.
+// region returns the region block of a statement.
 func region(s syntax.Stmt) *syntax.Block {
 	b, ok := s.(*syntax.Block)
 	if !ok {
@@ -1682,7 +1830,7 @@ func region(s syntax.Stmt) *syntax.Block {
 	return nil
 }
 
-// isCompound reports whether a handler protects a block, a loop body, or the branches of an if, whose statements it recovers one at a time, and not one statement or one region.
+// isCompound reports whether a handler protects a block, a loop body, or the branches of an if.
 func isCompound(s *syntax.Handled) bool {
 	switch s.Stmt.(type) {
 	case *syntax.Block:
@@ -1693,7 +1841,7 @@ func isCompound(s *syntax.Handled) bool {
 	return false
 }
 
-// armValue types a value of an arm of a block or loop handler, whose context is the results of every statement the arm can recover, deferring a contextual value until raise inference has found those statements.
+// armValue types a value of an arm of a block or loop handler.
 func (c *checker) armValue(v syntax.Expr, sc *scope, r *routine) {
 	if deferrable(v) {
 		c.deferred[v] = deferredValue{sc: sc, r: r}
@@ -1702,7 +1850,7 @@ func (c *checker) armValue(v syntax.Expr, sc *scope, r *routine) {
 	c.TypeOf(v, sc, r, nil)
 }
 
-// deferrable reports whether a value takes its type from its context alone, as a contextual literal or an array or dictionary literal of them does, which contains no call, so that deferring it adds no edge to the call graph.
+// deferrable reports whether a value takes its type from its context alone and contains no call.
 func deferrable(x syntax.Expr) bool {
 	switch x := x.(type) {
 	case *syntax.ArrayLit:

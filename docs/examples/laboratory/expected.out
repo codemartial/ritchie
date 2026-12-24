@@ -1,0 +1,229 @@
+catalogue: 300 tests
+rejected: 0 tests
+rejected: 13 tests
+rejected: unknown test NOPE
+collected
+rejected: R1-B not received
+received
+rejected: R1-B has 200 uL, 300 needed
+added GLU
+rejected: HB no result to review
+pending: K:PATHOLOGY
+no report yet for 1
+rejected: HB not awaiting a pathologist
+pending: 
+REPORT request 1 patient MRN-1001 for Dr Okafor at Ward 4
+  HB Haemoglobin: 142.0 g/L [130.0-170.0]  (tech Lee)
+  K Potassium: 6.2 mmol/L [3.5-5.1] H (tech Lee, Dr Patel)
+  GLU Glucose: 5.4 mmol/L [3.9-7.8]  (tech Ruiz)
+  UPROT Urine protein: 0.05 g/L [0.00-0.15]  (tech Ruiz)
+reports for request 1: 1
+rejected: request 1 is complete
+rejected: R2-B discarded
+discarded
+rejected: request 3 from GP Elm Street already used
+STATUS request 3 patient MRN-3003 (St Mary's ED, Dr Ahmed)
+  K: ORDERED
+  NA: ORDERED
+  HB: ORDERED
+STATUS request 3 patient MRN-3003 (St Mary's ED, Dr Ahmed)
+  K: 7.1 mmol/L unvalidated CRITICAL, not yet phoned
+  NA: ORDERED
+  HB: ORDERED
+call to make: request 3 K 7.1 mmol/L -> Dr Ahmed (St Mary's ED)
+phoned in time: true
+calls to make: none
+STATUS request 3 patient MRN-3003 (St Mary's ED, Dr Ahmed)
+  K: 7.1 mmol/L unvalidated CRITICAL, phoned by tech Lee to Dr Ahmed within 15 min
+  NA: 140 mmol/L 
+  HB: ORDERED
+rejected: NA is not critical
+REPORT request 3 patient MRN-3003 for Dr Ahmed at St Mary's ED
+  K Potassium: 7.1 mmol/L [3.5-5.1] H (tech Lee, Dr Patel) CRITICAL, phoned by tech Lee to Dr Ahmed within 15 min
+  NA Sodium: 140 mmol/L [135-145]  (tech Lee)
+  HB Haemoglobin: 150.0 g/L [130.0-170.0]  (tech Lee)
+call to make: request 4 K 1.9 mmol/L -> Dr Ito (Hospital B ED) OVERDUE
+phoned in time: false
+STATUS request 5 patient MRN-5005 (St Mary's ED, Dr Ahmed)
+  FBC: ORDERED final within 40m of receipt
+  CXW: ORDERED final 3d to 4d after receipt
+  BX: WAITING final 3d to 10d after receipt
+rejected: CXW not an analyser test
+clinician has 5/FBC:
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: FBC Full blood count (white cells): 7.2 x10^9/L [4.0-11.0]  (tech Lee)
+rejected: CXW next reading is at 24 hours
+STATUS request 5 patient MRN-5005 (St Mary's ED, Dr Ahmed)
+  FBC: 7.2 x10^9/L 
+  CXW: PRELIMINARY (24h no growth) final 3d to 4d after receipt
+  BX: WAITING final 3d to 10d after receipt
+STATUS request 5 patient MRN-5005 (St Mary's ED, Dr Ahmed)
+  FBC: 7.2 x10^9/L 
+  CXW: PRELIMINARY (24h no growth; 48h heavy growth, Staphylococcus aureus) final 3d to 4d after receipt
+  AMX: ORDERED (added: growth in CXW)
+  FLU: ORDERED (added: growth in CXW)
+  VAN: ORDERED (added: growth in CXW)
+  BX: WAITING final 3d to 10d after receipt
+clinician has 5/CXW:
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: CXW Wound swab culture: heavy growth, Staphylococcus aureus [24h no growth; 48h heavy growth, Staphylococcus aureus; 72h heavy growth, Staphylococcus aureus] (tech Ruiz)
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: FBC Full blood count (white cells): 7.2 x10^9/L [4.0-11.0]  (tech Lee)
+rejected: AMX reading is S, I, or R
+clinician has 5/VAN:
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: AMX Amoxicillin sensitivity: R [added: growth in CXW] (tech Ruiz)
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: CXW Wound swab culture: heavy growth, Staphylococcus aureus [24h no growth; 48h heavy growth, Staphylococcus aureus; 72h heavy growth, Staphylococcus aureus] (tech Ruiz)
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: FBC Full blood count (white cells): 7.2 x10^9/L [4.0-11.0]  (tech Lee)
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: FLU Flucloxacillin sensitivity: S [added: growth in CXW] (tech Ruiz)
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: VAN Vancomycin sensitivity: S [added: growth in CXW] (tech Ruiz)
+rejected: BX not embedded
+rejected: BX slides not stained
+STATUS request 5 patient MRN-5005 (St Mary's ED, Dr Ahmed)
+  FBC: 7.2 x10^9/L 
+  CXW: heavy growth, Staphylococcus aureus final
+  AMX: R final
+  FLU: S final
+  VAN: S final
+  BX: MORE_STAINS (2 blocks, 5 slides, stains H&E,PAS) awaiting CK5/6 final 3d to 10d after receipt
+clinician has 5/BX:
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: AMX Amoxicillin sensitivity: R [added: growth in CXW] (tech Ruiz)
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: BX Skin biopsy histology: basal cell carcinoma, margins clear [2 blocks, 6 slides, stains H&E,PAS,CK5/6] (tech Kaur, Dr Patel)
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: CXW Wound swab culture: heavy growth, Staphylococcus aureus [24h no growth; 48h heavy growth, Staphylococcus aureus; 72h heavy growth, Staphylococcus aureus] (tech Ruiz)
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: FBC Full blood count (white cells): 7.2 x10^9/L [4.0-11.0]  (tech Lee)
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: FLU Flucloxacillin sensitivity: S [added: growth in CXW] (tech Ruiz)
+  FINAL request 5 patient MRN-5005 for Dr Ahmed: VAN Vancomycin sensitivity: S [added: growth in CXW] (tech Ruiz)
+REPORT request 5 patient MRN-5005 for Dr Ahmed at St Mary's ED
+  FBC Full blood count (white cells): 7.2 x10^9/L [4.0-11.0]  (tech Lee)
+  CXW Wound swab culture: heavy growth, Staphylococcus aureus [24h no growth; 48h heavy growth, Staphylococcus aureus; 72h heavy growth, Staphylococcus aureus] (tech Ruiz)
+  AMX Amoxicillin sensitivity: R [added: growth in CXW] (tech Ruiz)
+  FLU Flucloxacillin sensitivity: S [added: growth in CXW] (tech Ruiz)
+  VAN Vancomycin sensitivity: S [added: growth in CXW] (tech Ruiz)
+  BX Skin biopsy histology: basal cell carcinoma, margins clear [2 blocks, 6 slides, stains H&E,PAS,CK5/6] (tech Kaur, Dr Patel)
+rejected: CXW cannot be read at 24 hours yet
+STATUS request 6 patient MRN-6006 (Hospital B ED, Dr Ito)
+  FBC: ORDERED final within 40m of receipt LATE
+  CXW: ORDERED final 3d to 4d after receipt
+rejected: Unknown Clinic is not a registered clinic
+CASE Harley Skin Clinic/HSC-77 patient Jane Roe (shave biopsy, left cheek): AWAITING SPECIMEN
+rejected: Harley Skin Clinic/HSC-77 not received
+CASE Harley Skin Clinic/HSC-77 patient Jane Roe (shave biopsy, left cheek): SIGNED (1 blocks, 3 slides, stains H&E)
+HISTOLOGY REPORT Harley Skin Clinic/HSC-77 patient Jane Roe for Harley Skin Clinic: shave biopsy, left cheek: benign compound naevus, completely excised [1 blocks, 3 slides, stains H&E] (tech Kaur, Dr Patel)
+STATUS request 7 patient MRN-7007 (Clinical genetics clinic, Dr Haddad)
+  WGS: CONSENTED (Dr Haddad), awaiting weekly shipment final 21d to 42d after shipment
+STATUS request 8 patient MRN-8008 (Clinical genetics clinic, Dr Haddad)
+  WGS: AWAITING CONSENT final 21d to 42d after shipment
+shipment week 1: 1 specimens
+  request 7 WGS tube R7-B patient MRN-7007
+rejected: week 2974 already shipped
+STATUS request 8 patient MRN-8008 (Clinical genetics clinic, Dr Haddad)
+  WGS: AWAITING CONSENT final 21d to 42d after shipment
+STATUS request 7 patient MRN-7007 (Clinical genetics clinic, Dr Haddad)
+  WGS: SHIPPED in week 2974 (partner id DE-GX-4411) final 21d to 42d after shipment
+STATUS request 7 patient MRN-7007 (Clinical genetics clinic, Dr Haddad)
+  WGS: FRESH SPECIMEN REQUESTED by partner: insufficient DNA yield final 21d to 42d after shipment
+rejected: DE-GX-4411 is not current
+STATUS request 7 patient MRN-7007 (Clinical genetics clinic, Dr Haddad)
+  WGS: FRESH SPECIMEN REQUESTED by partner: insufficient DNA yield; new specimen R7-B2 final 21d to 42d after shipment
+shipment week 2: 2 specimens
+  request 7 WGS tube R7-B2 patient MRN-7007
+  request 8 WGS tube R8-B patient MRN-8008
+clinician has 8/WGS:
+  FINAL request 8 patient MRN-8008 for Dr Haddad: WGS Whole genome sequencing (partner institute): not performed: consent withdrawn (withdrawal recorded by Nurse Bello)
+rejected: DE-GX-4503 is not current
+STATUS request 7 patient MRN-7007 (Clinical genetics clinic, Dr Haddad)
+  WGS: SEQUENCING at partner (DE-GX-4502) final 21d to 42d after shipment
+rejected: WGS consent locked: sequencing has begun
+clinician has 7/WGS:
+  FINAL request 7 patient MRN-7007 for Dr Haddad: WGS Whole genome sequencing (partner institute): pathogenic BRCA2 variant c.5946delT, heterozygous (tech Lee)
+shipment of 2023-11-14: 1 specimens
+  request 10 WGS tube R10-B patient MRN-1010
+STATUS request 10 patient MRN-1010 (Clinical genetics clinic, Dr Haddad)
+  WGS: SHIPPED in week 2811 (no partner id yet) final 21d to 42d after shipment LATE
+billed Harley Skin Clinic/HSC-77 HISTOLOGY Jane Roe (Harley Skin Clinic): Harley Skin Clinic CLINIC 76.50 (contract HSC-2027-01: 1 blocks, 3 slides, 1 stains), invoice 1
+billed 11/HBA1C HBA1C MRN-9001 (GP practice): National Health Fund PUBLIC 12.00, invoice 2
+billed 12/HBA1C HBA1C MRN-9001 (Hospital A): patient PATIENT 25.00 (National Health Fund pays HBA1C once per 90d), invoice 3
+billed 14/HBA1C HBA1C MRN-9003 (GP practice): patient PATIENT 25.00 (no insurer), invoice 4
+billed 15/HBA1C HBA1C MRN-9002 (GP practice): Allied Health PRIVATE 18.50, invoice 5
+billed 16/HBA1C HBA1C MRN-9003 (GP practice): patient PATIENT 25.00 (no insurer), invoice 6
+rejected: National Health Fund already paid HBA1C within 90d
+15/HBA1C#1 HBA1C MRN-9002 (GP practice): National Health Fund PUBLIC 12.00 (wrong insurer recorded), invoice 8
+1/GLU billed: false
+billed 1/GLU GLU MRN-1001 (Ward 4): patient PATIENT 8.00 (no insurer), invoice 9
+billed 13/HBA1C HBA1C MRN-9001 (Hospital A): National Health Fund PUBLIC 12.00, invoice 10
+13/HBA1C#1 HBA1C MRN-9001 (Hospital A): patient PATIENT 25.00 (cover lapsed), invoice 12
+ACCOUNTS 2027-01 (up to invoice 5)
+  1. Harley Skin Clinic/HSC-77 HISTOLOGY Jane Roe (Harley Skin Clinic): Harley Skin Clinic CLINIC 76.50 (contract HSC-2027-01: 1 blocks, 3 slides, 1 stains)
+  2. 11/HBA1C HBA1C MRN-9001 (GP practice): National Health Fund PUBLIC 12.00
+  3. 12/HBA1C HBA1C MRN-9001 (Hospital A): patient PATIENT 25.00 (National Health Fund pays HBA1C once per 90d)
+  4. 14/HBA1C HBA1C MRN-9003 (GP practice): patient PATIENT 25.00 (no insurer)
+  5. 15/HBA1C HBA1C MRN-9002 (GP practice): Allied Health PRIVATE 18.50
+  total Allied Health: 18.50
+  total Harley Skin Clinic: 76.50
+  total National Health Fund: 12.00
+  total patient: 50.00
+ACCOUNTS 2027-02 (up to invoice 9)
+  6. 16/HBA1C HBA1C MRN-9003 (GP practice): patient PATIENT 25.00 (no insurer)
+  7. 15/HBA1C#1-credit HBA1C MRN-9002 (GP practice): Allied Health PRIVATE -18.50 (credit of 15/HBA1C)
+  8. 15/HBA1C#1 HBA1C MRN-9002 (GP practice): National Health Fund PUBLIC 12.00 (wrong insurer recorded)
+  9. 1/GLU GLU MRN-1001 (Ward 4): patient PATIENT 8.00 (no insurer)
+  total Allied Health: -18.50
+  total National Health Fund: 12.00
+  total patient: 33.00
+ACCOUNTS 2027-03 (up to invoice 12)
+  10. 13/HBA1C HBA1C MRN-9001 (Hospital A): National Health Fund PUBLIC 12.00
+  11. 13/HBA1C#1-credit HBA1C MRN-9001 (Hospital A): National Health Fund PUBLIC -12.00 (credit of 13/HBA1C)
+  12. 13/HBA1C#1 HBA1C MRN-9001 (Hospital A): patient PATIENT 25.00 (cover lapsed)
+  total National Health Fund: 0.00
+  total patient: 25.00
+ACCOUNTS 2027-04 (open)
+notifiable organisms: 70
+research record: 20 lines
+  P1 recent BX HISTOLOGY [] basal cell carcinoma, margins clear
+  P1 recent AMX SENSITIVITY [Staphylococcus aureus] R
+  P1 recent CXW CULTURE [Staphylococcus aureus] heavy growth, Staphylococcus aureus
+  P1 recent FLU SENSITIVITY [Staphylococcus aureus] S
+  P1 recent VAN SENSITIVITY [Staphylococcus aureus] S
+  P2 recent GLU ANALYSER [] 5.4 mmol/L
+  P2 recent HB ANALYSER [] 142.0 g/L
+  P2 recent K ANALYSER [] 6.2 mmol/L
+  P2 recent UPROT ANALYSER [] 0.05 g/L
+  P3 recent HB ANALYSER [] 150.0 g/L
+  P3 recent K ANALYSER [] 7.1 mmol/L
+  P3 recent NA ANALYSER [] 140 mmol/L
+  P1 recent FBC ANALYSER [] 7.2 x10^9/L
+  P4 recent WGS GENETIC [] pathogenic BRCA2 variant c.5946delT, heterozygous
+  P5 d2027-01-04 HBA1C ANALYSER [] 38.0 mmol/mol
+  P6 d2027-01-10 HBA1C ANALYSER [] 38.0 mmol/mol
+  P7 d2027-01-12 HBA1C ANALYSER [] 38.0 mmol/mol
+  P5 d2027-01-24 HBA1C ANALYSER [] 38.0 mmol/mol
+  P6 d2027-01-28 HBA1C ANALYSER [] 38.0 mmol/mol
+  P5 d2027-04-09 HBA1C ANALYSER [] 38.0 mmol/mol
+patient numbers in the record: false
+daily supply 1: 20 lines
+notified: 17/CXW Streptococcus pyogenes at the 24-hour reading
+notifiable: Vibrio cholerae true, Staphylococcus aureus false
+notification 17/CXW/Streptococcus pyogenes Streptococcus pyogenes: patient MRN-1717, CXW from Hospital B ED (Dr Ito), source laboratory, sent within 24 hours
+notification 18/WGS/Mycobacterium tuberculosis Mycobacterium tuberculosis: patient MRN-1818, WGS from Chest clinic (Dr Haddad), source partner institute, sent within 24 hours
+notification 21/CXW/Vibrio cholerae Vibrio cholerae: patient MRN-2121, CXW from GP practice (Dr Smith), source laboratory, SENT LATE
+MRN-5005 is P1 in the record and opts out
+daily supply 2: 6 lines
+  P8 recent AMX SENSITIVITY [Streptococcus pyogenes] S
+  P8 recent CXW CULTURE [Streptococcus pyogenes] heavy growth, Streptococcus pyogenes
+  P8 recent FLU SENSITIVITY [Streptococcus pyogenes] S
+  P8 recent VAN SENSITIVITY [Streptococcus pyogenes] R
+  P9 recent WGS GENETIC [Mycobacterium tuberculosis] rifampicin resistance (rpoB S450L), Mycobacterium tuberculosis
+  WITHDRAW P1
+research record: 19 lines, opted-out patient present: false
+daily supply 1 now: 14 lines
+rejected: R30-B belongs to request 30
+R30-B complete, R30-U received
+added GLU: R30-B received
+no report yet for 30
+REPORT request 30 patient MRN-3030 for Dr Okafor at Ward 4
+  K Potassium: 4.0 mmol/L [3.5-5.1]  (tech Lee)
+  GLU Glucose: 5.0 mmol/L [3.9-7.8]  (tech Lee)
+  UPROT Urine protein: 0.05 g/L [0.00-0.15]  (tech Ruiz)
+no report yet for 32
+REPORT request 32 patient MRN-3232 for Dr Okafor at Ward 4
+  K Potassium: 4.2 mmol/L [3.5-5.1]  (tech Lee)
+reports for request 32: 1
+courier run: 9000 tubes registered, rejected: NO-SUCH-TUBE
+registered within 30 minutes: true
+received

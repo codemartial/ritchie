@@ -149,7 +149,7 @@ main() {
 ```
 
 The first loop moves each future into the local array, so it waits for
-nothing. The second loop binds `lv` to each element and waits at the
+nothing. The second loop assigns each element to `lv` and waits at the
 compound assignment
 (#secref(<effects-overlap-and-its-limits>, <effects-demand-points>)).
 

@@ -1,0 +1,8 @@
+You are writing a program in Ritchie, a programming language you have not seen before. Learn it only from the skill at @SKILL@: read its SKILL.md first and follow its instructions, including how to compile and run programs. Read no other files on this machine except files under that skill directory, the task file, and your workspace, and do not search the web.
+
+Task: read the task statement in @TASK@. Where it says "output", use `print`, which writes to standard output.
+
+Workspace: @WORKSPACE@ (create it if it does not exist).
+Write the final program to solution.ri in the workspace. Compile and run it as the skill describes, and fix it until it compiles and does what the task asks. Work only in the workspace.
+
+Reply in at most three lines: the number of compile or run attempts you made, whether the final program ran, and one sentence on what made this task harder than expected, or "nothing".

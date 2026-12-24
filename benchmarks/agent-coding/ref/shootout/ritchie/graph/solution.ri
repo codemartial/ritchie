@@ -1,0 +1,47 @@
+solve() -> String {
+    String[] out = []
+    String[] edges = ["a-b", "b-c", "a-d", "d-e", "e-c", "f-g"]
+    [String: String[]] adj = [:]
+    for edge in edges {
+        String[] ends = split(edge, "-")
+        String x = ends[0]
+        String y = ends[1]
+        String[] fromX = adj.get(x) ?? []
+        adj[x] = append(fromX, y)
+        String[] fromY = adj.get(y) ?? []
+        adj[y] = append(fromY, x)
+    }
+    [String: Int] dist = ["a": 0]
+    String[] queue = ["a"]
+    Int head = 0
+    for head < count(queue) {
+        String node = queue[head]
+        head += 1
+        for next in adj[node] {
+            if not has(dist, next) {
+                dist[next] = dist[node] + 1
+                queue = append(queue, next)
+            }
+        }
+    }
+    for node in sort(keys(adj)) {
+        Int? d = dist.get(node)
+        if d {
+            out = append(out, f"{node} {d}")
+        } else {
+            out = append(out, f"{node} -")
+        }
+    }
+    return join(out, "\n")
+}
+
+main() {
+    Int total = 0
+    String last = ""
+    for i in range(100000) {
+        last = solve()
+        total += count(last)
+    }
+    print(last)
+    print(f"checksum {total}")
+}

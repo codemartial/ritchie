@@ -12,7 +12,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// binding is a name introduced in a body: a parameter, a variable, a local constant, a loop variable, or an arm binding, which has no type for a variable whose written type does not resolve, so that a use of that variable receives no further diagnostic.
+// binding is a name introduced in a body.
 type binding struct {
 	name     string
 	typ      syntax.Type
@@ -22,6 +22,14 @@ type binding struct {
 	param    bool
 	read     bool
 }
+
+// variable identifies a local by its declaration, and by its name among the names of one declaration.
+type variable struct {
+	decl syntax.Node
+	name string
+}
+
+func (b *binding) variable() variable { return variable{b.decl, b.name} }
 
 // scope is one lexical scope of a body.
 type scope struct {
@@ -44,7 +52,7 @@ func (s *scope) lookup(name string) *binding {
 	return nil
 }
 
-// captures reports whether a use of a name in this scope reads a binding that a routine outside the innermost closure introduces.
+// captures reports whether a use in this scope reads a variable that a routine outside the closure introduces.
 func (s *scope) captures(name string) bool {
 	crossed := false
 	for sc := s; sc != nil; sc = sc.parent {
@@ -56,12 +64,12 @@ func (s *scope) captures(name string) bool {
 	return false
 }
 
-// declared reports whether this scope, or the outermost scope of the routine when this scope is it, introduces the name.
+// declared reports whether this scope introduces the name.
 func (s *scope) declared(name string) bool {
 	return s.names[name] != nil
 }
 
-// routine is the context of the body being typed: the declaration, its results, its receiver, and the control context.
+// routine is the context of the body being typed.
 type routine struct {
 	fn       *syntax.Func
 	closure  *syntax.Closure
@@ -74,6 +82,7 @@ type routine struct {
 	arm      *armContext
 	node     Node
 	facts    *flow
+	handlers int
 }
 
 // loop is one enclosing loop of the statement being walked, with the flow facts of its breaks and of its continues.
@@ -94,7 +103,7 @@ type armContext struct {
 	compound  bool
 }
 
-// flow is the one set of flow facts, where live reports whether the path is live, assigned holds the variables definitely assigned, stores holds the variables that a store has definitely given a value since the start of the innermost brace handler arm, present holds the nullable paths known present, lost gives for each path that a store, a call, or a join removed the origin that removed it, and why is the edge that the facts reach a join by.
+// flow is the one set of flow facts of a path through a routine.
 type flow struct {
 	live     bool
 	assigned map[*binding]bool
@@ -133,10 +142,12 @@ func (f flow) add(path string) {
 	delete(f.lost, path)
 }
 
-// enclosed empties the present paths at the start of a closure body, because the body can run after any later store to a captured path.
-func (f flow) enclosed(at string) {
-	clear(f.lost)
-	f.remove("in the closure body at "+at+", which starts with no present path", func(string) bool { return true })
+// enclosed turns the facts at the creation of a closure into those at the start of its body.
+func (f flow) enclosed(params []*syntax.Param) {
+	for _, p := range params {
+		f.drop(p.Name, "")
+		maps.DeleteFunc(f.lost, func(path, _ string) bool { return path == p.Name || strings.HasPrefix(path, p.Name+".") })
+	}
 }
 
 // remove removes the present paths that a store or a call ends, recording why for each.
@@ -170,7 +181,7 @@ func meet(a, b flow) flow {
 	return meetAll([]flow{a, b})
 }
 
-// meetAll joins the facts of several paths: live when one is, and assigned or present only when every live path says so, because a path that no execution takes carries every fact, where each path that the join removes records the edge of a live path that lacks it, with the store or call that ended it on that edge, so that a use of the path can report that origin.
+// meetAll joins the facts of one or more paths.
 func meetAll(paths []flow) flow {
 	var live []flow
 	for _, p := range paths {
@@ -179,10 +190,7 @@ func meetAll(paths []flow) flow {
 		}
 	}
 	if len(live) == 0 {
-		out := newFlow()
-		if len(paths) > 0 {
-			out = paths[len(paths)-1].copy()
-		}
+		out := paths[len(paths)-1].copy()
 		out.live, out.why = false, ""
 		return out
 	}
@@ -216,7 +224,7 @@ func meetAll(paths []flow) flow {
 	return out
 }
 
-// lacks describes why a path is absent on the edge of these facts: the edge, followed by the store or call that ended the path on it.
+// lacks describes why a path is absent on the edge of these facts.
 func (f flow) lacks(path string) string {
 	why := f.lost[path]
 	switch {
@@ -228,13 +236,13 @@ func (f flow) lacks(path string) string {
 	return why
 }
 
-// trial records how much state a walk of a loop body has appended, so that a walk from head facts that are not yet stable can be undone before the next one.
+// trial records how much state a walk of a loop body has appended.
 type trial struct {
 	faults, diags, readable, nodes, edges int
 	breaks, continues                     []int
 }
 
-// mark records the state that a walk of a loop body appends to: the diagnostics, the variables that must be read, the call graph, and the transfers to the enclosing loops.
+// mark records the state that a walk of a loop body appends to.
 func (c *checker) mark(r *routine) trial {
 	t := trial{faults: len(c.faults), diags: len(c.diags), readable: len(c.readable), nodes: len(c.nodes), edges: len(c.edges[r.node])}
 	for _, l := range r.loops {
@@ -244,7 +252,7 @@ func (c *checker) mark(r *routine) trial {
 	return t
 }
 
-// undo removes what a walk appended after a mark, where the closures the walk typed leave the call graph with their calls.
+// undo removes what a walk appended after a mark.
 func (c *checker) undo(r *routine, t trial) {
 	c.faults, c.diags, c.readable = c.faults[:t.faults], c.diags[:t.diags], c.readable[:t.readable]
 	for _, n := range c.nodes[t.nodes:] {
@@ -259,7 +267,7 @@ func (c *checker) undo(r *routine, t trial) {
 	}
 }
 
-// fixedPoint walks a loop body from the greatest fixed point of the present paths at its head: each walk starts from the entry facts restricted to the paths that the previous walk kept on every edge back to the head, and the walk whose head facts are stable is kept, because the transfer of a walk only removes facts as its head loses them.
+// fixedPoint walks a loop body from the greatest fixed point of the facts at its head.
 func (c *checker) fixedPoint(l *loop, r *routine, entry flow, walk func(head flow) flow) flow {
 	head := entry.copy()
 	for {
@@ -268,11 +276,11 @@ func (c *checker) fixedPoint(l *loop, r *routine, entry flow, walk func(head flo
 		end := walk(head.copy())
 		back := fmt.Sprintf("on the edge back to the head of the loop at %s", where(l.node))
 		next := meetAll(append([]flow{head.edge("on entry to the loop at " + where(l.node)), end.edge(back)}, l.continues...))
-		if !entry.live || len(next.present) == len(head.present) {
+		if !entry.live || len(next.present) == len(head.present) && len(next.assigned) == len(head.assigned) {
 			return head
 		}
 		c.undo(r, t)
-		head.present, head.lost = next.present, next.lost
+		head.present, head.lost, head.assigned = next.present, next.lost, next.assigned
 	}
 }
 

@@ -21,7 +21,7 @@ type root struct {
 	self bool
 }
 
-// step is one selection of a place by a field, by an index or key that is a literal or a local, or by an index or key that is a computation over literals, locals, and counts of places, for which text holds the computation, where any other index or key leaves all four fields empty.
+// step is one selection of a place by a field, or by an index or key.
 type step struct {
 	field   string
 	literal string
@@ -29,7 +29,7 @@ type step struct {
 	text    string
 }
 
-// place is a path of field and index selections from a root, where fixed reports that every index selects an element of an array or an entry of a dictionary by a literal, by a local, or by a computation, that no selection reads the value of a nullable, and that every value that the path selects from is of the deep copy class, so that two reads of the path select one place while no statement stores to those locals or changes a root that a computation reads, which reads lists, and the owner of the root owns the storage of the place, which a value of the flat copy class shares with its copies.
+// place is a path of field and index selections from a root.
 type place struct {
 	root  root
 	steps []step
@@ -49,7 +49,17 @@ func (p *Program) rootOf(x *syntax.Name) (root, bool) {
 	return root{decl: b.decl, name: b.name}, true
 }
 
-// placeOf returns the place that an expression reads or that a target stores to, or false for an expression that is no path from a local or from self.
+// instance reports whether a type is an entity, whose fields can have several paths through equal references.
+func (p *Program) instance(t syntax.Type) bool {
+	n, ok := t.(*syntax.Named)
+	if !ok {
+		return false
+	}
+	e := p.Table.Lookup(n.Module, n.Name)
+	return e != nil && e.Kind == resolve.EntityKind && !e.Identity
+}
+
+// placeOf returns the place that an expression reads or that a target stores to, or false when it is no path.
 func (p *Program) placeOf(x syntax.Expr) (place, bool) {
 	at := place{fixed: true}
 	for {
@@ -67,6 +77,11 @@ func (p *Program) placeOf(x syntax.Expr) (place, bool) {
 		case *syntax.FieldRead:
 			at.fixed = at.fixed && p.Copy(p.types[y.X]) == builtin.Deep
 			at.steps = append(at.steps, step{field: y.Name})
+			if p.instance(p.types[y.X]) {
+				at.root = root{self: true}
+				slices.Reverse(at.steps)
+				return at, true
+			}
 			x = y.X
 		case *syntax.IndexRead:
 			_, array := p.types[y.X].(*syntax.Array)
@@ -81,7 +96,7 @@ func (p *Program) placeOf(x syntax.Expr) (place, bool) {
 	}
 }
 
-// selection returns the step of an index of an array or of a key of a dictionary and the roots that its computation reads, where the step is a literal of an integer or of a string, a local, which as a key has a type without a part that a statement stores to, or a computation, which a local of any other type is.
+// selection returns the step of an index of an array or of a key of a dictionary, and the roots that it reads.
 func (p *Program) selection(x syntax.Expr, array bool) (step, []root) {
 	switch x := x.(type) {
 	case *syntax.Lit:
@@ -102,7 +117,7 @@ func (p *Program) selection(x syntax.Expr, array bool) (step, []root) {
 	return step{text: text}, reads
 }
 
-// atom reports whether a type is a built-in type of the flat copy class or an enum, whose values have no part that a statement stores to.
+// atom reports whether a type is a built-in type of the flat copy class or an enum.
 func (p *Program) atom(t syntax.Type) bool {
 	if c, ok := builtin.Of(t); ok {
 		return c.Copy == builtin.Flat
@@ -115,7 +130,7 @@ func (p *Program) atom(t syntax.Type) bool {
 	return e != nil && e.Kind == resolve.EnumKind
 }
 
-// computation returns a text that two computations share only when they yield one value while no statement changes a root that they read, and those roots, for an expression of integer literals, locals and their fields that hold no future, primitive operators, and counts of places.
+// computation returns a text that two computations share only when they yield one value, and the roots they read.
 func (p *Program) computation(x syntax.Expr) (string, []root, bool) {
 	switch x := x.(type) {
 	case *syntax.Lit:
@@ -180,7 +195,7 @@ func indexes(x syntax.Expr) []syntax.Expr {
 	}
 }
 
-// same reports whether two selections select one part when both are evaluated while no statement stores to their locals.
+// same reports whether two selections select one part while no statement stores to their locals.
 func (s step) same(t step) bool {
 	return s == t && s != step{}
 }
@@ -224,7 +239,7 @@ func (at place) overlaps(other place) bool {
 	return at.within(other) || other.within(at)
 }
 
-// operands returns the expressions that the evaluation of an expression evaluates, in written order, where a closure has none, because its body runs when it is called.
+// operands returns the expressions that the evaluation of an expression evaluates, in written order.
 func operands(x syntax.Expr) []syntax.Expr {
 	values := func(first []syntax.Expr, args []*syntax.Arg) []syntax.Expr {
 		for _, a := range args {
@@ -290,7 +305,7 @@ func operands(x syntax.Expr) []syntax.Expr {
 	return nil
 }
 
-// effect is what the evaluation of one statement does to the sites of its unit, where reads holds the sites whose place it reads, stores holds the sites whose place it stores as a whole, into holds the sites whose storage a store of the statement writes into after its values are evaluated, stale holds the sites whose place holds an index local that it stores, later holds the sites that the candidates of a match read after its subject, and fails reports whether an operation of the statement can fail.
+// effect is what the evaluation of one statement does to the sites of its unit.
 type effect struct {
 	reads  *big.Int
 	stores *big.Int
@@ -307,7 +322,7 @@ type span struct {
 	next  *big.Int
 }
 
-// liveness is the liveness pass of one unit: the sites that are live when the unit ends, the effect of each statement, and the sites that are live after each statement evaluates its values and after its evaluation fails.
+// liveness is the liveness pass of one unit.
 type liveness struct {
 	u       *unit
 	end     *big.Int
@@ -327,11 +342,11 @@ func union(sets ...*big.Int) *big.Int {
 
 func minus(a, b *big.Int) *big.Int { return new(big.Int).AndNot(a, b) }
 
-// run computes the sets of the pass, where a site is live when the unit ends if its root is self or a local that a closure captured, because the caller observes the receiver and the closure keeps its locals for its next call.
+// run computes the sets of the pass, where a site is live when a routine ends if its root is self.
 func (u *unit) run() *liveness {
 	lv := &liveness{u: u, end: new(big.Int), effects: map[syntax.Node]*effect{}, after: map[syntax.Node]*big.Int{}, failed: map[syntax.Node]*big.Int{}}
 	for i, s := range u.sites {
-		if s.at.root.self || u.captured(s.at.root) {
+		if s.at.root.self && u.closure == nil {
 			lv.end.SetBit(lv.end, i, 1)
 		}
 	}
@@ -347,7 +362,7 @@ func (lv *liveness) list(stmts []syntax.Stmt, out *big.Int) *big.Int {
 	return out
 }
 
-// stmt returns the sites that are live before a statement from those that are live after it, and records the sets of the statement, where an iterator loop over a place reads the place at the start of each visit.
+// stmt returns the sites that are live before a statement from those that are live after it.
 func (lv *liveness) stmt(s syntax.Stmt, out *big.Int) *big.Int {
 	switch s := s.(type) {
 	case *syntax.Block:
@@ -408,7 +423,7 @@ func (lv *liveness) stmt(s syntax.Stmt, out *big.Int) *big.Int {
 		if !e.fails {
 			bad = minus(bad, lv.end)
 		}
-		return union(e.reads, ok, bad)
+		return union(e.reads, e.stale, ok, bad)
 	case *syntax.Return:
 		out = lv.end
 	}
@@ -426,7 +441,7 @@ func (lv *liveness) failure(e *effect) *big.Int {
 	return new(big.Int)
 }
 
-// target returns the loop that a break or a continue with a label leaves or continues, which is the innermost loop for an empty label.
+// target returns the loop that a break or a continue with a label leaves or continues.
 func (lv *liveness) target(label string) *span {
 	for _, l := range slices.Backward(lv.loops) {
 		if label == "" || l.label == label {
@@ -436,7 +451,7 @@ func (lv *liveness) target(label string) *span {
 	panic("check: a break or a continue stands outside every loop")
 }
 
-// effect returns the effect of a statement, of the subject and candidates of a match, of the source and variables of an iterator loop, or of the bindings of an arm.
+// effect returns the effect of a statement or of a part of a match, of an iterator loop, or of an arm.
 func (lv *liveness) effect(n syntax.Node) *effect {
 	if e := lv.effects[n]; e != nil {
 		return e
@@ -465,7 +480,7 @@ func (lv *liveness) effect(n syntax.Node) *effect {
 		lv.exprs(n.Values, e)
 	case *syntax.Match:
 		lv.expr(n.Subject, e)
-		later := &effect{reads: e.later}
+		later := &effect{reads: e.later, stale: e.later}
 		for _, arm := range n.Arms {
 			lv.exprs(arm.Patterns, later)
 		}
@@ -486,7 +501,7 @@ func (lv *liveness) effect(n syntax.Node) *effect {
 	return e
 }
 
-// store records a store to a place, which replaces each site that the place covers, writes into the storage of each site that holds the array or dictionary of the last index of the place, which is a read of that site after the values of the statement, can fail when the place has an index, and makes each site stale whose place selects by the local that it stores as a whole or by a computation that reads its root.
+// store records a store to a place, which replaces each site that the place covers.
 func (lv *liveness) store(at place, e *effect) {
 	last := -1
 	for i, s := range at.steps {
@@ -510,7 +525,7 @@ func (lv *liveness) store(at place, e *effect) {
 	lv.change(at.root, e)
 }
 
-// change records that a statement changes a root: each site is stale whose place selects by a computation that reads the root.
+// change records that a statement changes a root.
 func (lv *liveness) change(r root, e *effect) {
 	for i, s := range lv.u.sites {
 		if slices.Contains(s.at.reads, r) {
@@ -526,7 +541,7 @@ func (lv *liveness) exprs(xs []syntax.Expr, e *effect) {
 	}
 }
 
-// expr records the reads of an expression: each site that a place of the expression overlaps, and each site at a local or at self that a closure of the expression captures.
+// expr records the reads of an expression.
 func (lv *liveness) expr(x syntax.Expr, e *effect) {
 	p := lv.u.o.p
 	if x == nil {
@@ -566,7 +581,7 @@ func (lv *liveness) read(at place, e *effect) {
 	}
 }
 
-// captures returns the roots that the body of a closure names, which are the locals and the receiver that its creation copies and the locals that the closure declares.
+// captures returns the roots that the body of a closure names.
 func (p *Program) captures(x *syntax.Closure) []root {
 	var out []root
 	syntax.Inspect(x, func(n syntax.Node) bool {

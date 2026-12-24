@@ -15,7 +15,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// attempt is the evaluation of a fallible operation: its result expressions and the Go error or the rlr fault that tells its failure, or both when a fault skips the call.
+// attempt is the evaluation of a fallible operation.
 type attempt struct {
 	results []string
 	err     string
@@ -23,10 +23,10 @@ type attempt struct {
 	callee  *syntax.Func
 }
 
-// expr returns the Go expression of a single-valued kernel expression, writing the statements its evaluation needs before it.
+// expr returns the Go expression of a single-valued kernel expression.
 func (f *fn) expr(x syntax.Expr) string {
 	if ix, ok := x.(*syntax.IndexRead); ok && f.e.p.Instances(ix.X) {
-		return f.instance(x) + "." + identifier
+		return f.instance(x) + "." + identifierField
 	}
 	switch x := x.(type) {
 	case *syntax.Lit:
@@ -37,7 +37,7 @@ func (f *fn) expr(x syntax.Expr) string {
 		return f.name(x)
 	case *syntax.Self:
 		if f.e.entityOf(f.self) != nil {
-			return "self." + identifier
+			return "self." + identifierField
 		}
 		return "(*self)"
 	case *syntax.Prim:
@@ -80,7 +80,7 @@ func (f *fn) expr(x syntax.Expr) string {
 	}
 }
 
-// payload returns the present value of a nullable path that the kernel narrows, read without a presence test because the presence facts of the kernel checker hold, and the value of any other expression.
+// payload returns the present value of a nullable path that the kernel narrows.
 func (f *fn) payload(x syntax.Expr, v string) string {
 	if f.e.p.Narrowed(x) {
 		return v + ".Value()"
@@ -88,7 +88,7 @@ func (f *fn) payload(x syntax.Expr, v string) string {
 	return v
 }
 
-// livePayload returns the place of the present value of a nullable path that the kernel narrows, taken without a presence test, and any other place unchanged.
+// livePayload returns the place of the present value of a nullable path that the kernel narrows.
 func (f *fn) livePayload(x syntax.Expr, place string) string {
 	if !f.e.p.Narrowed(x) {
 		return place
@@ -99,7 +99,7 @@ func (f *fn) livePayload(x syntax.Expr, place string) string {
 	return "(*" + place + ".Place())"
 }
 
-// throughBox reports whether a place lies under the present value of a narrowed nullable that is an rlr.Box, whose write first gives the box its own copy of the value.
+// throughBox reports whether a place lies under the present value of a narrowed nullable that is an rlr.Box.
 func (f *fn) throughBox(x syntax.Expr) bool {
 	for {
 		if f.e.p.Narrowed(x) && f.e.boxed(f.e.p.TypeOf(x)) {
@@ -116,7 +116,7 @@ func (f *fn) throughBox(x syntax.Expr) bool {
 	}
 }
 
-// settle stores each value that is not stable in a temporary, so that a value that copies a box is taken before a write through a box of the same statement replaces the shared value with a copy.
+// settle stores each value that is not stable in a temporary.
 func (f *fn) settle(xs []syntax.Expr, vs []string) {
 	for i, v := range vs {
 		if !f.stable(xs[i], v) {
@@ -135,8 +135,8 @@ func (f *fn) name(x *syntax.Name) string {
 		return "nil"
 	}
 	if _, ok := f.local(x.Name); ok && x.Module == "" {
-		if f.e.p.Instance(x) {
-			return localName(x.Name) + "." + identifier
+		if f.e.p.Given(x) {
+			return localName(x.Name) + "." + identifierField
 		}
 		return f.payload(x, localName(x.Name))
 	}
@@ -152,7 +152,7 @@ func (f *fn) name(x *syntax.Name) string {
 	return f.bound(en.Decl.(*syntax.Func), f.e.p.TypeOf(x).(*syntax.FuncType))
 }
 
-// bound returns a top-level function as a function value of type ft, which calls it under the invocation of the routine that took the value.
+// bound returns a top-level function as a function value of type ft.
 func (f *fn) bound(fn *syntax.Func, ft *syntax.FuncType) string {
 	params := make([]string, len(ft.Params))
 	args := []string{invocation}
@@ -172,7 +172,7 @@ func (f *fn) bound(fn *syntax.Func, ft *syntax.FuncType) string {
 func (f *fn) propagate(a attempt) {
 	if a.fault != "" {
 		f.line("if %s != rlr.NoFault {", a.fault)
-		f.leave(fmt.Sprintf("rlr.Origin(%s, %d, %s)", a.fault, f.loc, f.raiser), nil)
+		f.leave(fmt.Sprintf("rlr.Origin(%s, %s, %s)", a.fault, f.loc, f.raiser), nil)
 		f.line("}")
 	}
 	if a.err != "" {
@@ -198,7 +198,7 @@ func (f *fn) discard(x syntax.Expr) {
 	f.propagate(f.attempt(x, false))
 }
 
-// failure returns the Go error of an attempt, built from its fault when the operation is a built-in one or a resolution failed.
+// failure returns the Go error of an attempt.
 func (f *fn) failure(a attempt) (string, *syntax.Func) {
 	if a.fault == "" {
 		return a.err, a.callee
@@ -208,12 +208,12 @@ func (f *fn) failure(a attempt) (string, *syntax.Func) {
 		f.line("var %s error", a.err)
 	}
 	f.line("if %s != rlr.NoFault {", a.fault)
-	f.line("%s = rlr.Origin(%s, %d, %s)", a.err, a.fault, f.loc, f.raiser)
+	f.line("%s = rlr.Origin(%s, %s, %s)", a.err, a.fault, f.loc, f.raiser)
 	f.line("}")
 	return a.err, a.callee
 }
 
-// attempt evaluates a fallible operation without testing its failure, which is a call, or an operator, index, slice, or formatted string with a fault set, where an operation of the unit of an entity is a call.
+// attempt evaluates a fallible operation without testing its failure.
 func (f *fn) attempt(x syntax.Expr, keep bool) attempt {
 	switch x := x.(type) {
 	case *syntax.Call:
@@ -266,7 +266,7 @@ func (f *fn) attempt(x syntax.Expr, keep bool) attempt {
 	}
 }
 
-// invoke writes a call of a routine with a uniform error result, testing the error only when the callee's raise set is not empty.
+// invoke writes a call of a routine with a uniform error result.
 func (f *fn) invoke(call string, results int, site check.RaiseSet, callee *syntax.Func, keep bool) attempt {
 	var a attempt
 	a.callee = callee
@@ -317,15 +317,12 @@ func (f *fn) call(x *syntax.Call, keep bool) attempt {
 	results := len(f.e.p.Results(x))
 	if fn := f.e.p.CalleeOf(x).Func(); fn != nil {
 		if k := f.e.p.CalleeOf(x); k.Remote() {
-			_, vs := f.argList(x.Args, fn)
-			a := f.operation(f.e.t.Of(fn).Owner, fn.Name, f.e.p.Marks.Mutates(fn), vs, f.e.p.Results(x), keep)
+			xs, vs := f.argList(x.Args, fn)
+			a := f.direct(fn, x, xs, vs, f.e.p.Results(x), keep)
 			a.callee = fn
 			return a
 		}
 		args := f.args(x.Args, fn, false)
-		if f.entity && f.e.p.Creates(fn) {
-			args = invocation + ", " + creation + strings.TrimPrefix(args, invocation)
-		}
 		return f.invoke(f.e.funcName(fn)+"("+args+")", results, f.e.p.Site(x), fn, keep)
 	}
 	ft := f.e.p.TypeOf(x.Callee).(*syntax.FuncType)
@@ -336,7 +333,7 @@ func (f *fn) call(x *syntax.Call, keep bool) attempt {
 	return f.invoke(vals[0]+"("+strings.Join(vals[1:], ", ")+")", results, f.e.p.Site(x), nil, keep)
 }
 
-// methodCall writes a call on a receiver as a struct method on the receiver's place, as a type-level method of a struct, or as a built-in method, where the unit of an entity type executes a call of a method on an entity.
+// methodCall writes a call on a receiver as a struct method, a type-level method, or a built-in method.
 func (f *fn) methodCall(x *syntax.MethodCall, keep bool) attempt {
 	if op := f.e.p.Operation(x); op != nil {
 		return f.builtin(op, x, append([]syntax.Expr{x.Receiver}, argValues(x.Args)...), keep)
@@ -353,18 +350,25 @@ func (f *fn) methodCall(x *syntax.MethodCall, keep bool) attempt {
 		args := f.args(x.Args, fn, false)
 		return f.invoke(f.e.funcName(fn)+"("+args+")", results, f.e.p.Site(x), fn, keep)
 	}
-	if f.e.p.PlaceSelectors(x) != nil {
+	if f.joined(x.Receiver) {
+		recv := f.instance(x.Receiver)
+		return f.invoke(recv+"."+f.e.funcName(fn)+"("+f.args(x.Args, fn, false)+")", results, f.e.p.Site(x), fn, keep)
+	}
+	if f.e.p.PlaceSelectors(x) != nil && !f.e.throughError(x.Receiver) {
 		return f.placeCall(x, fn, keep)
 	}
-	recv := f.receiver(x.Receiver)
+	recv, root := f.rooted(f.e.p.Mutator(fn), func() string { return f.receiver(x.Receiver) })
 	args := f.args(x.Args, fn, f.throughBox(x.Receiver))
+	if root != "" {
+		f.line("%s", root)
+	}
 	return f.invoke(recv+"."+f.e.funcName(fn)+"("+args+")", results, f.e.p.Site(x), fn, keep)
 }
 
-// placeCall writes a method call on an element or entry receiver as one operation that consists of the index and key operands, the arguments, the resolution of the place, the call through copies of the dictionary entries on the path, and their write-back, where a failed resolution is the fault of the attempt and skips the call.
+// placeCall writes a method call on an element or entry receiver as one operation.
 func (f *fn) placeCall(x *syntax.MethodCall, fn *syntax.Func, keep bool) attempt {
 	var checks []string
-	recv := f.mutand(x.Receiver, &checks)
+	recv, root := f.rooted(f.e.p.Mutator(fn), func() string { return f.mutand(x.Receiver, &checks) })
 	copies := f.takeCopies()
 	args := f.args(x.Args, fn, f.throughBox(x.Receiver))
 	a := attempt{callee: fn, fault: f.temp(), err: f.temp()}
@@ -392,13 +396,16 @@ func (f *fn) placeCall(x *syntax.MethodCall, fn *syntax.Func, keep bool) attempt
 	f.line("var %s error", a.err)
 	f.line("if %s == rlr.NoFault {", a.fault)
 	f.reread(copies)
+	if root != "" {
+		f.line("%s", root)
+	}
 	f.line("%s = %s.%s(%s)", strings.Join(append(left, a.err), ", "), recv, f.e.funcName(fn), args)
 	f.writeBack(copies)
 	f.line("}")
 	return a
 }
 
-// mutand returns the Go place of a method receiver path as place does, where a receiver that is itself a dictionary entry is a copy of the entry, because a Go map element is not addressable.
+// mutand returns the Go place of a method receiver path as place does.
 func (f *fn) mutand(x syntax.Expr, checks *[]string) string {
 	if ix, ok := x.(*syntax.IndexRead); ok {
 		if _, dict := f.e.p.TypeOf(ix.X).(*syntax.Dict); dict {
@@ -408,7 +415,7 @@ func (f *fn) mutand(x syntax.Expr, checks *[]string) string {
 	return f.place(x, checks)
 }
 
-// receiver returns the addressable Go place of a method receiver, so that the method changes the value the receiver names, or a temporary that holds the value when the receiver is an enum member reached through its type, which is no place.
+// receiver returns the addressable Go place of a method receiver, which is a temporary for a path that is not a place.
 func (f *fn) receiver(x syntax.Expr) string {
 	switch x := x.(type) {
 	case *syntax.Self:
@@ -418,15 +425,20 @@ func (f *fn) receiver(x syntax.Expr) string {
 			return f.place(x, nil)
 		}
 	case *syntax.FieldRead:
-		return f.place(x, nil)
+		if f.isPlace(x) {
+			return f.place(x, nil)
+		}
 	case *syntax.IndexRead:
+		if !f.isPlace(x) {
+			break
+		}
 		if _, dict := f.e.p.TypeOf(x.X).(*syntax.Dict); dict {
 			f.e.internal(x, "a method call on a dictionary entry did not go through placeCall")
 			return "_"
 		}
 		return f.place(x, nil)
 	}
-	v := f.expr(x)
+	v, _ := f.rooted(false, func() string { return f.expr(x) })
 	t := f.temp()
 	f.line("%s := %s", t, v)
 	return t
@@ -440,26 +452,33 @@ func argValues(args []*syntax.Arg) []syntax.Expr {
 	return out
 }
 
-// args returns the Go argument list of a call of a declared routine: the invocation of the caller, then the kernel arguments, positional in parameter order, each converted to its parameter type and copied when its mode is a copy, and settled when the receiver lies under a box.
+// args returns the Go argument list of a call of a declared routine.
 func (f *fn) args(args []*syntax.Arg, fn *syntax.Func, settled bool) string {
 	xs, vs := f.argList(args, fn)
 	if settled {
 		f.settle(xs, vs)
 	}
-	return strings.Join(append([]string{invocation}, vs...), ", ")
+	first := []string{invocation}
+	if f.entity && f.e.p.Extends(fn) {
+		first = append(first, transaction)
+	}
+	return strings.Join(append(first, vs...), ", ")
 }
 
-// argList returns the kernel arguments of a call of a declared routine and their converted Go values, where an instance of the transaction that is the argument of a participant is passed as the pointer to its state.
+// argList returns the kernel arguments of a call of a declared routine and their converted Go values.
 func (f *fn) argList(args []*syntax.Arg, fn *syntax.Func) ([]syntax.Expr, []string) {
 	xs := argValues(args)
 	out := make([]string, len(xs))
-	passed := func(i int) bool { return f.e.p.Participant(fn.Params[i]) && f.e.p.Instance(xs[i]) }
+	passed := func(i int) bool { return f.entity && f.e.p.Participant(fn.Params[i]) }
 	for i, x := range xs {
-		if passed(i) {
+		switch {
+		case !passed(i):
+			out[i] = f.expr(x)
+		case f.e.p.Instance(x):
 			out[i] = f.instance(x)
-			continue
+		default:
+			out[i] = f.instances(x)
 		}
-		out[i] = f.expr(x)
 	}
 	for i, x := range xs {
 		if !passed(i) {
@@ -469,7 +488,7 @@ func (f *fn) argList(args []*syntax.Arg, fn *syntax.Func) ([]syntax.Expr, []stri
 	return xs, out
 }
 
-// converted returns the Go expression of an argument of a built-in call after the conversion that the typer recorded for it.
+// converted returns the Go expression of an argument of a built-in call after its recorded conversion.
 func (e *emitter) converted(c check.Conversion, v string) string {
 	switch c.Kind {
 	case check.Widening:
@@ -484,7 +503,7 @@ func (e *emitter) converted(c check.Conversion, v string) string {
 	return v
 }
 
-// builtin writes a call of the rlr function of a built-in operation, which is the in-place function of the row when the call consumes its first argument: the formatting module first where the row takes one, each argument under its recorded conversion, and the functions of the row's extra parameters after the arguments, where a receiver taken by address under a dictionary entry is a copy of the entry that is written back after the call.
+// builtin writes a call of the rlr function of a built-in operation.
 func (f *fn) builtin(op *check.Operation, at syntax.Expr, args []syntax.Expr, keep bool) attempt {
 	row := op.Row
 	name, extras := f.e.rowFunction(op)
@@ -515,7 +534,7 @@ func (f *fn) builtin(op *check.Operation, at syntax.Expr, args []syntax.Expr, ke
 		switch {
 		case row.Name == "r::report" && f.relayed[v] != "":
 			v = f.relayed[v]
-		case c.Kind == check.Address && !isTemp(v) && !isPlace(args[i]):
+		case c.Kind == check.Address && !isTemp(v) && (!isPlace(args[i]) || f.e.throughError(args[i])):
 			v = f.e.converted(c, f.spillText(v))
 		default:
 			v = f.e.converted(c, v)
@@ -540,7 +559,11 @@ func (f *fn) builtin(op *check.Operation, at syntax.Expr, args []syntax.Expr, ke
 		}
 	}
 	f.reread(copies)
-	a := f.rlrCall("rlr."+name+"("+strings.Join(goArgs, ", ")+")", row, keep, f.e.p.Retained(at))
+	call := "rlr." + name + "(" + strings.Join(goArgs, ", ") + ")"
+	if f.e.unboxed(op) {
+		call = "rlr.BoxOption(" + call + ")"
+	}
+	a := f.rlrCall(call, row, keep, f.e.p.Retained(at))
 	f.writeBack(copies)
 	return a
 }
@@ -562,7 +585,48 @@ func (e *emitter) throughEntry(x syntax.Expr) bool {
 	}
 }
 
-// copier returns the copy function that an rlr function of a built-in operation takes for its elements, which is nil for the in-place function of a block copy.
+// isPlace reports whether a path starts at a variable, self, or a joined instance and selects no field of an error.
+func (f *fn) isPlace(x syntax.Expr) bool {
+	if f.e.throughError(x) {
+		return false
+	}
+	for {
+		switch y := x.(type) {
+		case *syntax.Name:
+			return y.Owner == nil
+		case *syntax.Self:
+			return true
+		case *syntax.FieldRead:
+			if f.joined(y.X) {
+				return true
+			}
+			x = y.X
+		case *syntax.IndexRead:
+			x = y.X
+		default:
+			return false
+		}
+	}
+}
+
+// throughError reports whether a path selects a field of an error, which is a value and not a place.
+func (e *emitter) throughError(x syntax.Expr) bool {
+	for {
+		switch y := x.(type) {
+		case *syntax.FieldRead:
+			if isError(e.p.TypeOf(y.X)) {
+				return true
+			}
+			x = y.X
+		case *syntax.IndexRead:
+			x = y.X
+		default:
+			return false
+		}
+	}
+}
+
+// copier returns the copy function that an rlr function of a built-in operation takes for its elements.
 func (e *emitter) copier(op *check.Operation) string {
 	if op.Variant == builtin.BlockCopy {
 		return "nil"
@@ -570,7 +634,7 @@ func (e *emitter) copier(op *check.Operation) string {
 	return e.cloneFn(op.Element())
 }
 
-// rowFunction returns the rlr function of the variant of a built-in operation with its extra parameters, where a nullable element type selects the flat function of the row and a dictionary with projected keys its keyed function, or an empty name when rlr has no function for these bindings.
+// rowFunction returns the rlr function of the variant of a built-in operation with its extra parameters.
 func (e *emitter) rowFunction(op *check.Operation) (string, []builtin.Extra) {
 	row := op.Row
 	name, extras := row.Function(op.Variant)
@@ -588,6 +652,19 @@ func (e *emitter) rowFunction(op *check.Operation) (string, []builtin.Extra) {
 	return name, extras
 }
 
+// unboxed reports whether the rlr function of a built-in returns an rlr.Option that the code holds as an rlr.Box.
+func (e *emitter) unboxed(op *check.Operation) bool {
+	if len(op.Row.Results) != 1 {
+		return false
+	}
+	n, nullable := op.Row.Results[0].(*syntax.Nullable)
+	if !nullable {
+		return false
+	}
+	letter, isLetter := builtin.Letter(n.Elem)
+	return isLetter && op.Bindings[letter] != nil && e.boxed(op.Bindings[letter])
+}
+
 // isPlace reports whether an expression reads a place, whose Go expression has an address.
 func isPlace(x syntax.Expr) bool {
 	switch x.(type) {
@@ -597,7 +674,7 @@ func isPlace(x syntax.Expr) bool {
 	return false
 }
 
-// rlrCall writes the call of a row's rlr function by the results the row has: its values, and the fault it raises when its fault set is not empty, where the fault of a retained call is discarded, because the compiler has evaluated the call.
+// rlrCall writes the call of a row's rlr function by the results the row has.
 func (f *fn) rlrCall(call string, row *builtin.Row, keep, retained bool) attempt {
 	var a attempt
 	var left []string
@@ -628,7 +705,7 @@ func (f *fn) rlrCall(call string, row *builtin.Row, keep, retained bool) attempt
 	return a
 }
 
-// slice writes a slice through the rlr function of its row, which is the in-place function when the slice consumes its sequence, where an omitted bound is the start or the end of the sequence and the elements of an array are copied.
+// slice writes a slice through the rlr function of its row.
 func (f *fn) slice(x *syntax.Slice, keep bool) attempt {
 	op := f.e.p.Operation(x)
 	parts := []syntax.Expr{x.X}
@@ -683,7 +760,7 @@ func (f *fn) format(x *syntax.Format, keep bool) attempt {
 	return f.rlrCall("rlr."+op.Row.Go+"("+strings.Join(parts, ", ")+")", op.Row, keep, false)
 }
 
-// arithmetic returns the operation of an operator whose rlr function computes its value, or nil for a comparison or a Go operator.
+// arithmetic returns the operation of an operator whose rlr function computes its value, or nil.
 func (f *fn) arithmetic(x *syntax.Prim) *check.Operation {
 	op := f.e.p.Operation(x)
 	if op == nil || op.Row.Go == "" {
@@ -742,7 +819,7 @@ func (f *fn) prim(x *syntax.Prim) string {
 	return "(" + vals[0] + " " + x.Op + " " + vals[1] + ")"
 }
 
-// presenceTest writes the comparison of a nullable with the literal none as the presence flag of the nullable, an rlr.Option or an rlr.Box.
+// presenceTest writes the comparison of a nullable with the literal none as the presence flag of the nullable.
 func (f *fn) presenceTest(x *syntax.Prim) (string, bool) {
 	if len(x.Args) != 2 || x.Op != "==" && x.Op != "!=" {
 		return "", false
@@ -765,7 +842,7 @@ func isNoneLit(x syntax.Expr) bool {
 	return ok && lit.Kind == syntax.KwNone
 }
 
-// logical writes and and or, evaluating the right operand and its statements only when the left one does not decide the result.
+// logical writes and and or, evaluating the right operand only when the left one does not decide the result.
 func (f *fn) logical(x *syntax.Logical) string {
 	left := f.expr(x.Left)
 	var right string
@@ -786,7 +863,7 @@ func (f *fn) logical(x *syntax.Logical) string {
 	return t
 }
 
-// construct writes a struct value or an error value from its arguments in field order, where a catalog error, which a debug build admits, has no fields.
+// construct writes a struct value or an error value from its arguments in field order, where a catalog error.
 func (f *fn) construct(x *syntax.Construct) string {
 	t := f.e.p.TypeOf(x)
 	en := f.e.entry(t)
@@ -857,12 +934,12 @@ var errorMembers = map[string]string{
 	"ErrorLocation.typeName": "%s.TypeName", "ErrorLocation.function": "%s.Function",
 }
 
-// field writes the read of a field of a struct, of the payload of an error, of the state of an entity through an instance of the transaction, or of a built-in member, where the identifier of an entity is the entity itself.
+// field writes the read of a field or of a built-in member.
 func (f *fn) field(x *syntax.FieldRead) string {
 	t := f.e.p.TypeOf(x.X)
 	if en := f.e.entityOf(t); en != nil && f.e.p.Instance(x.X) {
 		if !f.e.entityField(t, x.Name) {
-			return f.instance(x.X) + "." + identifier
+			return f.expr(x.X)
 		}
 		return f.instance(x.X) + "." + fieldName(x.Name)
 	}
@@ -897,7 +974,7 @@ func (f *fn) field(x *syntax.FieldRead) string {
 	return "nil"
 }
 
-// operands evaluates sibling expressions in order and writes the statements of each at its place, where an operand is read in the expression that uses it, because the kernel program stores every operand that a later sibling can change.
+// operands evaluates sibling expressions in order and writes the statements of each at its place.
 func (f *fn) operands(xs []syntax.Expr) []string {
 	out := make([]string, len(xs))
 	for i, x := range xs {
@@ -906,7 +983,7 @@ func (f *fn) operands(xs []syntax.Expr) []string {
 	return out
 }
 
-// stable reports whether the value of a Go expression cannot change before it is used: a temporary, a literal, or a local of a type that no method changes in place.
+// stable reports whether the value of a Go expression cannot change before it is used.
 func (f *fn) stable(x syntax.Expr, v string) bool {
 	if isTemp(v) {
 		return true
@@ -934,13 +1011,13 @@ func (f *fn) stableExpr(x syntax.Expr) string {
 	return f.spillText(v)
 }
 
-// widened returns the Go expression of the index or key operand of an index selector under the type that its container requires.
+// widened returns the Go expression of an index or key operand under the type that its container requires.
 func (f *fn) widened(x *syntax.IndexRead, v string) string {
 	c := f.e.p.Operation(x).Arguments[1]
 	return f.e.convert(c.From, c.To, v)
 }
 
-// indexKey returns the Go text of an array index, stored in a temporary when the index is a literal, because Go rejects a constant negative index at compile time where Ritchie raises OutOfRange! at run time after the check that precedes every index.
+// indexKey returns the Go text of an array index, stored in a temporary when the index is a literal.
 func (f *fn) indexKey(x syntax.Expr, v string) string {
 	if literalIndex(x) {
 		return f.spillText(v)
@@ -978,7 +1055,7 @@ func isTemp(v string) bool {
 	return err == nil
 }
 
-// copy returns an independent copy of a value that reads a place or a constant when the mode of the operand is a copy, so that a store, a declaration, or an argument creates no aliasing, and the value itself under every other mode.
+// copy returns an independent copy of a value that reads a place or a constant when the mode of the operand is a copy.
 func (f *fn) copy(x syntax.Expr, v string) string {
 	switch x := x.(type) {
 	case *syntax.Name:

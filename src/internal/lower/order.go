@@ -32,7 +32,7 @@ func rootOf(x syntax.Expr) (root, bool) {
 	}
 }
 
-// changed returns the roots that the evaluation of a source expression can change, which are the roots of the receivers of its calls of methods that can change their receiver, because an expression holds no store outside its closures and a rewrite stores only to the temporaries that it declares.
+// changed returns the roots that the evaluation of a source expression can change.
 func (l *lowerer) changed(x syntax.Expr) map[root]bool {
 	var out map[root]bool
 	syntax.Inspect(x, func(n syntax.Node) bool {
@@ -52,7 +52,7 @@ func (l *lowerer) changed(x syntax.Expr) map[root]bool {
 	return out
 }
 
-// uses reports whether the value of a lowered expression depends on one of some roots after the calls that it holds have run: it holds a use of one outside every call of a routine, because such a call is evaluated at its place among its siblings and its results are values.
+// uses reports whether the value of a lowered expression depends on one of some roots after its calls have run.
 func (l *lowerer) uses(x syntax.Expr, roots map[root]bool) bool {
 	if len(roots) == 0 {
 		return false
@@ -72,7 +72,7 @@ func (l *lowerer) uses(x syntax.Expr, roots map[root]bool) bool {
 	return found
 }
 
-// isRead reports whether a lowered expression reads a value without an operation, which is a literal, a name, self, or a field of one of them.
+// isRead reports whether a lowered expression reads a value without an operation.
 func isRead(x syntax.Expr) bool {
 	switch x := x.(type) {
 	case *syntax.Lit, *syntax.Name, *syntax.Self, *syntax.Endpoint:
@@ -83,7 +83,7 @@ func isRead(x syntax.Expr) bool {
 	return plain(x)
 }
 
-// operands lowers sibling expressions, which are evaluated in written order, and stores an operand in a temporary before a later sibling in two cases, which are that the sibling holds a call of a method that can change a root that the operand uses and that the rewrites of the sibling hoist statements while the operand is an operation, whose effect and failure come before those statements, where every operation to the left of a stored operand is stored before it, every other operand is read where it is used, and every operand before settled is a read.
+// operands lowers sibling expressions in written order and stores an operand in a temporary where order requires.
 func (l *lowerer) operands(xs []syntax.Expr, wants []syntax.Type) []syntax.Expr {
 	out := make([]syntax.Expr, len(xs))
 	settled := 0
@@ -122,7 +122,7 @@ func (l *lowerer) operands(xs []syntax.Expr, wants []syntax.Type) []syntax.Expr 
 	return out
 }
 
-// demanded lowers the operands of an operation that uses their values, where two or more operands that are remote reads are each stored in a temporary, with every operation in front of the last of them, in written order, so that the routine sends each read before the operation waits for the first.
+// demanded lowers the operands of an operation that uses their values.
 func (l *lowerer) demanded(xs []syntax.Expr, wants []syntax.Type) []syntax.Expr {
 	out := l.operands(xs, wants)
 	last, reads := -1, 0
@@ -152,7 +152,7 @@ func (l *lowerer) temporary(source, lowered syntax.Expr) syntax.Expr {
 	return name(o, tmp)
 }
 
-// temporaries stores every lowered expression that read does not accept in a temporary, in order, and returns the expressions to use in their place.
+// temporaries stores every lowered expression that read does not accept in a temporary, in order.
 func (l *lowerer) temporaries(sources, lowered []syntax.Expr, read func(syntax.Expr) bool) []syntax.Expr {
 	out := make([]syntax.Expr, len(lowered))
 	for i, v := range lowered {
@@ -164,7 +164,7 @@ func (l *lowerer) temporaries(sources, lowered []syntax.Expr, read func(syntax.E
 	return out
 }
 
-// isPlace reports whether a source expression is a place: a path of field and index selections that starts at self or at a name that is no constant, because no statement writes a constant.
+// isPlace reports whether a source expression is a place.
 func (l *lowerer) isPlace(x syntax.Expr) bool {
 	for {
 		switch y := x.(type) {
@@ -182,7 +182,7 @@ func (l *lowerer) isPlace(x syntax.Expr) bool {
 	}
 }
 
-// indexOperands returns the index and key operands of a place in written order, which are the operands that establishing the place evaluates.
+// indexOperands returns the index and key operands of a place in written order.
 func indexOperands(x syntax.Expr) []syntax.Expr {
 	switch x := x.(type) {
 	case *syntax.FieldRead:
@@ -193,7 +193,7 @@ func indexOperands(x syntax.Expr) []syntax.Expr {
 	return nil
 }
 
-// established returns a place with its index and key operands replaced by the lowered ones, which it takes from the front of the list, so that the place itself is stored in no temporary.
+// established returns a place with its index and key operands replaced by the lowered ones.
 func established(x syntax.Expr, lowered *[]syntax.Expr) syntax.Expr {
 	switch x := x.(type) {
 	case *syntax.Name, *syntax.Self:

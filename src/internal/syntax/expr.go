@@ -127,8 +127,11 @@ func (p *parser) level(n int) Expr {
 		if !p.atAny(lv.ops) {
 			return c
 		}
+		before := p.prevEnd()
 		q := p.next()
+		first := p.tok()
 		a := p.level(n - 1)
+		p.foreignIndex(before, q, first)
 		p.expect(Colon)
 		b := p.level(n - 1)
 		for i, x := range []Expr{c, a, b} {
@@ -140,7 +143,7 @@ func (p *parser) level(n int) Expr {
 					p.failAt(x.Op, x.Op+len("?"), diagnostics.TernaryNesting, "a ternary cannot be an arm of another ternary")
 				}
 			case *Coalesce:
-				p.failAt(x.Op, x.Op+len("??"), diagnostics.TernaryCoalescingMix, "?? cannot be a direct operand of a ternary")
+				p.failAt(x.Op, x.Op+len("??"), diagnostics.TernaryCoalescingMix, diagnostics.Code("??")+" cannot be an operand of a ternary, even inside parentheses. Assign its value to a variable first")
 			}
 		}
 		if p.atAny(lv.ops) {
@@ -152,7 +155,7 @@ func (p *parser) level(n int) Expr {
 	return nil
 }
 
-// callAhead reports whether a token can begin the call that a send takes, which no token after a name in a source program can.
+// callAhead reports whether a token can begin the call that a send takes.
 func callAhead(t Token) bool {
 	switch t.Kind {
 	case Variable, TypeName, ServiceType, ViewType, QueryName:
@@ -161,7 +164,7 @@ func callAhead(t Token) bool {
 	return false
 }
 
-// send parses the send form of the kernel at the word send: the call that it hands to the runtime, and its arms when the form can carry them and a brace follows.
+// send parses the send form of the kernel at the word send.
 func (p *parser) send(arms bool) Expr {
 	start := p.pos
 	p.next()
@@ -185,7 +188,7 @@ func (p *parser) send(arms bool) Expr {
 	return s
 }
 
-// sendArm parses one arm of a send, which is case and an error type, or any!, followed by the known values that the arm supplies, an empty brace pair for none, or return with the values that the routine returns.
+// sendArm parses one arm of a send.
 func (p *parser) sendArm() *SendArm {
 	start := p.pos
 	arm := &SendArm{}
@@ -248,7 +251,7 @@ func sameDirection(a, b Kind) bool {
 
 func (p *parser) noTernaryOperand(x Expr) {
 	if t, is := x.(*Ternary); is {
-		p.failAt(t.Op, t.Op+len("?"), diagnostics.TernaryCoalescingMix, "a ternary cannot be a direct operand of ??")
+		p.failAt(t.Op, t.Op+len("?"), diagnostics.TernaryCoalescingMix, "a ternary cannot be an operand of "+diagnostics.Code("??")+", even inside parentheses. Assign its value to a variable first")
 	}
 }
 
@@ -260,9 +263,9 @@ func (p *parser) postfix() Expr {
 		case Dot:
 			p.next()
 			if t := p.tok(); t.Kind == Constant {
-				p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a member name must be a VARIABLE name; "+diagnostics.Code(t.Text)+" is a CONSTANT")
+				p.failAt(t.Start, t.End, diagnostics.UnexpectedClass, "a member name must start with a lowercase letter or "+diagnostics.Code("_")+". "+diagnostics.Code(t.Text)+" is a name of another class")
 			}
-			name := p.expect(Variable).Text
+			name := p.name("member")
 			if p.at(LParen) {
 				args := p.args()
 				x = &MethodCall{Origin: p.org(start, MethodCallExpr), Receiver: x, Name: name, Args: args}
@@ -296,7 +299,11 @@ func (p *parser) postfix() Expr {
 			}
 			p.expect(RBracket)
 			x = &IndexRead{Origin: p.org(start, IndexReadExpr), X: x, Index: lo}
+		case Question:
+			p.foreignQuestion()
+			return x
 		default:
+			p.bitOperator()
 			return x
 		}
 	}
@@ -316,9 +323,10 @@ func (p *parser) primary() Expr {
 	case KwSelf:
 		p.next()
 		return &Self{p.org(start, SelfExpr)}
-	case KwCreate:
-		return p.creation()
 	case Variable:
+		if t.Text == "create" && isTypeClass(p.peek(1).Kind) {
+			return p.creation()
+		}
 		if p.peek(1).Kind == FatArrow && !p.pattern {
 			return p.closure(start)
 		}
@@ -358,6 +366,9 @@ func (p *parser) primary() Expr {
 		if !p.pattern && p.closureAhead() {
 			return p.closure(start)
 		}
+		if !p.pattern {
+			p.closureResult()
+		}
 		p.next()
 		x := p.expr()
 		p.expect(RParen)
@@ -365,7 +376,7 @@ func (p *parser) primary() Expr {
 	case LBracket:
 		return p.collection()
 	case KwNot:
-		p.fail("not cannot be the operand of a tighter operator; write (not ...)")
+		p.fail("not cannot be the operand of a tighter operator. Write (not ...)")
 	}
 	p.fail("expected an expression")
 	return nil
@@ -379,7 +390,7 @@ func (p *parser) noRepeatedQualifier() {
 	}
 }
 
-// typedPrimary parses the primary forms that begin with a type name, which are construction, member references, lookups, and direct calls.
+// typedPrimary parses the primary forms that begin with a type name.
 func (p *parser) typedPrimary(start int, module string) Expr {
 	t := p.next()
 	named := &Named{Origin: p.org(start, NamedType), Module: module, Name: t.Text}
@@ -452,12 +463,13 @@ func (p *parser) typedPrimary(start int, module string) Expr {
 // typeMember parses the member reference after a type-member owner.
 func (p *parser) typeMember(start int, owner Type) Expr {
 	if isKeyword(p.tok()) {
-		p.fail("a type name cannot stand as a value; expected a construction or a member")
+		p.fail("a type name cannot stand as a value. Add a construction or a member")
 	}
 	if !p.at(Dot) {
-		p.failAt(p.toks[start].Start, p.prevEnd(), diagnostics.UnexpectedClass, "a type name cannot stand as a value; expected a construction or a member")
+		p.failAt(p.toks[start].Start, p.prevEnd(), diagnostics.UnexpectedClass, "a type name cannot stand as a value. Add a construction or a member")
 	}
 	p.next()
+	p.unreserved(p.tok(), "member")
 	if !p.at(Variable) && !p.at(Constant) {
 		p.fail("expected a member name after the type")
 	}
@@ -477,7 +489,8 @@ func (p *parser) lookup(start int, entity *Named) Expr {
 	p.next()
 	c := p.creation()
 	var then *Block
-	if p.got(KwThen) {
+	if p.word("then") {
+		p.next()
 		then = p.block()
 	}
 	return &GetOrCreate{Origin: p.org(start, GetOrCreateExpr), Lookup: l, Create: c, Then: then}
@@ -492,7 +505,7 @@ func (p *parser) lookupKey() (key string, value Expr) {
 	return key, p.expr()
 }
 
-// lookupCall parses the rest of a lookup that yields a nullable entity or whether the instance exists, after the opening parenthesis and the entity.
+// lookupCall parses the rest of a lookup that yields a nullable entity or whether the instance exists.
 func (p *parser) lookupCall(start int, entity *Named, form LookupForm) Expr {
 	key, value := p.lookupKey()
 	p.expect(RParen)
@@ -501,7 +514,10 @@ func (p *parser) lookupCall(start int, entity *Named, form LookupForm) Expr {
 
 func (p *parser) creation() *Create {
 	start := p.pos
-	p.expect(KwCreate)
+	if !p.word("create") {
+		p.fail("expected " + diagnostics.Code("create"))
+	}
+	p.next()
 	ts := p.pos
 	t := p.expect(EntityType)
 	entity := &Named{Origin: p.org(ts, NamedType), Name: t.Text}
@@ -511,20 +527,8 @@ func (p *parser) creation() *Create {
 
 // closureAhead reports whether the parenthesis at the current token opens a closure parameter list.
 func (p *parser) closureAhead() bool {
-	depth := 0
-	for i := 0; ; i++ {
-		switch p.peek(i).Kind {
-		case LParen:
-			depth++
-		case RParen:
-			depth--
-			if depth == 0 {
-				return p.peek(i+1).Kind == FatArrow
-			}
-		case EOF:
-			return false
-		}
-	}
+	end := p.closing(0)
+	return end >= 0 && p.peek(end+1).Kind == FatArrow
 }
 
 func (p *parser) closure(start int) Expr {
@@ -537,8 +541,11 @@ func (p *parser) closure(start int) Expr {
 		p.expect(LParen)
 		for !p.at(RParen) {
 			ps := p.pos
-			t, _ := p.tryType()
-			name := p.expect(Variable).Text
+			t, typed := p.tryType()
+			if !typed {
+				p.reservedParam()
+			}
+			name := p.name("parameter")
 			params = append(params, &Param{Origin: p.org(ps, ParamNode), Type: t, Name: p.distinct(name)})
 			if !p.got(Comma) {
 				break
@@ -555,6 +562,15 @@ func (p *parser) closure(start int) Expr {
 	}
 	c.Origin = p.org(start, ClosureExpr)
 	return c
+}
+
+// reservedParam reports a typed closure parameter whose name is a keyword.
+func (p *parser) reservedParam() {
+	start := p.pos
+	if p.speculate(func() { p.parseType() }) {
+		p.unreserved(p.tok(), "parameter")
+	}
+	p.pos = start
 }
 
 func (p *parser) collection() Expr {
@@ -599,7 +615,7 @@ func (p *parser) args() []*Arg {
 	defer func() { p.pattern = pattern }()
 	var args []*Arg
 	for !p.at(RParen) {
-		args = append(args, p.arg())
+		args = append(args, p.arg("parameter"))
 		if !p.got(Comma) {
 			break
 		}
@@ -608,13 +624,9 @@ func (p *parser) args() []*Arg {
 	return args
 }
 
-func (p *parser) arg() *Arg {
+func (p *parser) arg(role string) *Arg {
 	start := p.pos
-	name := ""
-	if p.at(Variable) && p.peek(1).Kind == Colon {
-		name = p.next().Text
-		p.next()
-	}
+	name := p.initialName(role)
 	if p.serviceMethodAhead() {
 		return &Arg{Origin: p.org(start, ArgNode), Name: name, Value: p.endpoint()}
 	}
@@ -631,7 +643,7 @@ func (p *parser) initList() []*Arg {
 	var args []*Arg
 	p.skipNewlines()
 	for !p.at(RBrace) && !p.at(EOF) {
-		args = append(args, p.arg())
+		args = append(args, p.arg("field"))
 		if !p.listSep() {
 			break
 		}

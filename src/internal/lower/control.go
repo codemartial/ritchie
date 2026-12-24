@@ -15,7 +15,7 @@ func (l *lowerer) ifChain(s *syntax.If) []syntax.Stmt {
 	return append(pre, m)
 }
 
-// elseArms appends the arms of the rest of an if chain to a match, and a condition whose prelude or test cannot stand in front of the match begins a nested match inside the any arm, because a candidate is evaluated only when selection reaches it.
+// elseArms appends the arms of the rest of an if chain to a match.
 func (l *lowerer) elseArms(m *syntax.Match, e syntax.Stmt) {
 	switch e := e.(type) {
 	case nil:
@@ -48,7 +48,7 @@ func (l *lowerer) condFor(s *syntax.CondFor, body *syntax.Block) []syntax.Stmt {
 	return []syntax.Stmt{&syntax.For{Origin: o, Label: s.Label, Body: block(body.Origin, append(head, stmts...))}}
 }
 
-// iterFor lowers an iterator loop, which is a kernel form: its source expression and its body are lowered, and the loop variables take the types that the checker derived from the source.
+// iterFor lowers an iterator loop, which is a kernel form.
 func (l *lowerer) iterFor(s *syntax.IterFor, body *syntax.Block) []syntax.Stmt {
 	src := l.expr(s.Source, nil)
 	l.push()

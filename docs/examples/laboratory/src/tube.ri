@@ -1,0 +1,70 @@
+// One labelled tube: its volume, its receipt, and its status.
+
+TubeStatus { COLLECTED, RECEIVED, COMPLETE, DISCARDED }
+
+$Tube {
+    unique Label label
+    $Request# request
+    Kind kind
+    VolumeUL volume
+    TestCode[] reserved = []      // the tests that a clinician added later
+    VolumeUL used               // by the tests
+    TubeStatus status = TubeStatus.COLLECTED
+    DateTime receivedAt
+}
+
+$Tube.label() -> Label { return self.label }
+$Tube.request() -> $Request# { return self.request }
+$Tube.kind() -> Kind { return self.kind }
+$Tube.receivedAt() -> DateTime { return self.receivedAt }
+$Tube.usable() -> Bool { return self.status == TubeStatus.RECEIVED or self.status == TubeStatus.COMPLETE }
+
+$Tube.state() -> String {
+    if self.status == TubeStatus.COLLECTED { return "collected" }
+    if self.status == TubeStatus.RECEIVED { return "received" }
+    if self.status == TubeStatus.COMPLETE { return "complete" }
+    return "discarded"
+}
+
+// The laboratory records receipt and schedules the discard.
+$Tube.receive(DateTime at, DateTime now) {
+    if self.status != TubeStatus.COLLECTED { return }
+    self.status = TubeStatus.RECEIVED
+    self.receivedAt = at
+    Duration keep = (at + KEEP_SPECIMEN) - now
+    if keep < 0s { keep = 0s }
+    Lab~>Discard { tube: self.id } after keep
+}
+
+// Work needs a received tube that is still kept. Returns the time of receipt.
+$Tube.ready() -> DateTime {
+    if self.status == TubeStatus.COLLECTED { return NotReceived! { label: self.label } }
+    if self.status == TubeStatus.DISCARDED { return SpecimenDiscarded! { label: self.label } }
+    return self.receivedAt
+}
+
+// Reserves volume for a test that a clinician adds.
+$Tube.reserve(TestCode code, VolumeUL volume, DateTime now) {
+    if contains(self.reserved, code) { return }
+    Bool expired = self.usable() and now >= self.receivedAt + KEEP_SPECIMEN
+    if expired or self.status == TubeStatus.DISCARDED { return SpecimenDiscarded! { label: self.label } }
+    VolumeUL left = self.volume - self.used
+    if volume > left { return InsufficientVolume! { label: self.label, needed: volume, left: left } }
+    self.used += volume
+    self.reserved = append(self.reserved, code)
+    if self.status == TubeStatus.COMPLETE { self.status = TubeStatus.RECEIVED }
+}
+
+$Tube.free(TestCode code, VolumeUL volume) {
+    if not contains(self.reserved, code) { return }
+    TestCode[] left = []
+    for c in self.reserved { if c != code { left = append(left, c) } }
+    self.reserved = left
+    self.used -= volume
+}
+
+$Tube.finish(Int added) {
+    if self.status == TubeStatus.RECEIVED and count(self.reserved) == added { self.status = TubeStatus.COMPLETE }
+}
+
+$Tube.discard() { self.status = TubeStatus.DISCARDED }

@@ -77,21 +77,21 @@ func TestHumanForm(t *testing.T) {
 
 func TestSentence(t *testing.T) {
 	tests := map[string]string{
-		"a message":                   "A message.",
-		"first clause; second clause": "First clause. Second clause.",
-		`"x" is not valid`:            `"x" is not valid.`,
-		`the literal "\"x\"" fails`:   `The literal "\"x\"" fails.`,
-		"the ` token is invalid":      "The ` token is invalid.",
-		`expected ")" to close`:       `Add ")" to close.`,
-		"every value may not differ":  "Every value cannot differ.",
-		"x cannot stand as y":         "X cannot be y.",
-		"x beside y":                  "X beside y.",
-		"message?":                    "Message?",
-		"message\ndetail":             "Message.\ndetail",
-		`"place" can raise Out!`:      `"place" can raise Out!`,
-		`"f" lists X; "g" lists Y`:    `"f" lists X. "g" lists Y.`,
-		`"every; x may not" is kept`:  `"every; x may not" is kept.`,
-		`use "x"`:                     `Use "x".`,
+		"a message":                  "A message.",
+		"first fact. Use \"x\"":      `First fact. Use "x".`,
+		`"x" is not valid`:           `"x" is not valid.`,
+		`the literal "\"x\"" fails`:  `The literal "\"x\"" fails.`,
+		"the ` token is invalid":     "The ` token is invalid.",
+		`expected ")" to close`:      `Add ")" to close.`,
+		"every value may not differ": "Every value cannot differ.",
+		"x cannot stand as y":        "X cannot be y.",
+		"x beside y":                 "X beside y.",
+		"message?":                   "Message?",
+		"message\ndetail":            "Message.\ndetail",
+		`"place" can raise Out!`:     `"place" can raise Out!`,
+		`"f" lists X. "g" lists Y`:   `"f" lists X. "g" lists Y.`,
+		`"every x may not" is kept`:  `"every x may not" is kept.`,
+		`use "x"`:                    `Use "x".`,
 	}
 	for input, want := range tests {
 		if got := Sentence(input); got != want {

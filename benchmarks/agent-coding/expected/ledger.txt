@@ -1,0 +1,8 @@
+tx 1: bo short by 5
+tx 3: no account zed
+tx 4: no account dan
+ada 75
+bo 60
+cy 0
+missing 2, short 1
+checksum 9800000

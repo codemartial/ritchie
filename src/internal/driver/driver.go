@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,11 +26,9 @@ const (
 	DebugOption       = "--debug"
 	diagnosticsOption = "--diagnostics="
 	helpOption        = "--help"
-	mutatingOption    = "--mutating="
-	entitiesOption    = "--entities="
 )
 
-// Host is the environment of one command with its build inputs, where Name is its name for messages, Providers is the rlr file installing the clock and entropy providers, Target is the main-package file installing the target of an application, Publication and Publications are the publication of the root modules and of each dependency module, Mutating holds the service methods that a fixture declares mutating, each written as its service name, a dot, and its method name, Entities holds the services that a fixture declares as entity-type targets, each written as its name, Sequential reports whether the test facility asks for the sequential build, and EveryCopy reports whether it asks for every copy.
+// Host is the environment of one command with its build inputs.
 type Host struct {
 	Name         string
 	Stdin        io.Reader
@@ -40,8 +39,6 @@ type Host struct {
 	Target       []byte
 	Publication  string
 	Publications map[string]string
-	Mutating     []string
-	Entities     []string
 	Sequential   bool
 	EveryCopy    bool
 }
@@ -55,7 +52,7 @@ func OSHost(name string, stdout, stderr io.Writer) Host {
 	return Host{Name: name, Stdout: stdout, Stderr: stderr, Dir: dir}
 }
 
-// invocation is a parsed command line: the inputs and the options, where serve is the serve option that the program receives, or empty, and debug admits the construction of a catalog error in application code.
+// invocation is a parsed command line.
 type invocation struct {
 	h      Host
 	inputs []string
@@ -64,9 +61,10 @@ type invocation struct {
 	data   string
 	listen string
 	debug  bool
+	source string
 }
 
-// parse reads the options and inputs of a compile or run command in any order and returns a nil invocation with the exit status when the command line asks for the usage text or holds an unknown option, and accepts NoTracebackOption without effect.
+// parse reads the options and inputs of a compile or run command in any order.
 func parse(args []string, h Host, run bool) (*invocation, int) {
 	inv := &invocation{h: h}
 	var serves []string
@@ -78,6 +76,8 @@ func parse(args []string, h Host, run bool) (*invocation, int) {
 		case a == NoTracebackOption:
 		case a == DebugOption:
 			inv.debug = true
+		case strings.HasPrefix(a, SourceOption+"="):
+			inv.source, _ = filepath.Abs(inv.path(strings.TrimPrefix(a, SourceOption+"=")))
 		case a == diagnosticsOption+"human":
 			inv.jsonl = false
 		case a == diagnosticsOption+"jsonl":
@@ -109,7 +109,7 @@ func parse(args []string, h Host, run bool) (*invocation, int) {
 	return inv, ExitOK
 }
 
-// usageEntry is one command, input form, or option of the usage text with its description and whether only the run commands accept it.
+// usageEntry is one command, input form, or option of the usage text with its description.
 type usageEntry struct {
 	form, text string
 	run        bool
@@ -131,6 +131,7 @@ var (
 	optionEntries = []usageEntry{
 		{diagnosticsOption + "human|jsonl", "write diagnostics as human-readable text (default) or JSON Lines", false},
 		{DebugOption, "admit the construction of catalog errors in application code", false},
+		{SourceOption + "=PATH", "build the runtime from the src directory of a compiler source tree in place of the installed runtime", false},
 		{rlr.ServeOption + "[=PORT]", "expose internal service routes over HTTP on PORT of the loopback interface, 7824 by default", true},
 		{rlr.ListenOption + "=HOST:PORT", "expose the routes on HOST:PORT in place of a port of the loopback interface", true},
 		{rlr.DataOption + "=PATH", "keep the entities of the program in the database file at PATH, <program>.db in the working directory by default", true},
@@ -138,7 +139,7 @@ var (
 	}
 )
 
-// usage returns the usage text of the commands of the given names, with their descriptions when commands is given, and the input forms and options of compilation or running or both.
+// usage returns the usage text of the commands of the given names.
 func usage(names []string, commands []usageEntry, compile, run bool) string {
 	var b strings.Builder
 	for i, name := range names {
@@ -208,7 +209,7 @@ func Main(args []string, h Host) int {
 	if set == nil {
 		return status
 	}
-	if set.main == nil && !set.units {
+	if set.exe == "" && set.main == nil && !set.units {
 		return ExitOK
 	}
 	if err := install(set, inv.h.Dir); err != nil {
@@ -247,7 +248,7 @@ func RunMain(args []string, h Host) int {
 	if set == nil {
 		return status
 	}
-	if set.main == nil && !set.units {
+	if set.exe == "" && set.main == nil && !set.units {
 		return inv.failure("the program declares no main entry point")
 	}
 	status, err := run(set, h, programArgs)
@@ -257,20 +258,12 @@ func RunMain(args []string, h Host) int {
 	return status
 }
 
-// KernelMain implements the kernel commands: print writes the lowered kernel program and accepts the options of compilation, and the unadvertised compare reports whether lowering a source tree, or the given inputs within it, gives a kernel tree, where the options --mutating= and --entities= give the declarations of a fixture as lists separated by commas, because the kernel text of a read depends on them.
+// KernelMain implements the kernel commands, which print a lowered program or compare it with a kernel tree.
 func KernelMain(args []string, h Host) int {
 	inv := &invocation{h: h}
 	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool {
-		list, mutating := strings.CutPrefix(a, mutatingOption)
-		if mutating {
-			inv.h.Mutating = strings.Split(list, ",")
-		}
-		list, entities := strings.CutPrefix(a, entitiesOption)
-		if entities {
-			inv.h.Entities = strings.Split(list, ",")
-		}
 		inv.debug = inv.debug || a == DebugOption
-		return mutating || entities || a == DebugOption
+		return a == DebugOption
 	})
 	if len(args) == 0 {
 		return inv.failure("usage: ritchie kernel print [options] [input]")

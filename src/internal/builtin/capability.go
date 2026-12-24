@@ -8,7 +8,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// Copy is the copy class of a type: flat for a value that shares no storage, and deep for a value that holds an array or a dictionary at some depth outside a boxed nullable.
+// Copy is the copy class of a type, which is deep for a value that holds an array or a dictionary.
 type Copy uint8
 
 const (
@@ -16,7 +16,7 @@ const (
 	Deep
 )
 
-// Equality is the equality class of a type: native where the Go operator on its Go type is its equality, custom where a function is, and none for a type without equality.
+// Equality is the equality class of a type.
 type Equality uint8
 
 const (
@@ -25,7 +25,7 @@ const (
 	Custom
 )
 
-// Order is the order class of a type: none for a type without a natural order, indistinguishable where two values that the order treats as equal are the same value, and distinguishable otherwise.
+// Order is the order class of a type, which states whether the type has a natural order.
 type Order uint8
 
 const (
@@ -51,7 +51,7 @@ var (
 	bytes   = Capabilities{Deep, Custom, Indistinguishable, true}
 )
 
-// Of returns the capabilities that the table states for a type, which is a built-in type or an array of Byte, or false for a type whose capabilities its parts determine.
+// Of returns the capabilities that the table states for a type.
 func Of(t syntax.Type) (Capabilities, bool) {
 	switch t := t.(type) {
 	case *syntax.Named:
@@ -66,7 +66,7 @@ func Of(t syntax.Type) (Capabilities, bool) {
 	return Capabilities{}, false
 }
 
-// constantValues reports whether a type of a signature has constant values, where a letter stands for a type that has them and a composite type has them when every part has them.
+// constantValues reports whether a type of a signature has constant values.
 func constantValues(t syntax.Type) bool {
 	switch t := t.(type) {
 	case *syntax.Named:
@@ -85,7 +85,7 @@ func constantValues(t syntax.Type) bool {
 	return false
 }
 
-// constant reports whether a row is a constant-capable operation, by the rule that the reference states with the eligible error set.
+// constant reports whether a row is a constant-capable operation.
 func (r *Row) constant() bool {
 	switch {
 	case r.Form != Function && r.Form != Operator && r.Form != TypeMethod && r.Form != Method:

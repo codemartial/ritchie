@@ -19,7 +19,7 @@ import (
 	"ritchie.dev/rlr/store"
 )
 
-// placed is the unit of a stream with the event Placed, whose value is a dictionary with the ordering key under the member number, and the event Paid without an ordering key.
+// placed is the unit of a stream with the event Placed.
 func placed() *Unit {
 	decode := func(in *rlr.Tokens) (any, error) { return rlr.DecodeString(in) }
 	return New(Spec{Name: "orders.Orders", Events: []Event{
@@ -45,7 +45,7 @@ func TestEntityEventTextHoldsStreamKeyPayload(t *testing.T) {
 	if err := json.Unmarshal([]byte(u.Encode("Paid", "p")), &e); err != nil {
 		t.Fatal(err)
 	}
-	if e.Stream != "orders.Orders" || e.Event != "Paid" || e.Key != "" || string(e.Payload) != `"p"` {
+	if e.Stream != "orders.Orders" || e.Event != "Paid" || e.Keyed || string(e.Payload) != `"p"` {
 		t.Errorf("the publication is %+v, want the event Paid of orders.Orders with the payload \"p\" and no key", e)
 	}
 	if _, err := u.envelope("Placed", "p"); err == nil {
@@ -61,7 +61,7 @@ func TestConsumersGetEventValueAndOwnID(t *testing.T) {
 	u := placed()
 	u.Open(l)
 	var mu sync.Mutex
-	var got, identities []string
+	var got []string
 	started := false
 	app := &rlr.Application{Started: func(rlr.Activate) { started = true }}
 	l.React(app, []Consumer{
@@ -71,14 +71,13 @@ func TestConsumersGetEventValueAndOwnID(t *testing.T) {
 	if !l.Consumed("orders.Orders") {
 		t.Error("the log does not record the stream of the consumers as consumed")
 	}
-	app.Started(func(dst rlr.Locator, method string, mutates bool, args []any, _ time.Duration, identity string) (string, rlr.Category) {
+	app.Started(func(dst rlr.Locator, method string, mutates bool, args []any, _ time.Duration) (string, rlr.Category) {
 		mu.Lock()
 		defer mu.Unlock()
 		got = append(got, dst.Unit+"."+method+" "+args[0].(string))
-		if mutates != (method == "every") || identity == "" || slices.Contains(identities, identity) {
-			t.Errorf("the activation of %s can mutate: %t, with the identity %q after %q", method, mutates, identity, identities)
+		if mutates != (method == "every") {
+			t.Errorf("the activation of %s can mutate: %t", method, mutates)
 		}
-		identities = append(identities, identity)
 		return "", 0
 	})
 	if !started {
@@ -111,6 +110,46 @@ func TestConsumersGetEventValueAndOwnID(t *testing.T) {
 	}
 }
 
+func TestTimersFireAfterConsumersStart(t *testing.T) {
+	clock := install(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "u.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	app := &rlr.Application{}
+	l, err := Bind(st, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := placed()
+	u.Open(l)
+	if err := l.Publish(context.Background(), store.Publication{Stream: "orders.Orders", Event: "Paid", Payload: json.RawMessage(`"p"`), After: int64(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	clock.set(clock.now().Add(2 * time.Hour))
+	l.React(app, []Consumer{{Name: "app.Desk.paid", Locator: rlr.Locator{Unit: "desk"}, Method: "paid", Stream: u, Event: "Paid"}})
+	l.Dispatch(app)
+	time.Sleep(4 * Tick)
+	if end, err := st.End(context.Background()); err != nil || end != 0 {
+		t.Fatalf("the log ends at %d (%v) before the application starts, want no fired timer", end, err)
+	}
+	received := make(chan any, 1)
+	app.Started(func(_ rlr.Locator, _ string, _ bool, args []any, _ time.Duration) (string, rlr.Category) {
+		received <- args[0]
+		return "", 0
+	})
+	select {
+	case got := <-received:
+		if got != "p" {
+			t.Errorf("the consumer received %v, want p", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("a new consumer did not receive the event of a timer that was due before the application started")
+	}
+	l.Settle()
+}
+
 // order returns the value of the event Placed with a number as its ordering key.
 func order(number int64) rlr.StructValue {
 	return rlr.StructValue{Name: "Placed", Fields: []rlr.Field{{Name: "number", Value: number}}}
@@ -125,17 +164,17 @@ func TestEntityTimerTextsHoldDelayPeriodOrKey(t *testing.T) {
 		fact, text string
 		want       store.Publication
 	}{
-		{"a delayed event", u.EncodeAfter("Placed", order(7), span(time.Hour)), store.Publication{Stream: "orders.Orders", Event: "Placed", Key: "7", Payload: json.RawMessage(`{"number":7}`), After: int64(time.Hour)}},
-		{"a recurring event", u.EncodeEvery("Placed", order(7), span(time.Minute)), store.Publication{Stream: "orders.Orders", Event: "Placed", Key: "7", Payload: json.RawMessage(`{"number":7}`), Every: int64(time.Minute)}},
-		{"a cancellation with an integer key", u.EncodeCancel("Placed", int64(7)), store.Publication{Stream: "orders.Orders", Event: "Placed", Key: "7", Payload: json.RawMessage("null"), Cancel: true}},
-		{"a cancellation with a text key", u.EncodeCancel("Placed", "a\"b"), store.Publication{Stream: "orders.Orders", Event: "Placed", Key: "a\"b", Payload: json.RawMessage("null"), Cancel: true}},
+		{"a delayed event", u.EncodeAfter("Placed", order(7), span(time.Hour)), store.Publication{Stream: "orders.Orders", Event: "Placed", Key: "7", Keyed: true, Payload: json.RawMessage(`{"number":7}`), After: int64(time.Hour)}},
+		{"a recurring event", u.EncodeEvery("Placed", order(7), span(time.Minute)), store.Publication{Stream: "orders.Orders", Event: "Placed", Key: "7", Keyed: true, Payload: json.RawMessage(`{"number":7}`), Every: int64(time.Minute)}},
+		{"a cancellation with an integer key", u.EncodeCancel("Placed", int64(7)), store.Publication{Stream: "orders.Orders", Event: "Placed", Key: "7", Keyed: true, Payload: json.RawMessage("null"), Cancel: true}},
+		{"a cancellation with a text key", u.EncodeCancel("Placed", "a\"b"), store.Publication{Stream: "orders.Orders", Event: "Placed", Key: "a\"b", Keyed: true, Payload: json.RawMessage("null"), Cancel: true}},
 	}
 	for _, r := range rows {
 		var got store.Publication
 		if err := json.Unmarshal([]byte(r.text), &got); err != nil {
 			t.Fatalf("%s: %v", r.fact, err)
 		}
-		if got.Stream != r.want.Stream || got.Event != r.want.Event || got.Key != r.want.Key || string(got.Payload) != string(r.want.Payload) || got.After != r.want.After || got.Every != r.want.Every || got.Cancel != r.want.Cancel {
+		if got.Stream != r.want.Stream || got.Event != r.want.Event || got.Key != r.want.Key || got.Keyed != r.want.Keyed || string(got.Payload) != string(r.want.Payload) || got.After != r.want.After || got.Every != r.want.Every || got.Cancel != r.want.Cancel {
 			t.Errorf("%s: the publication is %+v, want %+v", r.fact, got, r.want)
 		}
 	}

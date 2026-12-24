@@ -1,0 +1,8 @@
+Write a program in Rust that uses only the standard library, with no Cargo project and no crates. Do not search the web, and read no files on this machine except the task file and your workspace.
+
+Task: read the task statement in @TASK@. Where it says "output", print to standard output, one line each.
+
+Workspace: @WORKSPACE@ (create it if it does not exist).
+Write the final program to solution.rs in the workspace as a single file. Compile it with `rustc -O -o <workspace>/solution.bin <workspace>/solution.rs`, run `<workspace>/solution.bin`, and fix it until it compiles and does what the task asks. Work only in the workspace.
+
+Reply in at most three lines: the number of compile or run attempts you made, whether the final program ran, and one sentence on what made this task harder than expected, or "nothing".

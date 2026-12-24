@@ -147,29 +147,29 @@ func TestSequenceQueries(t *testing.T) {
 	if !EndsWithString("héllo", "lo") || EndsWithString("héllo", "l") || !EndsWithString("a", "") {
 		t.Error("EndsWithString edges")
 	}
-	if i, ok := IndexOfString("héllo", "llo"); i != 3 || !ok {
+	if i, ok := IndexOfString("héllo", "llo").Get(); i != 3 || !ok {
 		t.Errorf("IndexOfString = %d, %t", i, ok)
 	}
-	if i, ok := IndexOfString("héllo", "z"); i != 0 || ok {
+	if i, ok := IndexOfString("héllo", "z").Get(); i != 0 || ok {
 		t.Errorf("absent IndexOfString = %d, %t", i, ok)
 	}
-	if i, ok := IndexOfString("héllo", ""); i != 0 || !ok {
+	if i, ok := IndexOfString("héllo", "").Get(); i != 0 || !ok {
 		t.Errorf("empty IndexOfString = %d, %t", i, ok)
 	}
-	if i, ok := IndexOfString("aab", "ab"); i != 1 || !ok {
+	if i, ok := IndexOfString("aab", "ab").Get(); i != 1 || !ok {
 		t.Errorf("IndexOfString first match = %d, %t", i, ok)
 	}
 	b := []byte{0, 0xff, 7}
 	if !ContainsBytes(b, []byte{0xff}) || !StartsWithBytes(b, []byte{0}) || !EndsWithBytes(b, []byte{0xff, 7}) {
 		t.Error("byte-array queries")
 	}
-	if i, ok := IndexOfBytes(b, []byte{7}); i != 2 || !ok {
+	if i, ok := IndexOfBytes(b, []byte{7}).Get(); i != 2 || !ok {
 		t.Errorf("IndexOfBytes = %d, %t", i, ok)
 	}
-	if i, ok := IndexOfBytes(b, nil); i != 0 || !ok {
+	if i, ok := IndexOfBytes(b, nil).Get(); i != 0 || !ok {
 		t.Errorf("empty IndexOfBytes = %d, %t", i, ok)
 	}
-	if i, ok := IndexOfBytes(b, []byte{1}); i != 0 || ok {
+	if i, ok := IndexOfBytes(b, []byte{1}).Get(); i != 0 || ok {
 		t.Errorf("absent IndexOfBytes = %d, %t", i, ok)
 	}
 }

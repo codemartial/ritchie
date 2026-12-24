@@ -10,12 +10,12 @@ import (
 	"ritchie.dev/internal/testsrc"
 )
 
-// lowered parses and checks and lowers a source set and returns the kernel files with the diagnostics of any stage and the internal error of a defect.
+// lowered parses, checks, and lowers a source set and returns the kernel files with the diagnostics of any stage.
 func lowered(files []testsrc.File) ([]*syntax.File, []diagnostics.Record, error) {
 	return loweredUnder(files, check.Options{}, false)
 }
 
-// loweredUnder lowers a source set under the declarations of a fixture and the schedule of a build.
+// loweredUnder lowers a source set under checker options and the schedule of a build.
 func loweredUnder(files []testsrc.File, opts check.Options, sequential bool) ([]*syntax.File, []diagnostics.Record, error) {
 	trees, diags := testsrc.Parse(files)
 	if len(diags) > 0 {
@@ -25,7 +25,7 @@ func loweredUnder(files []testsrc.File, opts check.Options, sequential bool) ([]
 	if err != nil || len(diags) > 0 {
 		return nil, diags, err
 	}
-	if diags := Limits(p); len(diags) > 0 {
+	if diags := Run(p, false).Limits; len(diags) > 0 {
 		return nil, diags, nil
 	}
 	k, diags, err := Lower(p, sequential)
@@ -172,25 +172,25 @@ main() {
 }
 `},
 	{"a constant built from another, a scalar constant, and a local constant", `Int[] TABLE = [1, 2, 3]
-Int[] DOUBLED = concat(TABLE[:], TABLE[:])
+Int[] DOUBLED = concat(TABLE, TABLE)
 Int LIMIT = count(DOUBLED)
 
 main() {
     print(LIMIT)
     print(TABLE[0])
     Int[] LOCAL = [5, 6]
-    Int[] ys = append(LOCAL[:], LIMIT)
+    Int[] ys = append(LOCAL, LIMIT)
     print(ys)
 }
 `, `Int[] TABLE = [1, 2, 3]
 
-Int[] DOUBLED = concat(TABLE[:], TABLE[:])
+Int[] DOUBLED = concat(TABLE, TABLE)
 
 main() {
     print(6)
     print(1)
     Int[] LOCAL = [5, 6]
-    Int[] ys = append(LOCAL[:], 6)
+    Int[] ys = append(LOCAL, 6)
     print(ys)
 }
 `},
@@ -249,7 +249,7 @@ Decimal HALF = 0.5
 Int[] PICKED = MAYBE ?? [0]
 
 main() {
-    Decimal[] RATES = fill(HALF * 2.0, 2)
+    Decimal[] RATES = reverse([HALF * 2.0, HALF])
     print(RATES)
     print(PICKED)
 }
@@ -258,7 +258,7 @@ main() {
 Int[] PICKED = [1, 2]
 
 main() {
-    Decimal[] RATES = [1.00, 1.00]
+    Decimal[] RATES = [0.5, 1.00]
     print(RATES)
     print(PICKED)
 }
@@ -330,10 +330,21 @@ const gaugeService = `@Gauge {}
 
 `
 
-// futureCase is a program with remote reads, the service methods that its fixture declares mutating, the schedule of its build, and the kernel text of its main routine and of the routines after it.
+const ledgerService = `$Entry {
+    Int v
+}
+
+@Ledger {}
+
+@Ledger.record(Int v) {
+    create $Entry { v: v }
+}
+
+`
+
+// futureCase is a program with remote reads.
 type futureCase struct {
 	name, program string
-	mutating      []string
 	sequential    bool
 	want          string
 }
@@ -350,7 +361,7 @@ main() {
     p = @Index.find(1)
     print(p ?? 0)
 }
-`, nil, false, `main() {
+`, false, `main() {
     future<Int?> p = 2
     p = send @Index.find(1)
     Int r
@@ -367,7 +378,7 @@ main() {
     Int b = @Gauge.level(2)
     print(a + b)
 }
-`, nil, false, `main() {
+`, false, `main() {
     future<Int> a = send @Gauge.level(1)
     future<Int> b = send @Gauge.level(2)
     join
@@ -380,7 +391,7 @@ main() {
     Int b = @Gauge.level(2)
     print(c + b)
 }
-`, nil, false, `main() {
+`, false, `main() {
     future<Int> a = send @Gauge.level(1)
     Int c = wait a + 0
     future<Int> b = send @Gauge.level(2)
@@ -399,7 +410,7 @@ main() {
     @Gauge.note(3) handle any => {}
     print(a + b + c + misses)
 }
-`, nil, false, `main() {
+`, false, `main() {
     Int misses = 0
     future<Int> a = send @Gauge.level(2) {
         case Unavailable! => 0
@@ -422,6 +433,54 @@ main() {
     print(wait a + wait b + c + misses)
 }
 `},
+	{"a constant of a struct type, an enum member, and a constant of an enum type are known values", gaugeService + `Level { Int value }
+Fate { KEEP, SKIP }
+Level EMPTY = Level { value: 0 }
+Fate OFF = Fate.SKIP
+level() -> Level {
+    Int a = @Gauge.level(1) handle Unavailable! => return EMPTY
+    return Level { value: a }
+}
+fate() -> Fate {
+    Int a = @Gauge.level(1) handle {
+        Unavailable! => return OFF
+        any => return Fate.KEEP
+    }
+    if a > 0 { return Fate.KEEP }
+    return Fate.SKIP
+}
+main() {
+    print(level().value)
+    print(fate() == OFF)
+}
+`, false, `level() -> Level {
+    future<Int> a = send @Gauge.level(1) {
+        case Unavailable! => return Level { value: 0 }
+    }
+    join
+    return Level { value: wait a }
+}
+
+fate() -> Fate {
+    future<Int> a = send @Gauge.level(1) {
+        case Unavailable! => return Fate.SKIP
+        any! => return Fate.KEEP
+    }
+    match {
+        case wait a > 0 => {
+            join
+            return Fate.KEEP
+        }
+    }
+    join
+    return Fate.SKIP
+}
+
+main() {
+    print(level().value)
+    print(fate() == Fate.SKIP)
+}
+`},
 	{"a handler on a block or on a loop whose arms supply or return known values is the arms of the send of each statement that it protects, and one with an arm that runs code waits for each read at its statement", gaugeService + `main() {
     Int a = 9
     {
@@ -442,7 +501,7 @@ main() {
     }
     print(a)
 }
-`, nil, false, `main() {
+`, false, `main() {
     future<Int> a = 9
     {
         a = send @Gauge.level(1) {
@@ -500,7 +559,7 @@ main() {
     }
     print(a)
 }
-`, nil, false, `main() {
+`, false, `main() {
     future<Int> a = 9
     Int d = 0
     {
@@ -556,7 +615,7 @@ main() {
     print(maybe)
     print(xs)
 }
-`, nil, false, `main() {
+`, false, `main() {
     future<Int>[] xs = [send @Gauge.level(1), 2]
     xs = append(xs, send @Gauge.level(3))
     xs[0] = send @Gauge.level(4)
@@ -578,7 +637,7 @@ main() {
     Int v = @Gauge.level(1) + @Gauge.level(2)
     print(v)
 }
-`, nil, false, `main() {
+`, false, `main() {
     future<Int> t = send @Gauge.level(1)
     future<Int> t1 = send @Gauge.level(2)
     Int v = wait t + wait t1
@@ -596,7 +655,7 @@ main() {
     }
     print(sum + count(d) + d[1])
 }
-`, nil, false, `main() {
+`, false, `main() {
     [Int: future<Int>] d = [1: send @Gauge.level(1)]
     future<Int> key = send @Gauge.level(2)
     d[wait key] = send @Gauge.level(3)
@@ -614,7 +673,7 @@ main() {
     log("sent")
     print(a)
 }
-`, nil, false, `main() {
+`, false, `main() {
     future<Int> a = send @Gauge.level(1)
     log("sent")
     join
@@ -626,7 +685,7 @@ main() {
     r::Clock.sleep(10ms)
     print(a)
 }
-`, nil, false, `main() {
+`, false, `main() {
     future<Int> a = send @Gauge.level(1)
     join
     r::Clock.sleep(10ms)
@@ -643,7 +702,7 @@ main() {
     Int t = s + 1
     print(r + t + reading(3))
 }
-`, nil, false, `reading(Int id) -> Int {
+`, false, `reading(Int id) -> Int {
     return wait send @Gauge.level(id)
 }
 
@@ -664,7 +723,7 @@ main() {
     }
     print(add(2))
 }
-`, nil, false, `main() {
+`, false, `main() {
     Int base = wait send @Gauge.level(1)
     (Int) -> Int add = (Int n) => {
         future<Int> a = send @Gauge.level(n)
@@ -688,7 +747,7 @@ main() {
         print(a + 1)
     }
 }
-`, nil, false, `main() {
+`, false, `main() {
     future<Int?> a = send @Index.find(1)
     match {
         case wait a != none => {
@@ -699,28 +758,28 @@ main() {
     join
 }
 `},
-	{"a mutation keeps its call and a join stands before it", gaugeService + `main() {
+	{"a mutation keeps its call and a join stands before it", gaugeService + ledgerService + `main() {
     Int a = @Gauge.level(1)
-    @Gauge.note(a)
-    @Gauge.note(2)
+    @Ledger.record(a)
+    @Ledger.record(2)
 }
-`, []string{"Gauge.note"}, false, `main() {
+`, false, `main() {
     future<Int> a = send @Gauge.level(1)
     join
-    @Gauge.note(wait a)
-    @Gauge.note(2)
+    @Ledger.record(wait a)
+    @Ledger.record(2)
 }
 `},
-	{"a send whose call the fixture of the build makes a mutation lowers to the call", gaugeService + `main() {
+	{"a send whose call is a mutation lowers to the call", gaugeService + ledgerService + `main() {
     future<Int> a = send @Gauge.level(1)
-    send @Gauge.note(2)
+    send @Ledger.record(2)
     join
     print(wait a)
 }
-`, []string{"Gauge.note"}, false, `main() {
+`, false, `main() {
     future<Int> a = send @Gauge.level(1)
     join
-    @Gauge.note(2)
+    @Ledger.record(2)
     join
     print(wait a)
 }
@@ -731,7 +790,7 @@ main() {
     @Gauge.note(3)
     print(a + b)
 }
-`, nil, true, `main() {
+`, true, `main() {
     Int a = wait send @Gauge.level(1)
     Int b = wait send @Gauge.level(2)
     wait send @Gauge.note(3)
@@ -743,7 +802,7 @@ main() {
 
 func TestFuturesRulesWriteKernelForms(t *testing.T) {
 	for _, c := range futureCases {
-		opts := check.Options{Mutating: c.mutating}
+		opts := check.Options{}
 		got, diags, err := loweredUnder([]testsrc.File{{Path: "case.ri", Text: c.program}}, opts, c.sequential)
 		if err != nil || len(diags) > 0 {
 			t.Errorf("%s: lowering: %v %s", c.name, err, testsrc.Describe(diags))

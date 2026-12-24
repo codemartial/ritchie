@@ -11,7 +11,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// local identifies a local of a body by its declaration and its name, because the variables of one iterator loop share a declaration.
+// local identifies a local of a body by its declaration and its name.
 type local struct {
 	decl syntax.Node
 	name string
@@ -26,7 +26,7 @@ const (
 	elements
 )
 
-// flights is what the rewrite of futures decides for the bodies of a program after phase A, where sent holds the reads that a send hands to the runtime, kept holds the expressions of a future type that stay futures because their use is a move, valued holds the reads of an element under a handler, which read the values of their collection, because the handler lowering makes the read the subject of an outcome match, arms holds the arms of the reads whose handler belongs to their future, held gives what each local holds, fixed holds the locals that hold no future because a closure reads them or a statement writes a place inside them, indexed holds the local collections that hold no future of their whole value because a statement stores to an element of them, merged and dropped hold the declarations that a store with such a handler takes the place of, effects holds the calls that are effects among the expressions that phase B built, and shadows gives for each parameter that holds a future the local that holds it in its place, because no parameter has a future type.
+// flights is what the rewrite of futures decides for the bodies of a program after phase A.
 type flights struct {
 	p          *check.Program
 	sequential bool
@@ -50,7 +50,7 @@ func newFlights(p *check.Program, sequential bool, inline map[*syntax.Handled]bo
 		merged: map[*syntax.Store][]*syntax.VarTarget{}, dropped: map[syntax.Stmt]bool{}, effects: map[syntax.Expr]bool{}, shadows: map[local]string{}}
 }
 
-// pass is one walk of a body under the holdings found so far, where hs holds the handlers that enclose the statement being walked, recovers gives for each statement the number of those handlers, counted from the innermost, that recover the statement itself, orig is set when the statement stands in a handler arm, blocked holds the reads that an effect of their own statement follows, and grew reports whether the walk found a new holding.
+// pass is one walk of a body under the holdings found so far.
 type pass struct {
 	*flights
 	b        *outcomes
@@ -62,7 +62,7 @@ type pass struct {
 	grew     bool
 }
 
-// analyse decides the futures of one routine or closure body with its parameters and the result types of its routine, walking the body until no local gains a holding, because a move into a local makes the stores of that local moves, and returns the declarations of the locals that hold the futures of the parameters.
+// analyse decides the futures of one routine or closure body with its parameters and the result types of its routine.
 func (fl *flights) analyse(b *outcomes, body *syntax.Block, params []*syntax.Param, results []syntax.Type) []syntax.Stmt {
 	fl.places(body)
 	for {
@@ -94,7 +94,7 @@ func (fl *flights) analyse(b *outcomes, body *syntax.Block, params []*syntax.Par
 	return shadows
 }
 
-// places records the locals of a body that hold no future: each local that a closure of the body reads, because no capture has a future type, and each local at the root of a place that a store or a call of a method writes through a field or an index, because a future has no place inside it, where the index store of a collection local is the store of an element, which a collection of futures admits and a future of the whole collection does not.
+// places records the locals of a body that hold no future.
 func (fl *flights) places(body *syntax.Block) {
 	root := func(x syntax.Expr, selected bool) {
 		indexed := false
@@ -164,7 +164,7 @@ func (fl *flights) typeOf(l local) syntax.Type {
 	return fl.p.LocalType(l.decl)
 }
 
-// element returns the type of the elements of a collection type that can hold futures, which are the elements of an array and the values of a dictionary, or nil for any other type.
+// element returns the type of the elements of a collection type that can hold futures.
 func element(t syntax.Type) syntax.Type {
 	switch t := t.(type) {
 	case *syntax.Array:
@@ -175,7 +175,7 @@ func element(t syntax.Type) syntax.Type {
 	return nil
 }
 
-// holds reports whether a local can hold a future: a declared variable or a parameter, which a local stands for, that no closure reads and no statement writes a place inside.
+// holds reports whether a local can hold a future.
 func (w *pass) holds(l local) bool {
 	switch l.decl.(type) {
 	case *syntax.VarTarget, *syntax.Param:
@@ -184,7 +184,7 @@ func (w *pass) holds(l local) bool {
 	return false
 }
 
-// hold records that a local holds a future or futures as elements, where a holding grows from a future of the whole value to futures as elements.
+// hold records that a local holds a future or futures as elements.
 func (w *pass) hold(l local, h holding) bool {
 	if !w.holds(l) || h == elements && element(w.typeOf(l)) == nil || h == whole && w.indexed[l] {
 		return false
@@ -195,7 +195,7 @@ func (w *pass) hold(l local, h holding) bool {
 	return w.held[l] == h
 }
 
-// read reports whether a call is a remote read or a call of a reader whose future can stay in flight: the schedule is not sequential, no enclosing handler selects a failure of it, and no effect follows it in its own statement.
+// read reports whether a call is a remote read or a call of a reader whose future can stay in flight.
 func (w *pass) read(x syntax.Expr) bool {
 	if !w.p.Read(x) && !w.p.Reader(x) || w.sequential || w.blocked[x] {
 		return false
@@ -203,7 +203,7 @@ func (w *pass) read(x syntax.Expr) bool {
 	return !w.b.selects(x, ctx{hs: w.hs, orig: w.orig}, nil, false)
 }
 
-// future returns the type of the value of an expression of a future type: a local that holds a future of its whole value, or an element of a local collection of futures, and nil for any other expression.
+// future returns the type of the value of an expression of a future type.
 func (fl *flights) future(x syntax.Expr) syntax.Type {
 	switch x := x.(type) {
 	case *syntax.Name:
@@ -218,7 +218,7 @@ func (fl *flights) future(x syntax.Expr) syntax.Type {
 	return nil
 }
 
-// moves reports whether a value put into a place of a type is a move of a future: a read whose one result has the type, or an expression of a future type whose value has the type, where the read of an element under a handler is waited for, because the handler lowering gives the operation a value.
+// moves reports whether a value put into a place of a type is a move of a future.
 func (w *pass) moves(x syntax.Expr, t syntax.Type) bool {
 	switch x.(type) {
 	case *syntax.ServiceCall, *syntax.Call:
@@ -232,7 +232,7 @@ func (w *pass) moves(x syntax.Expr, t syntax.Type) bool {
 	return f != nil && check.Same(f, t)
 }
 
-// futures reports whether a value put into a collection place of a type holds a future as an element, which is the case for a local collection of futures of the type and for a collection literal one of whose elements is a move, and marks the elements that are moves.
+// futures reports whether a value put into a collection place of a type holds a future as an element.
 func (w *pass) futures(x syntax.Expr, t syntax.Type, mark bool) bool {
 	elem := element(t)
 	if elem == nil {
@@ -262,7 +262,7 @@ func (w *pass) futures(x syntax.Expr, t syntax.Type, mark bool) bool {
 	return found
 }
 
-// keep records that an expression of a future type stays a future, and that the collection of an element that stays a future is not waited for.
+// keep records that an expression of a future type stays a future.
 func (w *pass) keep(x syntax.Expr) {
 	w.kept[x] = true
 	if ix, ok := x.(*syntax.IndexRead); ok {
@@ -270,7 +270,7 @@ func (w *pass) keep(x syntax.Expr) {
 	}
 }
 
-// put records the store of a value into a local of a type: a move of a future into a local that then holds one, or the store of futures as elements into a local collection that then holds them.
+// put records the store of a value into a local of a type.
 func (w *pass) put(l local, x syntax.Expr, t syntax.Type) {
 	switch {
 	case w.held[l] != elements && w.moves(x, t) && w.hold(l, whole):
@@ -281,7 +281,7 @@ func (w *pass) put(l local, x syntax.Expr, t syntax.Type) {
 	}
 }
 
-// appended returns the appended value of a store of append to its own first argument, which stores the value as an element of the local, or nil.
+// appended returns the appended value of a store of append to its own first argument.
 func (w *pass) appended(target, x syntax.Expr) syntax.Expr {
 	c, ok := x.(*syntax.Call)
 	if !ok || len(c.Args) != 2 {
@@ -296,7 +296,7 @@ func (w *pass) appended(target, x syntax.Expr) syntax.Expr {
 	return c.Args[1].Value
 }
 
-// store records the stores of a declaration or a store into its targets, which take the results of one read into several locals, an element of a local collection, or one value for each target.
+// store records the stores of a declaration or a store into its targets.
 func (w *pass) store(targets, values []syntax.Expr, at func(i int) (local, syntax.Type, bool)) {
 	if len(values) == 1 && len(targets) > 1 {
 		rs := w.p.Results(values[0])
@@ -332,7 +332,7 @@ func (w *pass) store(targets, values []syntax.Expr, at func(i int) (local, synta
 	}
 }
 
-// stmts walks a statement list, where a call of a reader whose result one local receives and the next statement computes on at once is waited for at its statement, and an inline handler that belongs to the future of its read takes the place of the declarations of its targets that stand in front of it.
+// stmts walks a statement list and decides where the routine waits for each read.
 func (w *pass) stmts(list []syntax.Stmt) {
 	for i, s := range list {
 		if d, ok := s.(*syntax.VarDecl); ok && i+1 < len(list) && len(d.Targets) == 1 && len(d.Values) == 1 {
@@ -388,7 +388,7 @@ func first(s syntax.Stmt) syntax.Expr {
 	return nil
 }
 
-// computesOn reports whether an expression is a primitive operation over literals and plain names that include a local, so that its evaluation waits for the local before anything else happens.
+// computesOn reports whether an expression is a primitive operation over literals and plain names that include a local.
 func computesOn(x syntax.Expr, name string) bool {
 	if _, ok := x.(*syntax.Prim); !ok {
 		return false
@@ -417,7 +417,7 @@ func (w *pass) supplied(h *syntax.Handled) *syntax.Store {
 	return st
 }
 
-// protectedStatement returns the last statement of the one region that an inline handler protects, which is the statement that the handler was written on.
+// protectedStatement returns the last statement of the one region that an inline handler protects.
 func protectedStatement(h *syntax.Handled) syntax.Stmt {
 	blk, ok := h.Stmt.(*syntax.Block)
 	if !ok || len(blk.Stmts) != 1 {
@@ -430,7 +430,7 @@ func protectedStatement(h *syntax.Handled) syntax.Stmt {
 	return region.Stmts[len(region.Stmts)-1]
 }
 
-// block marks the reads of the expressions of one statement that an effect of the same statement follows in the order of evaluation, because the routine waits for such a read before the effect.
+// block marks the reads of one statement that an effect of the same statement follows in evaluation order.
 func (w *pass) block(xs ...syntax.Expr) {
 	var order []syntax.Node
 	for _, x := range xs {
@@ -548,7 +548,7 @@ func (w *pass) stmt(s syntax.Stmt) {
 	}
 }
 
-// target marks the names of an assignment target that are no uses of a value: the local of a plain target, and the local collection of an element target.
+// target marks the names of an assignment target that are no uses of a value.
 func (w *pass) target(t syntax.Expr) {
 	switch t := t.(type) {
 	case *syntax.Name:
@@ -563,7 +563,7 @@ func (w *pass) target(t syntax.Expr) {
 	}
 }
 
-// handled walks a handler on a block: the protected statements under the handler, each counted as recovered by the handler when its results are those of the statement that the handler recovers, and the arm bodies as code of an arm under the handlers outside.
+// handled walks a handler on a block, with its protected statements and its arm bodies.
 func (w *pass) handled(s *syntax.Handled) {
 	blk, ok := s.Stmt.(*syntax.Block)
 	if !ok {
@@ -586,7 +586,7 @@ func (w *pass) handled(s *syntax.Handled) {
 	w.orig = orig
 }
 
-// leaf returns the statement whose results a handler supplies when it recovers a statement, which is that statement when it is simple and the statement at the end of its region or under its inline handler otherwise, and nil when there is no such statement.
+// leaf returns the statement whose results a handler supplies when it recovers a statement.
 func (w *pass) leaf(st syntax.Stmt) syntax.Stmt {
 	switch s := st.(type) {
 	case *syntax.VarDecl, *syntax.Store, *syntax.ExprStmt:
@@ -603,7 +603,7 @@ func (w *pass) leaf(st syntax.Stmt) syntax.Stmt {
 	return nil
 }
 
-// belongs records the arms of the enclosing handlers on the read of a statement that puts the results of one read into locals or is the read alone, when every arm that can select a failure of the read, taken from the innermost handler outward, only supplies known values to the statement or only returns known values.
+// belongs records the arms of the enclosing handlers on the read of a statement whose failures they resolve.
 func (w *pass) belongs(st syntax.Stmt) {
 	var read syntax.Expr
 	var locals []local
@@ -681,7 +681,7 @@ func (w *pass) belongs(st syntax.Stmt) {
 	w.keep(read)
 }
 
-// sendArm returns the arm of a send for a handler arm that only supplies want known values, which requires a handler that recovers the statement of the read, or that only returns known values, and nil for any other arm.
+// sendArm returns the arm of a send for a handler arm that only supplies want known values.
 func (w *pass) sendArm(arm *syntax.Arm, want int, supplies bool) *syntax.SendArm {
 	out := &syntax.SendArm{Origin: arm.Origin, Type: arm.Type}
 	out.Construct = syntax.SendArmNode
@@ -714,7 +714,7 @@ func (w *pass) sendArm(arm *syntax.Arm, want int, supplies bool) *syntax.SendArm
 	return out
 }
 
-// known reports whether a handler value is a known value: a literal, a negated literal, a collection literal of known values, a constant, or a local that holds no future, and no error.
+// known reports whether a handler value is a known value.
 func (w *pass) known(x syntax.Expr) bool {
 	if t, ok := w.p.TypeOf(x).(*syntax.Named); ok && len(t.Name) > 1 && t.Name[len(t.Name)-1] == '!' {
 		return false
@@ -732,12 +732,14 @@ func (w *pass) known(x syntax.Expr) bool {
 		if l, ok := w.local(x); ok {
 			return w.held[l] == value
 		}
-		return w.p.Collection(x)
+		return w.p.Collection(x) || w.p.Constant(x) != nil
+	case *syntax.Construct:
+		return !slices.ContainsFunc(x.Args, func(a *syntax.Arg) bool { return !w.known(a.Value) })
 	}
 	return false
 }
 
-// exprs walks the values of a statement, where whole reports that one call of a reader that is the whole value of the statement is handed to the runtime as a remote read is.
+// exprs walks the values of a statement.
 func (w *pass) exprs(xs []syntax.Expr, whole bool) {
 	for _, x := range xs {
 		if c, ok := x.(*syntax.Call); ok && (whole && len(xs) == 1 || w.kept[x]) && w.p.Reader(c) {
@@ -747,7 +749,7 @@ func (w *pass) exprs(xs []syntax.Expr, whole bool) {
 	}
 }
 
-// expr walks an expression outside its closures and records each remote read as sent and each collection of futures that an operation reads without an element value as kept.
+// expr walks an expression outside its closures and records each remote read as sent.
 func (w *pass) expr(x syntax.Expr) {
 	if x == nil {
 		return
@@ -792,7 +794,7 @@ func (w *pass) expr(x syntax.Expr) {
 	})
 }
 
-// futureType returns a written type under a holding: the type itself, the future of the type, or the collection type with futures as its elements.
+// futureType returns a written type under a holding.
 func (fl *flights) futureType(t syntax.Type, h holding) syntax.Type {
 	o := t.Where()
 	o.Construct = syntax.FutureType
@@ -822,7 +824,7 @@ func (fl *flights) targets(ts []*syntax.VarTarget) []*syntax.VarTarget {
 	return out
 }
 
-// rewrite returns the kernel form of a sub-expression that the rewrite of futures changes, with its operands rebuilt by inner, where a read becomes a send, alone when its future stays in flight and under a wait otherwise, any other expression of a future type that does not stay a future goes under a wait, a parameter that holds a future becomes the local that stands for it, and a call that is an effect is recorded as one.
+// rewrite returns the kernel form of a sub-expression that the rewrite of futures changes.
 func (fl *flights) rewrite(y syntax.Expr, inner func(syntax.Expr) syntax.Expr) (syntax.Expr, bool) {
 	o := y.Where()
 	if l, ok := fl.local(y); ok && fl.shadows[l] != "" {
@@ -862,7 +864,7 @@ func (fl *flights) collection(x syntax.Expr) bool {
 // effect reports whether a call of the program that phase B built is an effect.
 func (fl *flights) effect(x syntax.Expr) bool { return fl.effects[x] || fl.p.Marks.Effect(x) }
 
-// joined returns a body with a join in front of each statement that holds an effect or returns, and at its end, where a send reaches that point with no join between.
+// joined returns a body with a join in front of each statement that holds an effect or returns, and at its end.
 func (fl *flights) joined(body *syntax.Block) *syntax.Block {
 	need := map[syntax.Stmt]bool{}
 	end := false
@@ -890,7 +892,7 @@ func join(o syntax.Origin) syntax.Stmt {
 	return &syntax.Join{Origin: o}
 }
 
-// joins returns a statement list with a join in front of each statement that needs one, in the list and in the statements that it holds.
+// joins returns a statement list with a join in front of each statement that needs one.
 func joins(list []syntax.Stmt, need map[syntax.Stmt]bool) []syntax.Stmt {
 	out := make([]syntax.Stmt, 0, len(list))
 	for _, s := range list {
@@ -902,7 +904,7 @@ func joins(list []syntax.Stmt, need map[syntax.Stmt]bool) []syntax.Stmt {
 	return out
 }
 
-// within returns a statement with the joins that the statements inside it need, where a loop keeps its node, because the transfers that phase B placed refer to it.
+// within returns a statement with the joins that the statements inside it need, where a loop keeps its node.
 func within(s syntax.Stmt, need map[syntax.Stmt]bool) syntax.Stmt {
 	switch s := s.(type) {
 	case *syntax.Block:

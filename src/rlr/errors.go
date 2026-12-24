@@ -136,16 +136,18 @@ func RegisterErrorTypes(types []ErrorTypeMeta) {
 	errorTypes = describeTypes(append(slices.Clone(catalog[:]), types...))
 }
 
-// RegisterLocations installs the program's location descriptors.
-func RegisterLocations(locs []LocationMeta) {
-	locations = make([]location, len(locs))
-	for i, l := range locs {
+// RegisterLocations adds the location descriptors of one module of the program and returns the identifier of the first.
+func RegisterLocations(locs []LocationMeta) LocationID {
+	first := LocationID(len(locations))
+	locations = slices.Grow(locations, len(locs))
+	for _, l := range locs {
 		desc := ErrorLocationDesc{Revision: l.Revision, Module: l.Module, Function: l.Function}
 		if l.TypeName != "" {
 			desc.TypeName = Some(l.TypeName)
 		}
-		locations[i] = location{LocationMeta: l, desc: desc}
+		locations = append(locations, location{LocationMeta: l, desc: desc})
 	}
+	return first
 }
 
 // describeTypes pairs each type's metadata with its descriptor and indexes the types by name.
@@ -286,7 +288,7 @@ func typeDesc(id ErrorTypeID) ErrorTypeDesc {
 // locationDesc is the registered descriptor of a location.
 func locationDesc(id LocationID) ErrorLocationDesc { return locations[id].desc }
 
-// RitchieError is the one generated value representing a declared Ritchie failure, where origin is the step of its history at which the error was raised, which a report states once as its raising routine.
+// RitchieError is the one generated value representing a declared Ritchie failure.
 type RitchieError struct {
 	typ      ErrorTypeID
 	fields   any
@@ -306,6 +308,8 @@ type RitchieError struct {
 func (e RitchieError) Error() string { return RenderError(e, "") }
 
 // NewError is an inert error value.
+//
+//go:noinline
 func NewError(typ ErrorTypeID, payload any) RitchieError {
 	return RitchieError{typ: typ, fields: payload}
 }
@@ -313,7 +317,7 @@ func NewError(typ ErrorTypeID, payload any) RitchieError {
 // invariantBroken is the payload of the Rejected! that a commit raises when the invariant of an entity is false.
 type invariantBroken struct{}
 
-// InvariantBroken returns the Rejected! of a commit that the invariant of an entity refused, which is a verdict on the invocation, where every other Rejected! reports that the invocation did not execute.
+// InvariantBroken returns the Rejected! of a commit that the invariant of an entity refused.
 func InvariantBroken() RitchieError { return NewError(Rejected.TypeID(), invariantBroken{}) }
 
 // Broken reports whether an error is the Rejected! of a commit that the invariant of an entity refused.
@@ -344,6 +348,8 @@ func EqualErrors[P any](a, b RitchieError, eq func(P, P) bool) bool {
 func History(e RitchieError) []ErrorStep { return e.history.list() }
 
 // Raise makes an error current at loc through an error-valued return.
+//
+//go:noinline
 func Raise(e RitchieError, loc LocationID, raiser string) RitchieError {
 	if e.raised {
 		return Bubble(e, loc)
@@ -356,11 +362,15 @@ func Raise(e RitchieError, loc LocationID, raiser string) RitchieError {
 }
 
 // Origin is the catalog error a failed built-in operation establishes at loc.
+//
+//go:noinline
 func Origin(f Fault, loc LocationID, raiser string) RitchieError {
-	return Raise(NewError(f.TypeID(), nil), loc, raiser)
+	return RitchieError{typ: f.TypeID(), location: loc, raised: true, raiser: raiser}
 }
 
 // Bubble records one propagation step at loc, where the first step after a raise is the error's origin.
+//
+//go:noinline
 func Bubble(e RitchieError, loc LocationID) RitchieError {
 	e.history = e.history.push(currentStep(&e))
 	if e.origin == nil {
@@ -371,6 +381,8 @@ func Bubble(e RitchieError, loc LocationID) RitchieError {
 }
 
 // Cross is the error as module receives it from a callee in another module.
+//
+//go:noinline
 func Cross(e RitchieError, module string) RitchieError {
 	if from := locations[e.location].Module; from != module {
 		e.history = compact(e.history, from)
@@ -388,7 +400,9 @@ func ReplaceError(caught, next RitchieError, loc LocationID, raiser string) Ritc
 	return next
 }
 
-// RecoveryRaise makes next current at loc through an error-valued return inside a handler arm whose caught error is caught.
+// RecoveryRaise makes next current at loc through an error-valued return inside a handler arm.
+//
+//go:noinline
 func RecoveryRaise(caught, next RitchieError, loc LocationID, raiser string) RitchieError {
 	if next.raised {
 		return Bubble(next, loc)
@@ -405,11 +419,13 @@ const (
 var level = terminalLevel
 
 // ReportUnrecovered reports a failure no handler recovered while a recovery ran.
+//
+//go:noinline
 func ReportUnrecovered(module string, e RitchieError) {
 	report(recoveryLevel, module, e)
 }
 
-// report makes the one reporting attempt of a disposition, writing the report only when the process reporting level reaches at and its history steps only at recoveryLevel.
+// report makes the one reporting attempt of a disposition.
 func report(at int, module string, e RitchieError) {
 	if level < at {
 		return

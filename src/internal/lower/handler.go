@@ -3,6 +3,8 @@
 package lower
 
 import (
+	"strings"
+
 	"ritchie.dev/internal/syntax"
 )
 
@@ -25,13 +27,17 @@ func (l *lowerer) handled(s *syntax.Handled) []syntax.Stmt {
 			inner = append(inner, l.region(x)...)
 		}
 		l.pop()
-		return []syntax.Stmt{&syntax.Handled{Origin: o, Stmt: rebuilt(st, inner), Arms: arms}}
+		return []syntax.Stmt{&syntax.Handled{Origin: o, Stmt: rebuilt(st, inner), Arms: arms, Loop: s.Loop}}
 	case *syntax.For:
-		return l.loop(st, l.protectBody(s, st.Body))
+		return l.loop(st, l.protectBody(s, st.Body, st))
 	case *syntax.CondFor:
-		return l.loop(st, l.protectBody(s, st.Body))
+		if row := syntax.RowLoop(st); row != nil {
+			rest := l.protectBody(s, &syntax.Block{Origin: st.Body.Origin, Stmts: st.Body.Stmts[1:]}, st)
+			return l.loop(st, block(st.Body.Origin, append([]syntax.Stmt{row}, rest.Stmts...)))
+		}
+		return l.loop(st, l.protectBody(s, st.Body, st))
 	case *syntax.IterFor:
-		return l.loop(st, l.protectBody(s, st.Body))
+		return l.loop(st, l.protectBody(s, st.Body, st))
 	case *syntax.If:
 		return l.stmt(l.protectBranches(s, st))
 	case *syntax.Match:
@@ -53,7 +59,7 @@ func (l *lowerer) handled(s *syntax.Handled) []syntax.Stmt {
 	return []syntax.Stmt{l.protect(o, l.stmt(s.Stmt), arms)}
 }
 
-// inlineDeclaration lowers an inline handler on a declaration: the declaration of each target, then the store of the values under the handler.
+// inlineDeclaration lowers an inline handler on a declaration.
 func (l *lowerer) inlineDeclaration(s *syntax.Handled, d *syntax.VarDecl) []syntax.Stmt {
 	types := make([]syntax.Type, len(d.Targets))
 	for i, t := range d.Targets {
@@ -72,7 +78,7 @@ func (l *lowerer) inlineDeclaration(s *syntax.Handled, d *syntax.VarDecl) []synt
 	return append(out, l.protect(s.Origin, body, arms))
 }
 
-// region lowers one source statement of a protected block, where several statements go into one introduced block so that the handler recovers the source statement as a whole, and the variables the statement declares are declared before that block so that later statements read them.
+// region lowers one source statement of a protected block.
 func (l *lowerer) region(s syntax.Stmt) []syntax.Stmt {
 	out := l.stmt(s)
 	if len(out) <= 1 {
@@ -120,7 +126,7 @@ func (l *lowerer) subValues(values []syntax.Expr, wants []syntax.Type) ([]syntax
 	return pre, out
 }
 
-// protect wraps the lowered statements of one protected statement in the block handler intermediate, where they form one region that the handler recovers as a whole, and records the handler as an inline handler.
+// protect wraps the lowered statements of one protected statement in the block handler intermediate.
 func (l *lowerer) protect(o syntax.Origin, body []syntax.Stmt, arms []*syntax.Arm) syntax.Stmt {
 	if len(body) != 1 || !isRegion(body[0]) {
 		body = []syntax.Stmt{&syntax.Block{Origin: introduced(o), Stmts: body, Region: true}}
@@ -136,20 +142,20 @@ func isRegion(s syntax.Stmt) bool {
 	return ok && b.Region
 }
 
-// protectBody moves a handler from a loop onto a block that contains the loop body.
-func (l *lowerer) protectBody(s *syntax.Handled, body *syntax.Block) *syntax.Block {
-	h := &syntax.Handled{Origin: s.Origin, Stmt: &syntax.Block{Origin: introduced(body.Origin), Stmts: body.Stmts}, Arms: s.Arms}
+// protectBody moves a handler onto a block that contains the body of a loop.
+func (l *lowerer) protectBody(s *syntax.Handled, body *syntax.Block, loop syntax.Stmt) *syntax.Block {
+	h := &syntax.Handled{Origin: s.Origin, Stmt: &syntax.Block{Origin: introduced(body.Origin), Stmts: body.Stmts}, Arms: s.Arms, Loop: loop}
 	return block(body.Origin, []syntax.Stmt{h})
 }
 
 // protectBranches places the handler of an if on each branch block.
 func (l *lowerer) protectBranches(s *syntax.Handled, st *syntax.If) *syntax.If {
-	out := &syntax.If{Origin: st.Origin, Cond: st.Cond, Then: l.protectBody(s, st.Then)}
+	out := &syntax.If{Origin: st.Origin, Cond: st.Cond, Then: l.protectBody(s, st.Then, nil)}
 	switch e := st.Else.(type) {
 	case *syntax.If:
 		out.Else = l.protectBranches(s, e)
 	case *syntax.Block:
-		out.Else = l.protectBody(s, e)
+		out.Else = l.protectBody(s, e, nil)
 	}
 	return out
 }
@@ -160,7 +166,7 @@ func introduced(o syntax.Origin) syntax.Origin {
 	return o
 }
 
-// handlerArms lowers the arms of a handler, where a concise arm becomes a brace arm that resumes its values lowered under wants, the results of the one statement that the handler recovers when it recovers one, a concise arm of one call without results becomes a brace arm that makes the call and resumes nothing, and exhaustiveness leaves no trace.
+// handlerArms lowers the arms of a handler.
 func (l *lowerer) handlerArms(arms []*syntax.Arm, wants []syntax.Type) []*syntax.Arm {
 	out := make([]*syntax.Arm, len(arms))
 	for i, arm := range arms {
@@ -175,7 +181,9 @@ func (l *lowerer) handlerArms(arms []*syntax.Arm, wants []syntax.Type) []*syntax
 			body = block(arm.Origin, append(l.stmt(call), &syntax.Resume{Origin: arm.Origin}))
 		case arm.Values != nil:
 			pre, values := l.subValues(arm.Values, wants)
-			body = block(arm.Origin, append(pre, &syntax.Resume{Origin: arm.Origin, Values: values}))
+			at := arm.Origin
+			at.Start += strings.Index(at.File.Text[at.Start:at.End], "=>")
+			body = block(arm.Origin, append(pre, &syntax.Resume{Origin: at, Values: values}))
 		default:
 			b := l.body(arm.Body)
 			if _, ok := b.(*syntax.Block); !ok {

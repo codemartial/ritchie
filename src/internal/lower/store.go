@@ -8,7 +8,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// compoundStore lowers m op= e to T t = e followed by m = m op t, so that m is read after the right side, with e in place of t when e is a literal or a name, and m ??= e by coalescingStore.
+// compoundStore lowers m op= e to T t = e followed by m = m op t.
 func (l *lowerer) compoundStore(s *syntax.CompoundStore) []syntax.Stmt {
 	if s.Op == "??=" {
 		return l.coalescingStore(s)
@@ -27,7 +27,7 @@ func (l *lowerer) compoundStore(s *syntax.CompoundStore) []syntax.Stmt {
 	return []syntax.Stmt{store(o, target, rhs)}
 }
 
-// coalescingStore lowers m ??= e to if m == none { m = e }: the index and key operands of m are in temporaries before the test, and a read of m through an index step is stored in a temporary that the test reads, so that the place is read once and stored at most once, and e is evaluated only in the arm.
+// coalescingStore lowers m ??= e to if m == none { m = e }.
 func (l *lowerer) coalescingStore(s *syntax.CompoundStore) []syntax.Stmt {
 	o := s.Origin
 	t := l.p.TypeOf(s.Target)
@@ -73,15 +73,15 @@ func plain(x syntax.Expr) bool {
 	return false
 }
 
-// onceTarget lowers the target of a compound assignment with every index and key operand in a temporary, so that it is evaluated once, and validates each index selector inside the path after its own operand.
+// onceTarget lowers the target of a compound assignment with every index and key operand in a temporary.
 func (l *lowerer) onceTarget(x syntax.Expr, last bool) syntax.Expr {
 	switch x := x.(type) {
 	case *syntax.FieldRead:
 		return &syntax.FieldRead{Origin: x.Origin, X: l.onceTarget(x.X, false), Name: x.Name}
 	case *syntax.IndexRead:
 		y := l.onceTarget(x.X, false)
-		index := l.expr(x.Index, nil)
 		t := l.p.TypeOf(x.Index)
+		index := l.expr(x.Index, t)
 		tmp := l.fresh("t")
 		l.hoist(&syntax.VarDecl{Origin: x.Origin, Targets: []*syntax.VarTarget{{Origin: x.Origin, Type: l.written(t, x.Origin), Name: tmp}}, Values: []syntax.Expr{index}})
 		l.declare(tmp, t)

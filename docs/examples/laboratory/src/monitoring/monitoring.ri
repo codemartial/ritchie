@@ -1,0 +1,202 @@
+// Public health notifications and the anonymised research record.
+// This module depends on no other: the laboratory calls its service.
+
+Patient := String
+Pseudonym := String        // stands for a patient in the research record
+Organism := String
+Clinician := String
+Site := String
+TestCode := String
+ResultKey := String        // "request/test"
+NotificationKey := String  // "request/test/organism"
+
+// The organisms whose positive result must be notified to the public health
+// authority within 24 hours.
+String[] NOTIFIABLE = [
+    "Bacillus anthracis", "Bordetella pertussis", "Bordetella parapertussis", "Borrelia burgdorferi",
+    "Brucella species", "Burkholderia mallei", "Burkholderia pseudomallei", "Campylobacter species",
+    "Chlamydia psittaci", "Chlamydia trachomatis", "Clostridium botulinum", "Clostridium tetani",
+    "Clostridioides difficile", "Corynebacterium diphtheriae", "Corynebacterium ulcerans", "Coxiella burnetii",
+    "Cryptosporidium species", "Escherichia coli O157", "Shiga toxin-producing Escherichia coli",
+    "Francisella tularensis", "Giardia lamblia", "Haemophilus influenzae", "Hepatitis A virus",
+    "Hepatitis B virus", "Hepatitis C virus", "Hepatitis D virus", "Hepatitis E virus",
+    "Human immunodeficiency virus", "Influenza A virus H5", "Influenza A virus H7", "Legionella species",
+    "Leptospira interrogans", "Listeria monocytogenes", "Measles virus", "Mumps virus",
+    "Mycobacterium tuberculosis", "Mycobacterium bovis", "Mycobacterium leprae", "Neisseria gonorrhoeae",
+    "Neisseria meningitidis", "Plasmodium falciparum", "Plasmodium vivax", "Poliovirus", "Rabies virus",
+    "Rickettsia species", "Rubella virus", "Salmonella Typhi", "Salmonella Paratyphi", "Salmonella species",
+    "Shigella species", "Streptococcus pneumoniae", "Streptococcus pyogenes", "Treponema pallidum",
+    "Trichinella spiralis", "Variola virus", "Varicella-zoster virus", "Vibrio cholerae",
+    "Yersinia pestis", "Yersinia enterocolitica", "Ebola virus", "Marburg virus", "Lassa virus",
+    "Crimean-Congo haemorrhagic fever virus", "Yellow fever virus", "Dengue virus", "Zika virus",
+    "West Nile virus", "SARS-CoV-2", "MERS coronavirus", "Methicillin-resistant Staphylococcus aureus"
+]
+
+Duration NOTIFY_WITHIN = 24h
+Date EPOCH = d1970-01-01
+
+isNotifiable(Organism organism) -> Bool {
+    String given = organism
+    String o = toLower(trim(given))
+    for n in NOTIFIABLE { if toLower(n) == o { return true } }
+    return false
+}
+
+// The day of an instant, in UTC.
+dayOf(DateTime t) -> Date {
+    Int days = Int.fromFloat((t - DateTime.fromUnix(0)) / 1d)
+    return EPOCH.addDays(days)
+}
+
+startOf(Date d) -> DateTime { return DateTime.fromUnix(0) + EPOCH.daysUntil(d) * 1d }
+
+Notices~> {
+    // For the authority's connector: a notification to transmit.
+    Notify {
+        $Notification# #notification
+        String text
+    }
+    // 24 hours after the positive result.
+    Deadline { $Notification# #notification }
+    // The daily supply to the research group.
+    Daily { String #name }
+}
+
+NoContract! {}
+OptedOut! { Patient patient }
+
+// One positive result for a notifiable organism, and its notification.
+$Notification {
+    unique NotificationKey key
+    Organism organism
+    Patient patient
+    Site site
+    Clinician clinician
+    TestCode test
+    String source                 // the laboratory or the partner institute
+    DateTime resultedAt
+    Bool opened = false
+    Bool sent = false
+    DateTime sentAt
+    Bool overdue = false
+}
+
+$Notification.body() -> String {
+    return f"{self.organism}: patient {self.patient}, {self.test} from {self.site} ({self.clinician}), source {self.source}, result at {self.resultedAt}"
+}
+
+$Notification.text() -> String {
+    Bool inTime = self.sentAt <= self.resultedAt + NOTIFY_WITHIN
+    String sent = "NOT SENT"
+    if self.sent { sent = inTime ? "sent within 24 hours" : "SENT LATE" }
+    String late = self.overdue and not self.sent ? " OVERDUE" : ""
+    return f"{self.organism}: patient {self.patient}, {self.test} from {self.site} ({self.clinician}), source {self.source}, {sent}{late}"
+}
+
+// Publishes the notification and its 24-hour deadline in one commit.
+$Notification.open(DateTime now) {
+    if self.opened { return }
+    self.opened = true
+    String t = self.body()
+    Notices~>Notify { notification: self.id, text: t }
+    Duration wait = (self.resultedAt + NOTIFY_WITHIN) - now
+    if wait < 0s { wait = 0s }
+    Notices~>Deadline { notification: self.id } after wait
+}
+
+// The authority's connector has transmitted it. Returns whether in time.
+$Notification.sent(DateTime at) -> Bool {
+    if not self.sent {
+        self.sent = true
+        self.sentAt = at
+    }
+    return self.sentAt <= self.resultedAt + NOTIFY_WITHIN
+}
+
+// The 24 hours have passed: an unsent notification is overdue.
+$Notification.deadline() -> Bool {
+    if self.sent { return false }
+    self.overdue = true
+    return true
+}
+
+$Notification.isSent() -> Bool { return self.sent }
+
+// A patient as the research group knows them: a random pseudonym.
+$Subject {
+    unique Patient patient
+    Pseudonym pseudonym
+    Bool optedOut = false
+    Int withdrawnIn = 0           // the daily supply that told the group
+}
+
+$Subject.pseudonym() -> Pseudonym { return self.pseudonym }
+$Subject.optedOut() -> Bool { return self.optedOut }
+$Subject.optOut() { self.optedOut = true }
+$Subject.withdrawn(Int batch) { if self.withdrawnIn == 0 { self.withdrawnIn = batch } }
+
+// One final result in anonymised form: no name, number, site, or clinician.
+$Finding {
+    unique ResultKey key          // kept out of every supply
+    Pseudonym pseudonym
+    TestCode test
+    String method
+    Organism organism
+    String result
+    DateTime servedAt
+    Int batch = 0                 // the daily supply that carried it
+}
+
+$Finding.supply(Int batch) { if self.batch == 0 { self.batch = batch } }
+
+// The regional research contract.
+$Contract {
+    unique String name
+    Date start
+    Int batches = 0
+}
+
+$Contract.startAt() -> DateTime { return startOf(self.start) }
+$Contract.next() -> Int {
+    self.batches += 1
+    return self.batches
+}
+
+line(Pseudonym pseudonym, DateTime served, String test, String method, Organism organism, String result) -> String {
+    Date d = dayOf(served)
+    return f"{pseudonym} {d} {test} {method} [{organism}] {result}"
+}
+
+%notifications() -> %Notification {
+    from  $Notification n
+    sort  n.key
+}
+
+%record(DateTime start) -> %Finding {
+    from  $Finding f
+    where f.servedAt >= start and not exists($Subject s where s.pseudonym == f.pseudonym and s.optedOut == true)
+    sort  f.servedAt, f.key
+}
+
+%unsupplied(DateTime start, Int rows) -> %Finding {
+    from  $Finding f
+    where f.batch == 0 and f.servedAt >= start
+    limit rows
+}
+
+%batch(Int number) -> %Finding {
+    from  $Finding f
+    where f.batch == number and not exists($Subject s where s.pseudonym == f.pseudonym and s.optedOut == true)
+    sort  f.servedAt, f.key
+}
+
+%toWithdraw() -> %Subject {
+    from  $Subject s
+    where s.optedOut == true and s.withdrawnIn == 0
+}
+
+%withdrawnIn(Int number) -> %Subject {
+    from  $Subject s
+    where s.withdrawnIn == number
+    sort  s.pseudonym
+}

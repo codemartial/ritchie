@@ -1,0 +1,38 @@
+solve() -> String {
+    String[] out = []
+    String text = "the quick brown fox jumps over the lazy dog and keeps running far away"
+    Int width = 16
+    String[] lines = []
+    String[] current = []
+    Int used = 0
+    for word in split(text, " ") {
+        Int extra = count(current) == 0 ? count(word) : count(word) + 1
+        if used + extra > width {
+            lines = append(lines, join(current, " "))
+            current = [word]
+            used = count(word)
+        } else {
+            current = append(current, word)
+            used += extra
+        }
+    }
+    if count(current) > 0 {
+        lines = append(lines, join(current, " "))
+    }
+    for line in lines {
+        Int n = count(line)
+        out = append(out, f"{n} {line}")
+    }
+    return join(out, "\n")
+}
+
+main() {
+    Int total = 0
+    String last = ""
+    for i in range(100000) {
+        last = solve()
+        total += count(last)
+    }
+    print(last)
+    print(f"checksum {total}")
+}

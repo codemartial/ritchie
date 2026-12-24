@@ -1,7 +1,7 @@
 // This file classifies a response into the outcome a caller acts on.
 package mesh
 
-// OutcomeOf is the outcome class of a response the runtime delivered, which is a payload when the handler finished, lapsed when it did not start before its budget ended, unavailable when it did not start for another reason, and otherwise no response for an invocation that cannot mutate and unknown for one that can.
+// OutcomeOf is the outcome class of a response the runtime delivered.
 func OutcomeOf(r Response, mutates bool) Outcome {
 	switch {
 	case r.Done:

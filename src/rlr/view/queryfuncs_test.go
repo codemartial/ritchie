@@ -37,27 +37,6 @@ func insert(t *testing.T, st *store.Store, state string) {
 	}
 }
 
-func TestDecimalKeysCompareAsDecimals(t *testing.T) {
-	texts := []string{"-12345678901234567890.12", "-123", "-12.5", "-12", "-0.0001", "0", "0.00", "0.0001", "0.1", "0.10", "1", "1.0", "9.99", "10", "12", "12.5", "123", "12345678901234567890.12", "12345678901234567890.13"}
-	for _, a := range texts {
-		for _, b := range texts {
-			da, _ := rlr.ReadDecimal(a)
-			db, _ := rlr.ReadDecimal(b)
-			ka, errA := decimalKey([]any{a})
-			kb, errB := decimalKey([]any{b})
-			if errA != nil || errB != nil {
-				t.Fatalf("decimalKey(%s), decimalKey(%s): %v, %v", a, b, errA, errB)
-			}
-			if got, want := strings.Compare(ka.(string), kb.(string)), rlr.CompareDecimal(da, db); got != want {
-				t.Errorf("keys of %s and %s compare as %d, want %d", a, b, got, want)
-			}
-		}
-	}
-	if key, err := decimalKey([]any{nil}); key != nil || err != nil {
-		t.Errorf("decimalKey(nil) = %v, %v, want no value", key, err)
-	}
-}
-
 func TestDecimalSumKeepsDigits(t *testing.T) {
 	st := open(t)
 	for _, total := range []string{"12345678901234567890.12", "0.01", "0.10", "0.20"} {
@@ -73,14 +52,64 @@ func TestDecimalSumKeepsDigits(t *testing.T) {
 	if !slices.Equal(rows, want) {
 		t.Errorf("rows = %v, want %v", rows, want)
 	}
-	rows, err = st.Query(context.Background(), []string{accounts}, store.State, `SELECT json_array(ritchie_dec('/', '1', '0.00'), ritchie_dec('%', '1', '0'), ritchie_nonzero(2), ritchie_nonzero('0.5')) FROM {0} AS a0 LIMIT 1`, nil)
-	if want := []string{`[null,null,2,"0.5"]`}; err != nil || !slices.Equal(rows, want) {
+}
+
+func TestFaultingArithmeticFailsStatement(t *testing.T) {
+	st := open(t)
+	insert(t, st, `{}`)
+	cases := []struct{ call, want string }{
+		{`ritchie_dec('/', '1', '0.00')`, zeroDivision},
+		{`ritchie_dec('%', '1', '0')`, zeroDivision},
+		{`ritchie_dec('*', '9E6144', '10')`, outOfRange},
+		{`ritchie_int('/', 'Int64', 1, 0)`, zeroDivision},
+		{`ritchie_int('%', 'Int64', 1, 0)`, zeroDivision},
+		{`ritchie_int('+', 'Int64', 9223372036854775807, 1)`, outOfRange},
+		{`ritchie_int('-', 'Int64', -9223372036854775807 - 1, 1)`, outOfRange},
+		{`ritchie_int('*', 'Int64', 4294967296, 4294967296)`, outOfRange},
+		{`ritchie_int('/', 'Int64', -9223372036854775807 - 1, -1)`, outOfRange},
+		{`ritchie_int('+', 'Int32', 2147483647, 1)`, outOfRange},
+		{`ritchie_int('-', 'Byte', 0, 1)`, outOfRange},
+		{`ritchie_isum_int8(value) FROM json_each('[100, 27, 1]')`, outOfRange},
+	}
+	for _, c := range cases {
+		statement := "SELECT " + c.call
+		if !strings.Contains(c.call, "FROM") {
+			statement += " FROM {0} AS a0"
+		}
+		_, err := st.Query(context.Background(), []string{accounts}, store.State, statement, nil)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: error %v, want %q", c.call, err, c.want)
+		}
+	}
+}
+
+func TestRuntimeFunctionsComputeAsRitchie(t *testing.T) {
+	st := open(t)
+	insert(t, st, `{}`)
+	statement := `SELECT json_array(
+		ritchie_int('+', 'Int64', 9223372036854775806, 1), ritchie_int('*', 'Int64', -4294967296, 2147483648), ritchie_int('%', 'Int64', -9223372036854775807 - 1, -1),
+		ritchie_int('/', 'Int32', -7, 2), ritchie_int('%', 'Int32', -7, 2), ritchie_int('+', 'Int8', 1, NULL),
+		ritchie_flt('/', 3, 2), ritchie_flt('%', 5.5, 2.5), ritchie_fjson(ritchie_flt('/', 1.0, 0), 0), ritchie_fjson(ritchie_flt('/', 0, 0), 0),
+		ritchie_fjson(ritchie_flt('+', 'NaN', 1), 1), ritchie_fjson(ritchie_f('-Infinity'), 0), ritchie_f('NaN'), ritchie_f(3) / 2,
+		ritchie_text('endsWith', 'other', char(0) || 'b'), ritchie_text('startsWith', 'a' || char(0) || 'b', 'a' || char(0) || 'b'), ritchie_text('contains', 'abc', NULL),
+		(SELECT ritchie_isum_int8(value) FROM json_each('[100, 27, -128]')))
+		FROM {0} AS a0`
+	rows, err := st.Query(context.Background(), []string{accounts}, store.State, statement, nil)
+	want := []string{`[9223372036854775807,-9223372036854775808,0,-3,-1,null,1.5,0.5,"\"Infinity\"","\"NaN\"","null","\"-Infinity\"",null,1.5,0,1,null,-1]`}
+	if err != nil || !slices.Equal(rows, want) {
 		t.Errorf("rows = %v, %v, want %v", rows, err, want)
 	}
-	for _, divisor := range []string{"0", "0.0", "'0.00'"} {
-		if _, err := st.Query(context.Background(), []string{accounts}, store.State, `SELECT ritchie_nonzero(`+divisor+`) FROM {0} AS a0`, nil); err == nil {
-			t.Errorf("ritchie_nonzero(%s) returned a row, want a failure of the statement", divisor)
-		}
+}
+
+func TestKeyFunctionOrdersStoredValues(t *testing.T) {
+	st := open(t)
+	for _, took := range []string{"10s", "2s", "-1.5s"} {
+		insert(t, st, `{"took":"`+took+`"}`)
+	}
+	insert(t, st, `{"took":null}`)
+	rows, err := st.Query(context.Background(), []string{accounts}, store.State, `SELECT json_quote(a0.s ->> '$.took') FROM {0} AS a0 ORDER BY ritchie_key('?u', a0.s -> '$.took')`, nil)
+	if want := []string{`null`, `"-1.5s"`, `"2s"`, `"10s"`}; err != nil || !slices.Equal(rows, want) {
+		t.Errorf("rows = %v, %v, want %v", rows, err, want)
 	}
 }
 
@@ -93,6 +122,9 @@ func TestBucketStartsAtStepMultiple(t *testing.T) {
 		{"2026-11-29T23:30:00+05:30", "86400s", "DateTime", "2026-11-29T00:00:00Z"},
 		{"2026-11-30T00:10:00-03:00", "86400s", "DateTime", "2026-11-30T00:00:00Z"},
 		{"2026-11-29T23:59:59.999Z", "3600s", "DateTime", "2026-11-29T23:00:00Z"},
+		{"2026-01-01T00:00:00.7Z", "0.5s", "DateTime", "2026-01-01T00:00:00.5Z"},
+		{"1969-12-31T23:59:59.9Z", "0.25s", "DateTime", "1969-12-31T23:59:59.75Z"},
+		{"2026-01-01T00:00:01.2Z", "1.5s", "DateTime", "2026-01-01T00:00:00Z"},
 		{"1969-12-31T23:59:59Z", "3600s", "DateTime", "1969-12-31T23:00:00Z"},
 		{"13:47:10", "900s", "Time", "13:45:00"},
 	}

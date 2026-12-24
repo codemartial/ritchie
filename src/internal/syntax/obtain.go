@@ -12,7 +12,7 @@ func flagType(t Type) bool {
 	return ok && n.Module == "" && n.Name == "Bool" && len(n.Args) == 0
 }
 
-// obtained returns the statements of a statement whose value is a get-or-create, with or without a handler: a declaration of two variables yields the entity and whether the expression created the instance, a declaration of one Bool variable yields that flag alone, and a get-or-create with a then block becomes a declaration that yields the flag in a variable that the parser declares, with the entity when the program declares a variable for it, followed by the conditional statement that executes the block after a creation, which stands after the handler.
+// obtained returns the statements of a statement whose value is a get-or-create, with or without a handler.
 func (p *parser) obtained(s Stmt) []Stmt {
 	handled, _ := s.(*Handled)
 	inner := s

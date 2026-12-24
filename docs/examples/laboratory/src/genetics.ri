@@ -1,0 +1,238 @@
+// Genetic tests, performed by a partner institute in another country.
+// Specimens with recorded consent go in one shipment per week; the partner
+// gives each its own identifier, reports when sequencing begins, may ask for
+// a fresh specimen, and sends the result 3 to 6 weeks after shipment. The
+// patient can withdraw consent until sequencing begins.
+
+Gene { WAITING, SHIPPED, SEQUENCING, RESAMPLE, WITHDRAWN }
+
+NoConsent! { TestCode code }
+ConsentLocked! {
+    TestCode code
+    String why
+}
+AlreadyShipped! { Int week }
+UnknownPartnerId! { String partnerId }
+
+// The week (Monday to Sunday) that an instant falls in.
+weekOf(DateTime at) -> Int {
+    Int days = Int.fromFloat((at - DateTime.fromUnix(0)) / 1d)
+    return (days + 3) / 7      // 1 January 1970 was a Thursday
+}
+
+Line.geneText() -> String {
+    if self.gene == Gene.SHIPPED {
+        String pid = self.partnerId == "" ? "no partner id yet" : f"partner id {self.partnerId}"
+        return f"SHIPPED in week {self.week} ({pid})"
+    }
+    if self.gene == Gene.SEQUENCING { return f"SEQUENCING at partner ({self.partnerId})" }
+    if self.gene == Gene.RESAMPLE {
+        String note = self.partnerNote
+        String state = f"FRESH SPECIMEN REQUESTED by partner: {note}"
+        if self.tube != "" { state = f"{state}; new specimen {self.tube}" }
+        return state
+    }
+    if not self.consent { return "AWAITING CONSENT" }
+    return f"CONSENTED ({self.consentBy}), awaiting weekly shipment"
+}
+
+$Result._genetic(TestCode code) -> Int {
+    Int i = self._line(code)
+    if self.lines[i].method != Method.GENETIC { return WrongStep! { code: code, why: "not a genetic test" } }
+    return i
+}
+
+// Consent recorded by `by` (who took it).
+$Result.consent(TestCode code, String by) {
+    Int i = self._genetic(code)
+    if self.lines[i].step == Step.REVIEWED { return WrongStep! { code: code, why: "test is closed" } }
+    self.lines[i].consent = true
+    self.lines[i].consentBy = by
+}
+
+// The patient withdraws consent: allowed until sequencing begins. The test
+// is closed as not performed. Returns the partner's identifier of a shipped
+// specimen (empty if none), so that the partner can be told to stop.
+$Result.withdraw(TestCode code, String recordedBy) -> String {
+    Int i = self._genetic(code)
+    Line l = self.lines[i]
+    if l.gene == Gene.SEQUENCING or l.step != Step.ORDERED {
+        return ConsentLocked! { code: code, why: "sequencing has begun" }
+    }
+    if l.gene == Gene.WITHDRAWN { return ConsentLocked! { code: code, why: "already withdrawn" } }
+    self.lines[i].consent = false
+    self.lines[i].gene = Gene.WITHDRAWN
+    self.lines[i].partnerId = ""
+    self.lines[i].technician = f"withdrawal recorded by {recordedBy}"
+    self.lines[i].finding = "not performed: consent withdrawn"
+    self._final(i)
+    return l.partnerId
+}
+
+// The genetic tests of this tube ready for the week's shipment: consent
+// recorded. The caller has checked that the tube is received and kept. Returns their manifest lines.
+$Result.ship(Int week, DateTime at, DateTime now, Int number, Patient patient) -> String[] {
+    String[] out = []
+    for i in range(count(self.lines)) {
+        Line l = self.lines[i]
+        if l.method != Method.GENETIC or not l.consent or l.tube == "" { continue }
+        if l.gene != Gene.WAITING and l.gene != Gene.RESAMPLE { continue }
+        self.lines[i].gene = Gene.SHIPPED
+        self.lines[i].week = week
+        self.lines[i].partnerId = ""
+        out = append(out, f"request {number} {l.code} tube {l.tube} patient {patient}")
+        Duration wait = (at + l.latest) - now
+        if wait < 0s { wait = 0s }
+        if l.latest > 0s { Lab~>Due { request: self.request, code: l.code } after wait }
+    }
+    return out
+}
+
+// The partner registers a shipped specimen under its own identifier.
+$Result.partnerAccepts(TestCode code, String partnerId) {
+    Int i = self._genetic(code)
+    if self.lines[i].gene != Gene.SHIPPED { return WrongStep! { code: code, why: "not shipped" } }
+    if self.lines[i].partnerId != "" { return WrongStep! { code: code, why: "already registered by the partner" } }
+    self.lines[i].partnerId = partnerId
+}
+
+// The line that the partner's identifier currently stands for.
+$Result._partner(TestCode code, String partnerId) -> Int {
+    Int i = self._genetic(code)
+    if self.lines[i].partnerId != partnerId { return UnknownPartnerId! { partnerId: partnerId } }
+    return i
+}
+
+$Result.sequencing(TestCode code, String partnerId) {
+    Int i = self._partner(code, partnerId)
+    if self.lines[i].gene != Gene.SHIPPED { return WrongStep! { code: code, why: "not awaiting sequencing" } }
+    self.lines[i].gene = Gene.SEQUENCING
+}
+
+// The partner asks for a fresh specimen: the test waits for a new tube,
+// which goes in a later weekly shipment. The old identifier is retired.
+$Result.resample(TestCode code, String partnerId, String reason) {
+    Int i = self._partner(code, partnerId)
+    if self.lines[i].step != Step.ORDERED { return WrongStep! { code: code, why: "already resulted" } }
+    self.lines[i].gene = Gene.RESAMPLE
+    self.lines[i].partnerNote = reason
+    self.lines[i].partnerId = ""
+    self.lines[i].tube = ""
+}
+
+// The test has moved to the waiting tests of its submission.
+$Result.remove(TestCode code) {
+    Line[] left = []
+    for l in self.lines { if l.code != code { left = append(left, l) } }
+    self.lines = left
+    self._finish()
+}
+
+// The partner's result; a technician reviews it before release.
+// A result that names an organism is a positive result.
+$Result.geneticResult(TestCode code, String partnerId, String finding, Organism organism, DateTime now) {
+    Int i = self._partner(code, partnerId)
+    if self.lines[i].gene != Gene.SEQUENCING { return WrongStep! { code: code, why: "not sequenced" } }
+    self.lines[i].finding = finding
+    if organism != "" {
+        self.lines[i].organism = organism
+        self.lines[i].finding = f"{finding}, {organism}"
+        Lab~>Positive { request: self.request, code: code, organism: organism, source: "partner institute", at: now }
+    }
+    self.lines[i].step = Step.RESULTED
+}
+
+// One shipment to the partner per week.
+$Shipment {
+    unique Int week
+    DateTime at
+    String[] manifest
+}
+
+// The partner's identifier for a specimen, and the request test it stands for.
+$PartnerRef {
+    unique String partnerId
+    $Request# request
+    TestCode code
+}
+
+$PartnerRef.request() -> $Request# { return self.request }
+$PartnerRef.code() -> String { return self.code }
+
+partnerRef(String partnerId) -> $PartnerRef {
+    return $PartnerRef[partnerId: partnerId] handle NotFound! => return UnknownPartnerId! { partnerId: partnerId }
+}
+
+// Moves the tests that need a fresh tube to the waiting tests.
+moveWaiting($Result r) {
+    for l in r.lines() {
+        if l.tube == "" {
+            $Samples[request: r.request()].wait(l)
+            r.remove(l.code)
+        }
+    }
+}
+
+// The result that the partner's identifier stands for. A test that waits for a
+// fresh tube has retired its identifier.
+partnerResult($PartnerRef p, String partnerId) -> $Result {
+    $Result? r = resultIn($Samples[request: p.request()], p.code())
+    if r { return r }
+    return UnknownPartnerId! { partnerId: partnerId }
+}
+
+@Lab.consent(Int number, TestCode code, String recordedBy) {
+    resultOf(number, code).consent(code, recordedBy)
+}
+
+@Lab.withdrawConsent(Int number, TestCode code, String recordedBy) {
+    String pid = resultOf(number, code).withdraw(code, recordedBy)
+    if pid != "" { log(f"partner told to stop {pid}: consent withdrawn") }
+}
+
+// The week's shipment, made at `at`. A second shipment in the same week is
+// refused. Returns the manifest.
+@Lab.ship(DateTime at) -> String[] {
+    Int week = weekOf(at)
+    if has($Shipment, week: week) { return AlreadyShipped! { week: week } }
+    DateTime now = r::Clock.time()
+    String[] manifest = []
+    for q in %geneticRequests() {
+        Patient patient = $Request[q.id].patient()
+        for label in $Samples[request: q.id].tubes() {
+            $Tube t = $Tube[label: label]
+            if not t.usable() { continue }
+            manifest = concat(manifest, $Result[tube: t.id].ship(week, at, now, q.number, patient))
+        }
+    }
+    create $Shipment { week: week, at: at, manifest: manifest }
+    return manifest
+}
+
+@Lab.partnerAccepts(Int number, TestCode code, String partnerId) {
+    resultOf(number, code).partnerAccepts(code, partnerId)
+    create $PartnerRef { partnerId: partnerId, request: request(number).id, code: code }
+}
+
+@Lab.partnerSequencing(String partnerId) {
+    $PartnerRef p = partnerRef(partnerId)
+    partnerResult(p, partnerId).sequencing(p.code(), partnerId)
+}
+
+@Lab.partnerResample(String partnerId, String reason) {
+    $PartnerRef p = partnerRef(partnerId)
+    $Result r = partnerResult(p, partnerId)
+    r.resample(p.code(), partnerId, reason)
+    moveWaiting(r)
+}
+
+@Lab.partnerResult(String partnerId, String finding, Organism organism = "") {
+    $PartnerRef p = partnerRef(partnerId)
+    partnerResult(p, partnerId).geneticResult(p.code(), partnerId, finding, organism, r::Clock.time())
+}
+
+%geneticRequests() -> %Request {
+    from  $Request q
+    where q.genetic == true
+    sort  q.number
+}

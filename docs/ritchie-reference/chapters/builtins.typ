@@ -71,7 +71,7 @@ To record several values together, interpolate them into an f-string
 The predefined `range(...)` form is an iterator-source call valid only
 immediately after `in` in an iterator `for` loop
 (#link(<chap-statements>)[Statements]). The loop consumes it directly as
-a local counting source. It does not produce a value that can be assigned to a name,
+a local counting source. It does not produce a value that can be assigned to a variable,
 passed, returned, compared, displayed, or stored. Its operand expressions
 are evaluated once, in written order, before iteration begins.
 
@@ -163,9 +163,6 @@ Array functions read or transform an array. Observers and folds accept
 both `T[]` and `T[N]`. A cardinality-preserving transformation accepts
 both forms and preserves a fixed cardinality: `reverse`, `sort`, and
 `sortBy` return `T[N]` from `T[N]`, and `map` returns `U[N]`.
-`append`, `insert`, `removeAt`, `concat`, and `filter` accept dynamic
-arrays only because their result count may differ. Slice a fixed array
-first, as `xs[:]`, when a dynamic input is wanted.
 
 A transforming function returns a fresh array, which you reassign to grow
 or shrink your own (#secref(<builtins-the-built-in-set>, cap: true)); it does not mutate its input. The
@@ -301,9 +298,9 @@ own-operation error; operand failures follow the general rules.
 #idx("split", code: true)
 #idx("join", code: true)
 Operations shared by multiple sequence types are free built-ins. Their
-`String` and `Byte[]` forms have the same name and argument order; both
-arguments of a two-sequence operation must have the same type. Counts
-and positions use bytes.
+`String` and `Byte[]` forms have the same name and argument order; the
+arguments of a two-sequence operation are two `String` values or two byte
+arrays, each dynamic or fixed. Counts and positions use bytes.
 
 #figure(
   align(center)[#table(
@@ -316,14 +313,14 @@ and positions use bytes.
     [`contains(value, part)`], [`Bool`], [`part` occurs in `value`],
     [`startsWith(value, prefix)`], [`Bool`], [prefix test],
     [`endsWith(value, suffix)`], [`Bool`], [suffix test],
-    [`indexOf(value, part)`], [`(Int, Bool)`], [first byte position and
-    `true`; `(0, false)` if absent],
+    [`indexOf(value, part)`], [`Int?`], [first byte position, `none` if
+    absent],
   )]
   , kind: table
   )
 
 The empty sequence is contained in, starts, and ends every value.
-`indexOf(value, empty)` returns `(0, true)`. String matches begin at a
+`indexOf(value, empty)` returns `0`. String matches begin at a
 Unicode-scalar boundary because both operands are valid UTF-8.
 
 String-only transformations return a new valid `String`:
@@ -396,7 +393,8 @@ Bool isRed = endsWith("SKU-12-RED", "RED")
 and `max` take one or more arguments. All arguments must be of the
 same type, which is also the return type. Integer arguments of mixed
 widths convert to the widest argument type, which also becomes the
-return type.
+return type. Byte arrays that differ in form or length are accepted
+together, and the return type is then `Byte[]`.
 
 A call to the predefined `abs`, `min`, or `max` is a constant expression
 exactly when all its arguments are constant expressions. A shadowing

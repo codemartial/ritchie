@@ -1,0 +1,54 @@
+Discontinued! { String sku }
+
+@Pricing {}
+@Inventory {}
+@Ledger {}
+
+@Pricing.quote(String sku) -> Int | Discontinued! {
+    r::Clock.sleep(300ms)
+    if sku == "c" { return Discontinued! { sku: sku } }
+    return 1
+}
+
+@Inventory.check(String sku) -> Int {
+    r::Clock.sleep(200ms)
+    if sku == "b" { return 0 }
+    return 5
+}
+
+@Ledger.record(String sku, Int price) {
+    r::Clock.sleep(100ms)
+}
+
+listPrice(String sku) -> Int { return 1 }
+
+checkout(String[] skus) -> String {
+    Int total = 0
+    Int skipped = 0
+    Int pending = 0
+    Int queued = 0
+    Bool timedOut = false
+    {
+        for sku in skus {
+            Int price = @Pricing.quote(sku) handle Unavailable! => listPrice(sku)
+            Int stock = @Inventory.check(sku)
+            if stock == 0 { skipped += 1; continue }
+            @Ledger.record(sku, price)
+            total += price
+        } handle {
+            Discontinued! => { skipped += 1; continue }
+            Unverified! => { pending += 1; continue }
+            Unmodified! => { queued += 1; continue }
+            Cancelled! => { timedOut = true; break }
+        }
+    }
+    if timedOut { return f"out of time, ${total} recorded" }
+    return f"total ${total}, skipped {skipped}, pending {pending}, queued {queued}"
+}
+
+main() {
+    DateTime start = r::Clock.time()
+    String response = checkout(["a", "b", "c", "d"])
+    print(response)
+    print(r::Clock.time() - start)
+}

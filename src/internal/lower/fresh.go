@@ -46,7 +46,7 @@ func names(fn syntax.Node) map[string]bool {
 	return out
 }
 
-// fresh returns the hint, or the hint with the smallest numeric suffix, that no name of the routine uses, and reserves it.
+// fresh returns the hint, with a numeric suffix where needed, that no name of the routine uses, and reserves it.
 func fresh(taken map[string]bool, hint string) string {
 	name := hint
 	for i := 1; taken[name]; i++ {

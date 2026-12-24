@@ -55,7 +55,7 @@ func (o *Option[T]) Ref() *T {
 	return &o.value
 }
 
-// Value is the present value, read without a presence test, because generated code reads a nullable at its value type only where the kernel checker knows it present.
+// Value is the present value, read without a presence test.
 func (o Option[T]) Value() T { return o.value }
 
 // Place is the live location of the present value, taken without a presence test for the same reason as Value.

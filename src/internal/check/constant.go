@@ -20,7 +20,7 @@ import (
 	"ritchie.dev/rlr"
 )
 
-// value is an evaluated constant in its run-time form, where lit is the literal that wrote it, if one did, and parts are the elements of an array that a literal wrote.
+// value is an evaluated constant in its run-time form.
 type value struct {
 	form  any
 	lit   syntax.Expr
@@ -32,7 +32,7 @@ type member struct {
 	module, enum, name string
 }
 
-// record is the form of a struct or error value: its type, the names of its fields when the construction wrote them, and its fields in declared order.
+// record is the form of a struct or error value.
 type record struct {
 	typ    *syntax.Named
 	names  []string
@@ -85,13 +85,13 @@ type Constant struct {
 	collection bool
 }
 
-// Collection reports whether the value is a collection that a program builds once, which is an array or a dictionary that holds no reference to a function.
+// Collection reports whether the value is a collection that a program builds once.
 func (k *Constant) Collection() bool { return k.collection }
 
 // Literal returns the literal tree of the value.
 func (k *Constant) Literal() syntax.Expr { return k.v.expr(k.at) }
 
-// constant returns the constant of an evaluated value of a type at an origin, where the literal of a scalar value is built at once and the literal of a collection only on demand, and nil for the results of a call with several results.
+// constant returns the constant of an evaluated value of a type at an origin.
 func (c *checker) constant(v value, t syntax.Type, at syntax.Origin) *Constant {
 	k := &Constant{v: v, at: at}
 	switch v.form.(type) {
@@ -108,7 +108,7 @@ func (c *checker) constant(v value, t syntax.Type, at syntax.Origin) *Constant {
 	return k
 }
 
-// refers reports whether a value of a type can hold a reference to a function as an element, a key, a value, or a field at some depth, because a function value is bound to the call of the routine that takes it.
+// refers reports whether a value of a type can hold a reference to a function at some depth.
 func (p *Program) refers(t syntax.Type, seen map[*resolve.Entry]bool) bool {
 	switch t := t.(type) {
 	case *syntax.FuncType:
@@ -219,7 +219,7 @@ func (v value) cardinal(t syntax.Type) bool {
 	return !fixed || int64(v.count()) == n
 }
 
-// cardinalized returns the canonical type of a constant of a declared type and value, where each dynamic length of an array type is the length that the value has there, or false when nested arrays have unequal lengths.
+// cardinalized returns the canonical type of a constant of a declared type and value.
 func cardinalized(t syntax.Type, v value) (syntax.Type, bool) {
 	a, ok := t.(*syntax.Array)
 	if !ok {
@@ -258,7 +258,7 @@ func array(elems []value) value {
 	return value{form: forms, parts: elems}
 }
 
-// dictionary returns the constant dictionary of evaluated keys and values, where a later entry of a key replaces the value of an earlier one.
+// dictionary returns the constant dictionary of evaluated keys and values.
 func dictionary(keys, vals []value) value {
 	d := dict{index: map[any]int{}}
 	for i, k := range keys {
@@ -311,7 +311,7 @@ func whole(form any) (int64, bool) {
 	return 0, false
 }
 
-// sized returns an integer as the constant of a signed integer type, or false when the type is no signed integer type or does not hold the integer.
+// sized returns an integer as the constant of a signed integer type, or false when the type does not hold it.
 func sized(n int64, t syntax.Type) (any, bool) {
 	switch builtinName(unwrap(t)) {
 	case "Int8":
@@ -326,7 +326,7 @@ func sized(n int64, t syntax.Type) (any, bool) {
 	return nil, false
 }
 
-// widened returns a constant as a position of a type holds it, which changes the form of a signed integer in a position of a wider signed integer type and of no other constant.
+// widened returns a constant as a position of a type holds it.
 func widened(v value, to syntax.Type) value {
 	if n, ok := whole(v.form); ok {
 		if s, ok := sized(n, to); ok {
@@ -336,11 +336,12 @@ func widened(v value, to syntax.Type) value {
 	return v
 }
 
-// evaluation is one evaluation of a constant expression that a module writes, where blame is the first node that makes the expression no constant expression.
+// evaluation is one evaluation of a constant expression that a module writes.
 type evaluation struct {
-	c      *checker
-	module string
-	blame  syntax.Node
+	c         *checker
+	module    string
+	protected bool
+	blame     syntax.Node
 }
 
 // evaluated is the memory of one evaluation that gave a value or reported a fault.
@@ -349,7 +350,7 @@ type evaluated struct {
 	ok bool
 }
 
-// required evaluates an expression in a position of a type that requires a constant expression, reporting the node that makes it none.
+// required evaluates an expression in a position of a type that requires a constant expression.
 func (c *checker) required(x syntax.Expr, t syntax.Type, module string) (value, *Constant, bool) {
 	e := evaluation{c: c, module: module}
 	v, ok := e.eval(x)
@@ -363,7 +364,7 @@ func (c *checker) required(x syntax.Expr, t syntax.Type, module string) (value, 
 	return v, c.constant(v, t, x.Where()), true
 }
 
-// excluded returns the first node of an expression, in the order of evaluation, whose form no constant expression holds, where a method call whose receiver holds such a node is that node, or nil.
+// excluded returns the first node of an expression, in the order of evaluation.
 func excluded(x syntax.Expr) syntax.Node {
 	var operands []syntax.Expr
 	switch x := x.(type) {
@@ -430,7 +431,16 @@ func values(args []*syntax.Arg) []syntax.Expr {
 
 // nonconstant reports a node that makes an expression no constant expression in a position that requires one.
 func (c *checker) nonconstant(n syntax.Node) {
-	c.faultAt(n, diagnostics.ConstantNonconstant, "a constant expression can hold only literals, constants, operators, enum members, and references to functions")
+	message := "a constant expression can hold only literals, constants, operators, enum members, and references to functions"
+	if len(c.path) > 0 {
+		switch d := c.path[len(c.path)-1].Decl.(type) {
+		case *syntax.Field:
+			message = "the default of the field " + diagnostics.Code(d.Name) + " must be a constant expression. Supply any other value at construction"
+		case *syntax.Param:
+			message = "the default of the parameter " + diagnostics.Code(d.Name) + " must be a constant expression. Supply any other value at the call"
+		}
+	}
+	c.faultAt(n, diagnostics.ConstantNonconstant, message)
 }
 
 // inconstant records a node that is no constant expression.
@@ -441,7 +451,7 @@ func (e *evaluation) inconstant(n syntax.Node) (value, bool) {
 	return value{}, false
 }
 
-// defect records an expression that the rules of constant expressions admit and that the evaluator does not execute, which is an internal error.
+// defect records an expression that the rules of constant expressions admit and that the evaluator does not execute.
 func (e *evaluation) defect(x syntax.Node, why string) (value, bool) {
 	if e.c.defect == nil {
 		o := x.Where()
@@ -449,6 +459,14 @@ func (e *evaluation) defect(x syntax.Node, why string) (value, bool) {
 		e.c.defect = fmt.Errorf("internal error: %s:%d:%d: the constant evaluator does not execute %s: %s", o.File.Path, pos.Line, pos.Column, syntax.Print(x), why)
 	}
 	return value{}, false
+}
+
+// fault reports an eligible error that a constant expression raises, which no handler recovers.
+func (e *evaluation) fault(x syntax.Node, reason, message string) {
+	if e.protected {
+		message += ". Change the expression, because no handler recovers a failure during compilation"
+	}
+	e.c.faultAt(x, reason, message)
 }
 
 // outOfRange reports a constant that its type does not hold.
@@ -459,33 +477,32 @@ func (e *evaluation) outOfRange(x syntax.Node, shown, typ string) (value, bool) 
 
 // divisionByZero reports a constant division whose divisor is zero.
 func (e *evaluation) divisionByZero(divisor syntax.Node) (value, bool) {
-	e.c.faultAt(divisor, diagnostics.ConstantDivisionByZero, "a constant expression divides by zero")
+	e.fault(divisor, diagnostics.ConstantDivisionByZero, "a constant expression divides by zero")
 	return value{}, false
 }
 
 // raised reports the eligible error that a built-in operation raises as the constant diagnostic of that error.
 func (e *evaluation) raised(x syntax.Node, f rlr.Fault) (value, bool) {
-	c := e.c
 	switch f {
 	case rlr.DivisionByZero:
-		c.faultAt(x, diagnostics.ConstantDivisionByZero, "a constant expression divides by zero")
+		e.fault(x, diagnostics.ConstantDivisionByZero, "a constant expression divides by zero")
 	case rlr.OutOfRange:
-		c.faultAt(x, diagnostics.ConstantOutOfRange, fmt.Sprintf("the constant %s is out of range", syntax.Print(x)))
+		e.fault(x, diagnostics.ConstantOutOfRange, fmt.Sprintf("the constant %s is out of range", syntax.Print(x)))
 	case rlr.InvalidStringBoundary:
-		c.faultAt(x, diagnostics.ConstantInvalidBoundary, "a constant slice bound divides a UTF-8 encoding")
+		e.fault(x, diagnostics.ConstantInvalidBoundary, "a constant slice bound divides a UTF-8 encoding")
 	case rlr.Malformed:
-		c.faultAt(x, diagnostics.ConstantMalformed, "a constant conversion cannot parse its input")
+		e.fault(x, diagnostics.ConstantMalformed, "a constant conversion cannot parse its input")
 	case rlr.MissingKey:
-		c.faultAt(x, diagnostics.ConstantMissingKey, "a constant dictionary access names an absent key")
+		e.fault(x, diagnostics.ConstantMissingKey, "a constant dictionary access names an absent key")
 	case rlr.LengthMismatch:
-		c.faultAt(x, diagnostics.ConstantLengthMismatch, "a constant zip has inputs of unequal length")
+		e.fault(x, diagnostics.ConstantLengthMismatch, "a constant zip has inputs of unequal length")
 	default:
 		return e.defect(x, "the operation raises "+f.Name())
 	}
 	return value{}, false
 }
 
-// eval evaluates a typed expression, and returns false after it reports a fault, records the node that is no constant expression, or meets an expression whose fault is reported already.
+// eval evaluates a typed expression and returns false when it is no constant expression or has a fault.
 func (e *evaluation) eval(x syntax.Expr) (value, bool) {
 	c := e.c
 	if r, done := c.evaluated[x]; done {
@@ -581,7 +598,7 @@ func enumerator(n *syntax.Name) value {
 	return value{form: member{owner.Module, owner.Name, n.Name}, lit: n}
 }
 
-// valueType returns the name under which the built-in table holds the values of a type, looking through a nullable, or the empty string for a type whose values the table does not hold.
+// valueType returns the name under which the built-in table holds the values of a type.
 func valueType(t syntax.Type) string {
 	t = unwrap(t)
 	if a, ok := t.(*syntax.Array); ok && builtinName(a.Elem) == "Byte" {
@@ -590,7 +607,7 @@ func valueType(t syntax.Type) string {
 	return builtinName(t)
 }
 
-// literal evaluates a literal, or a negated integer literal, under the type that the typer gave it, where a literal that its integer type or Float does not hold has the diagnostic of the typer.
+// literal evaluates a literal, or a negated integer literal, under the type that the typer gave it.
 func (e *evaluation) literal(x syntax.Expr, t syntax.Type) (value, bool) {
 	lit, plain := x.(*syntax.Lit)
 	if plain && lit.Kind == syntax.KwNone {
@@ -600,6 +617,9 @@ func (e *evaluation) literal(x syntax.Expr, t syntax.Type) (value, bool) {
 	form, ok := builtin.Value(x, name)
 	if n, isInt := form.(int64); ok && isInt {
 		form, ok = sized(n, t)
+	}
+	if ok && plain && lit.Kind == syntax.IntLit && name == "Decimal" {
+		return value{form: form}, true
 	}
 	if ok {
 		return value{form: form, lit: x}, true
@@ -681,10 +701,11 @@ func converted(op *Operation, vs []value) []value {
 func (e *evaluation) prim(x *syntax.Prim) (value, bool) {
 	c := e.c
 	if lit, ok := x.Args[0].(*syntax.Lit); ok && x.Op == "-" && len(x.Args) == 1 {
-		switch lit.Kind {
-		case syntax.IntLit:
-			return e.literal(x, c.plain(c.p.types[x]))
-		case syntax.FloatLit:
+		t := c.plain(c.p.types[x])
+		switch {
+		case lit.Kind == syntax.IntLit && !Same(t, decimalType):
+			return e.literal(x, t)
+		case lit.Kind == syntax.IntLit, lit.Kind == syntax.FloatLit:
 			v, ok := e.eval(lit)
 			if !ok {
 				return value{}, false
@@ -735,7 +756,7 @@ func (e *evaluation) exact(x *syntax.Prim, vs []value) (value, bool) {
 	return e.floats(x, vs[0].form.(float64), vs[1].form.(float64))
 }
 
-// arithmetic reports whether a constant is a signed integer or a Float, whose arithmetic the evaluator performs exactly.
+// arithmetic reports whether a constant is a signed integer or a Float.
 func arithmetic(form any) bool {
 	_, integer := whole(form)
 	_, float := form.(float64)
@@ -755,7 +776,7 @@ func (e *evaluation) negated(x *syntax.Prim, v value) (value, bool) {
 	return e.outOfRange(x, new(big.Int).Neg(big.NewInt(n)).String(), show(t))
 }
 
-// integers evaluates a binary operator over two signed integers by the checked operation of Int, where a result that the type of the expression does not hold is out of range.
+// integers evaluates a binary operator over two signed integers by the checked operation of Int.
 func (e *evaluation) integers(x *syntax.Prim, a, b int64) (value, bool) {
 	var n int64
 	exact := true
@@ -791,7 +812,7 @@ func (e *evaluation) integers(x *syntax.Prim, a, b int64) (value, bool) {
 	return e.outOfRange(x, wide(x.Op, a, b), show(t))
 }
 
-// wide returns the text of the mathematical result of an integer operator, which the diagnostic of a result out of range states.
+// wide returns the text of the mathematical result of an integer operator.
 func wide(op string, a, b int64) string {
 	n, x, y := new(big.Int), big.NewInt(a), big.NewInt(b)
 	switch op {
@@ -835,7 +856,7 @@ func (e *evaluation) floats(x *syntax.Prim, a, b float64) (value, bool) {
 	return value{form: f + 0}, true
 }
 
-// compare evaluates a comparison of two constants through the row of its operator: by the function of the row where it has one, by the order of Go for an integer, a Float, or a String, and by the equality of constants otherwise.
+// compare evaluates a comparison of two constants through the row of its operator.
 func (e *evaluation) compare(x syntax.Node, row *builtin.Row, l, r value) (bool, bool) {
 	order := 0
 	switch {
@@ -929,13 +950,13 @@ func (e *evaluation) call(x syntax.Expr, args []*syntax.Arg) (value, bool) {
 	return e.operation(x, k.op, vs)
 }
 
-// methodCall evaluates a call of a method of a built-in type, where a receiver that is no constant expression makes the call none.
+// methodCall evaluates a call of a method of a built-in type.
 func (e *evaluation) methodCall(x *syntax.MethodCall) (value, bool) {
 	k := e.c.p.callees[x]
 	if k == nil || k.op == nil || !k.op.Row.Constant {
 		return e.inconstant(x)
 	}
-	receiver := evaluation{c: e.c, module: e.module}
+	receiver := evaluation{c: e.c, module: e.module, protected: e.protected}
 	recv, ok := receiver.eval(x.Receiver)
 	switch {
 	case !ok && receiver.blame != nil:
@@ -950,7 +971,7 @@ func (e *evaluation) methodCall(x *syntax.MethodCall) (value, bool) {
 	return e.operation(x, k.op, converted(k.op, append([]value{recv}, vs...)))
 }
 
-// operation executes a constant-capable operation over the values of its operands: an operation over a dictionary and the count of an array by the evaluator, a formatted string by the formatting of rlr, and every other operation by the base function of its row.
+// operation executes a constant-capable operation over the values of its operands.
 func (e *evaluation) operation(x syntax.Expr, op *Operation, vs []value) (value, bool) {
 	row := op.Row
 	if slices.Contains(row.Extra, builtin.Formatting) {
@@ -1001,7 +1022,7 @@ func isBytes(t syntax.Type) bool {
 	return ok && builtinName(a.Elem) == "Byte"
 }
 
-// fold calls the base function of a row with the forms of its operands, reports the eligible error that the function raises, and holds its results.
+// fold calls the base function of a row with the forms of its operands and holds its results.
 func (e *evaluation) fold(x syntax.Expr, row *builtin.Row, vs []value) (value, bool) {
 	args := make([]any, len(vs))
 	for i, v := range vs {
@@ -1031,7 +1052,7 @@ func (e *evaluation) fold(x syntax.Expr, row *builtin.Row, vs []value) (value, b
 	return value{form: held}, true
 }
 
-// hold returns the form in which a constant holds a result of an rlr function: an absent nullable as nil, a present one as its payload, an array of a Go element type as an array of forms, and every other result as it is.
+// hold returns the form in which a constant holds a result of an rlr function.
 func (e *evaluation) hold(x syntax.Expr, result any) (any, bool) {
 	switch r := result.(type) {
 	case nil, []byte, []any:
@@ -1066,7 +1087,7 @@ func (e *evaluation) hold(x syntax.Expr, result any) (any, bool) {
 	return result, true
 }
 
-// index evaluates an element read of a constant array, with the bounds check of rlr, or of a constant dictionary, with its key check.
+// index evaluates an element read of a constant array or dictionary with its bounds or key check.
 func (e *evaluation) index(x *syntax.IndexRead) (value, bool) {
 	k := e.c.p.callees[x]
 	if k == nil || k.op == nil || !k.op.Row.Constant {
@@ -1090,7 +1111,7 @@ func (e *evaluation) index(x *syntax.IndexRead) (value, bool) {
 	return vs[0].element(int(i)), true
 }
 
-// slice evaluates a slice of a constant array, string, or byte array, where a bound that the source leaves out is the start or the count of the operand.
+// slice evaluates a slice of a constant array, string, or byte array.
 func (e *evaluation) slice(x *syntax.Slice) (value, bool) {
 	k := e.c.p.callees[x]
 	if k == nil || k.op == nil {
@@ -1125,7 +1146,7 @@ func (e *evaluation) slice(x *syntax.Slice) (value, bool) {
 	return e.fold(x, k.op.Row, bounds)
 }
 
-// construct evaluates a struct or error construction into a complete value: the supplied values and the default of every field that the construction leaves out.
+// construct evaluates a struct or error construction into a complete value.
 func (e *evaluation) construct(x *syntax.Construct) (value, bool) {
 	c := e.c
 	named, ok := c.p.types[x].(*syntax.Named)
@@ -1216,7 +1237,7 @@ func (e *evaluation) rendered(x syntax.Expr, parts []any) (value, bool) {
 	return value{form: text}, true
 }
 
-// unordered reports whether the default display of a value of a type depends on an order that the language leaves unspecified, which is the order of the entries of a dictionary at some depth.
+// unordered reports whether the default display of a value of a type depends on the order of a dictionary.
 func (p *Program) unordered(t syntax.Type, seen map[*resolve.Entry]bool) bool {
 	switch t := t.(type) {
 	case *syntax.Dict:
@@ -1239,7 +1260,7 @@ func (p *Program) unordered(t syntax.Type, seen map[*resolve.Entry]bool) bool {
 	return false
 }
 
-// failure is the display of a constant error value, which renders as the runtime renders an error: its name under the formatting module and each field canonically under its declaring module.
+// failure is the display of a constant error value, which renders as the runtime renders an error.
 type failure struct {
 	module, name string
 	fields       []rlr.Field

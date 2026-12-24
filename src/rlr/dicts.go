@@ -30,11 +30,12 @@ func Get[K comparable, V any](m map[K]V, k K, clone func(V) V) Option[V] {
 	return Some(clone(v))
 }
 
-// GetFlat is Get over a dictionary of nullable values.
-func GetFlat[K comparable, V any](m map[K]Option[V], k K, clone func(Option[V]) Option[V]) Option[V] {
+// GetFlat is Get over a dictionary of nullable values, where N is an Option or a Box, whose zero value is absent.
+func GetFlat[K comparable, N any](m map[K]N, k K, clone func(N) N) N {
 	v, found := m[k]
 	if !found {
-		return None[V]()
+		var absent N
+		return absent
 	}
 	return clone(v)
 }
@@ -48,7 +49,7 @@ func Keys[K comparable, V any](m map[K]V) []K {
 	return out
 }
 
-// Values is a fresh dynamic array of independent copies of the values of m in unspecified order, which need not be the order of a separate Keys call.
+// Values is a fresh dynamic array of independent copies of the values of m in unspecified order.
 func Values[K comparable, V any](m map[K]V, clone func(V) V) []V {
 	out := make([]V, 0, len(m))
 	for _, v := range m {
@@ -86,7 +87,7 @@ func Zip[K comparable, V any](ks []K, vs []V, clone func(V) V) (map[K]V, Fault) 
 	return out, NoFault
 }
 
-// Unzip is one pair of fresh dynamic arrays holding the keys of m and independent copies of its values, filled by one traversal, so that the key and the value at one index belong to one entry.
+// Unzip is one pair of fresh dynamic arrays holding the keys of m and independent copies of its values.
 func Unzip[K comparable, V any](m map[K]V, clone func(V) V) ([]K, []V) {
 	keys := make([]K, 0, len(m))
 	values := make([]V, 0, len(m))

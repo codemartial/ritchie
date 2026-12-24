@@ -8,7 +8,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// Embedded reports the unsupported dependency block of an ad-hoc source file, which is the leading block comment when its first non-blank line is [deps], or nil when the file carries none.
+// Embedded reports the unsupported dependency block of an ad-hoc source file.
 func Embedded(f *source.File) *diagnostics.Record {
 	at, end, ok := syntax.LeadingComment(f)
 	if !ok {

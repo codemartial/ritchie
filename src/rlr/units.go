@@ -3,7 +3,6 @@ package rlr
 
 import (
 	"errors"
-	"math"
 	"os"
 	"strconv"
 	"time"
@@ -15,26 +14,26 @@ import (
 type Locator = mesh.Locator
 
 const (
-	EntryBudgetEnv   = "RITCHIE_ENTRY_BUDGET_MS"
+	EntryBudgetEnv   = mesh.EntryBudgetEnv
+	HopLossEnv       = mesh.HopLossEnv
 	OutboundLimitEnv = "RITCHIE_OUTBOUND_CALL_CONCURRENCY_LIMIT"
 	LogLevelEnv      = "RITCHIE_LOG_LEVEL"
 	PanicEnv         = mesh.PanicEnv
 )
 
-const defaultBudget = 2 * time.Second
+const DefaultLogLevel = terminalLevel
 
-// settings are the operational limits and the reporting level that the application reads once at startup, where budget bounds each call that main issues and each request of the exposure whose registration gives no budget, and main itself has no budget.
+// settings are the operational limits and the reporting level that the application reads once at startup.
 type settings struct {
-	budget   time.Duration
 	limit    int
 	level    int
 	capacity int
 	workers  int
 }
 
-// readSettings reads the operational limits and the reporting level from the environment, where an unset variable gives its default and the error states the variable whose value is invalid.
+// readSettings reads the operational limits and the reporting level from the environment.
 func readSettings() (settings, error) {
-	s := settings{budget: defaultBudget, limit: mesh.DefaultLimit, level: terminalLevel, capacity: defaultMessageCapacity, workers: defaultMessageWorkers}
+	s := settings{limit: mesh.DefaultLimit, level: DefaultLogLevel, capacity: DefaultMessageCapacity, workers: DefaultMessageWorkers}
 	for name, target := range map[string]*int{MessageCapacityEnv: &s.capacity, MessageWorkersEnv: &s.workers} {
 		if text, set := os.LookupEnv(name); set {
 			n, err := strconv.Atoi(text)
@@ -44,12 +43,10 @@ func readSettings() (settings, error) {
 			*target = n
 		}
 	}
-	if text, set := os.LookupEnv(EntryBudgetEnv); set {
-		ms, err := strconv.ParseInt(text, 10, 64)
-		if err != nil || ms <= 0 || ms > math.MaxInt64/int64(time.Millisecond) {
-			return s, errors.New(EntryBudgetEnv + " is not a positive integer of milliseconds")
+	for _, name := range []string{EntryBudgetEnv, HopLossEnv} {
+		if _, _, err := mesh.Milliseconds(name); err != nil {
+			return s, err
 		}
-		s.budget = time.Duration(ms) * time.Millisecond
 	}
 	if text, set := os.LookupEnv(OutboundLimitEnv); set {
 		n, err := strconv.Atoi(text)
@@ -68,7 +65,7 @@ func readSettings() (settings, error) {
 	return s, nil
 }
 
-// Method is one service method as the generated program publishes it, where Results reads the results from their JSON form and is nil for a method without results, and Private marks a reactor, which only the runtime invokes and the exposure does not serve.
+// Method is one service method as the generated program publishes it.
 type Method struct {
 	Name    string
 	Mutates bool
@@ -77,6 +74,15 @@ type Method struct {
 	Decode  Decoder[[]any]
 	Encode  func(results []any) []any
 	Results Decoder[[]any]
+}
+
+// Units returns the specifications that the functions of a generated program build, in their order.
+func Units(specs []func() UnitSpec) []UnitSpec {
+	out := make([]UnitSpec, len(specs))
+	for i, spec := range specs {
+		out[i] = spec()
+	}
+	return out
 }
 
 // UnitSpec is one resident unit of the compiled inventory whose Route is the module component of its external routes.
@@ -89,33 +95,45 @@ type UnitSpec struct {
 	Calls   []Locator
 }
 
-// Application is a compiled program with resident units, where Gated reports that the program registers a method with the Gateway as an external route, so that the exposure serves the registered methods only, Replies, when set, keeps the replies of the requests with an idempotency key beyond the process, Started, when set, receives the function that activates a method after the units are constructed and before the entry runs, Settle, when set, returns after the work that the program started outside its entry has ended, which a program that does not serve waits for before it exits, and Close, when set, closes the database of the program, which a program that does not serve calls after that work has ended.
+// Application is a compiled program with resident units.
 type Application struct {
 	Module  string
 	Main    func(inv Invocation) error
 	Stack   string
 	Gated   bool
-	Replies mesh.Replies
 	Units   []UnitSpec
 	Started func(Activate)
 	Settle  func()
 	Close   func()
 }
 
-// Activate invokes a method of a unit as an external trigger under a budget and with the identity of the trigger, which a repeated activation of one cause gives again and which is fresh when empty, and returns the name of the error of the outcome, which is empty for a completed invocation, with the category of that outcome.
-type Activate func(dst Locator, method string, mutates bool, args []any, budget time.Duration, identity string) (failure string, category Category)
+// Activate invokes a method of a unit as an external trigger under a budget.
+type Activate func(dst Locator, method string, mutates bool, args []any, budget time.Duration) (failure string, category Category)
 
 func newRuntime(app Application, host func([]mesh.Hosted) mesh.Realization) *mesh.Runtime {
 	specs := make([]mesh.UnitSpec, len(app.Units))
 	for i, u := range app.Units {
-		specs[i] = mesh.UnitSpec{Locator: u.Locator, Handler: handler(u)}
+		specs[i] = mesh.UnitSpec{Locator: u.Locator, Handler: handler(u), Entity: u.Kind == "entity"}
 	}
 	rt := mesh.New(specs, host, Diag)
 	rt.Outcome = OutcomeName
+	rt.Alters = alters
 	return rt
 }
 
-// handler serves one unit by finding the method and reporting an escaping error once at the service level, where a runtime error that confirms relevant state unaltered reaches the caller as Unverified! when the invocation may have altered relevant state.
+// alters reports whether a mutating call may have altered state, which a request failure or an entity error excludes.
+func alters(r mesh.Response, entity bool) bool {
+	name := OutcomeName(r, true)
+	switch CategoryOf(name) {
+	case RequestFailure:
+		return false
+	case ResponseFailure:
+		return true
+	}
+	return name == "" || !entity
+}
+
+// handler serves one unit by finding the method and reporting an escaping error once at the service level.
 func handler(u UnitSpec) mesh.Handler {
 	methods := make(map[string]Method, len(u.Methods))
 	for _, m := range u.Methods {
@@ -127,7 +145,9 @@ func handler(u UnitSpec) mesh.Handler {
 		if !found {
 			return mesh.AppResponse{Rejected: true}
 		}
-		results, err := m.Invoke(&Scope{inv: inv}, req.Args)
+		scope := newScope(inv)
+		scope.wants, scope.later = req.Wants, req.Later
+		results, err := m.Invoke(scope, req.Args)
 		if err != nil {
 			if !stopped(inv) {
 				report(serviceLevel, module, err.(RitchieError))
@@ -137,11 +157,11 @@ func handler(u UnitSpec) mesh.Handler {
 			}
 			return mesh.AppResponse{Err: err}
 		}
-		return mesh.AppResponse{Results: results}
+		return mesh.AppResponse{Results: results, Held: scope.given, Stale: scope.stale}
 	}
 }
 
-// stopped reports whether the cancel signal of the caller of an invocation has arrived, after which the caller has settled the invocation and the failure of its method is not reported.
+// stopped reports whether the cancel signal of the caller of an invocation has arrived.
 func stopped(inv *mesh.Invocation) bool {
 	select {
 	case <-inv.Stopped():
@@ -173,6 +193,8 @@ func failureOf(r mesh.Response, mutates bool) error {
 }
 
 // Arrive is the error of a service call as the calling routine at loc receives it.
+//
+//go:noinline
 func Arrive(err error, module string, loc LocationID, raiser string) RitchieError {
 	e := err.(RitchieError)
 	if !e.raised {
@@ -183,7 +205,9 @@ func Arrive(err error, module string, loc LocationID, raiser string) RitchieErro
 	return Cross(e, module)
 }
 
-// Executed is the error of an execution of an entity method as the unit of the entity returns it: an error that the body raised as it is, an error of the load or of the commit of the execution raised at the method at loc, and an error that holds no catalog error unchanged, where a catalog error that another error wraps is returned without the wrapper.
+// Executed is the error of an execution of an entity method as the unit of the entity returns it.
+//
+//go:noinline
 func Executed(err error, loc LocationID, raiser string) error {
 	e, ok := errors.AsType[RitchieError](err)
 	switch {
@@ -195,7 +219,9 @@ func Executed(err error, loc LocationID, raiser string) error {
 	return Raise(e, loc, raiser)
 }
 
-// Leave is the error of a service call as it leaves the calling routine at loc where a system error that Arrive raised adds no step and a transported error records its propagation.
+// Leave is the error of a service call as it leaves the calling routine at loc.
+//
+//go:noinline
 func Leave(e RitchieError, loc LocationID) RitchieError {
 	if e.arrived {
 		e.arrived = false
@@ -213,7 +239,7 @@ const (
 	ResponseFailure
 )
 
-// CategoryOf is the outcome category of a call with a response whose error has the catalog or declared name, where the empty name is a value, a request failure did not take effect, a response failure may have, and every other outcome is a verdict.
+// CategoryOf is the outcome category of a call with a response whose error has the catalog or declared name.
 func CategoryOf(name string) Category {
 	switch name {
 	case Unavailable.Name(), Conflict.Name(), Unmodified.Name(), Cancelled.Name():
@@ -224,12 +250,12 @@ func CategoryOf(name string) Category {
 	return Verdict
 }
 
-// NoResponseError is the name of the error of a sent call that settled without a usable outcome, which follows from whether the method can mutate.
+// NoResponseError is the name of the error of a sent call that settled without a usable outcome.
 func NoResponseError(mutates bool) string {
 	return OutcomeName(mesh.Response{}, mutates)
 }
 
-// OutcomeName is the name of the error that a caller of a method receives for a response, or the empty name when the response carries a result.
+// OutcomeName is the name of the error that a caller receives for a response, or the empty name for a result.
 func OutcomeName(r mesh.Response, mutates bool) string {
 	return outcomeName(failureOf(r, mutates))
 }

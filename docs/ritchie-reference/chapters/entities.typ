@@ -111,12 +111,13 @@ fields collide with an existing instance raises `Duplicate!` (#secref(<entities-
 channel (#secref(<errors-runtime-failures>)). An instance, once
 created, is only ever changed through its methods.
 
-A `create` expression in the body of a type-level method of its own
-entity joins the invocation's transaction instead. The new instance is
-buffered like any other write and becomes durable at the invocation's
-commit together with the events that the method publishes. If the
-invocation aborts, nothing was created and nothing was published. The id
-is minted once per invocation, so transparent re-execution reuses it
+A `create` expression in the body of a method of its own entity joins
+the invocation's transaction instead. The new instance is buffered like
+any other write and becomes durable at the invocation's commit together
+with the changes to the participants and the events that the method
+publishes. If the invocation aborts, nothing was created, changed, or
+published. The id of each new instance is minted once per invocation, so
+transparent re-execution reuses it
 (#secref(<entities-methods-and-transactions>)). The failures of the
 commit, such as `Duplicate!`, are raised at the call of the method.
 
@@ -128,19 +129,49 @@ $Order.open(Int number) -> $Order {
 }
 ```
 
-A creation method creates one instance and changes no existing instance.
-Its participants are read only. A type-level method that creates no
-instance publishes no event, because the created instance gives an event
-its ordering key. A `create` expression in an instance method, in a
-closure of an entity method, or for another entity type is a compile
-error (`limit.unsupported-syntax`).
+A method may create several instances and change its participants in the
+same transaction. The parts of the two tasks below have the same sum
+before and after each call:
+
+```ritchie
+$Task.split(String title, Int parts) -> $Task {
+    self.parts -= parts
+    return create $Task { title: title, parts: parts }
+}
+```
+
+A type-level method that does not create or look up an instance cannot
+publish an event, because an event commits with an instance. The first
+instance that the method creates, or else the first that it looks up, gives
+an event its ordering key where the event does not declare one. A lookup
+can miss, so that the transaction does not hold an instance. An event
+that declares its ordering key commits in such a transaction. An event
+that does not declare one ends the call with `Rejected!`:
+
+```ritchie
+Notes~> { Noted { String #title } }
+
+$Task.note(String title) -> Bool {
+    Bool there = has($Task, title: title)
+    Notes~>Noted { title: title }
+    return there
+}
+```
+
+The invariant of an entity cannot create or look up
+an instance. A `create` expression for another entity type in an
+entity method is a compile error, because a transaction covers one entity
+type. A `create` expression in a closure of an entity method is also a
+compile error (`limit.unsupported-syntax`).
 
 == Unique keys
 <entities-unique-keys>
 #idx("unique", code: true)
 #idx("unique key")
 A field marked `unique` is a domain key: the runtime guarantees no two
-instances of the type hold the same value in that field.
+instances of the type hold the same value in that field. Several
+instances may hold `none` in a unique field, and a lookup by `none`
+does not resolve any instances.
 
 ```ritchie
 $Product {
@@ -395,7 +426,24 @@ An in-body same-type lookup or same-type method call is not a remote
 operation from the body's perspective. It executes within the enclosing
 invocation: its reads and writes join the invocation's participant set
 and write buffer, and there is no inner commit. An in-body lookup miss
-raises `NotFound!`. The runtime channel
+raises `NotFound!`. A lookup observes the writes of the invocation, and
+all references to one instance denote the same buffered state. A miss is
+part of what the invocation read: if another invocation creates an
+instance with the key before the commit, the runtime re-executes the
+body.
+
+```ritchie
+$Account.payTo(String owner, Decimal amount) {
+    $Account to = $Account[owner: owner]
+    self.balance -= amount
+    to.balance   += amount
+}
+```
+
+An instance that the body reaches through a stored reference, such as
+`self.parent.balance`, joins the invocation at that point. If the
+instance is archived, the invocation aborts and its call raises
+`NotFound!`. The runtime channel
 applies to the invocation as a whole, so transparent re-execution
 re-derives every inner effect
 exactly once.
@@ -412,7 +460,7 @@ admitting no impure call in the body
 
 === The transactional contract
 #idx("serializable")
-Each invocation is one transaction over its participant set:
+Each mutating invocation is one transaction over its participant set:
 
 - #strong[Atomic.] All of the invocation's writes commit together, or
   none do. No caller, under any failure, observes partial effect.
@@ -476,7 +524,7 @@ go through methods too, so every observer sees some committed state of
 the instance.
 
 ```ritchie
-$Account[] flagged = [a, b, c]      // references, not copies
+$Account[] flagged = [a, b, c]
 Bool same = a == flagged[0]         // true iff same id
 ```
 

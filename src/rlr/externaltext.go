@@ -9,10 +9,10 @@ import (
 	"strings"
 )
 
-// DecimalText is the external text of a Decimal: its display form, the General Decimal Arithmetic to-scientific-string form.
+// DecimalText is the external text of a Decimal.
 func DecimalText(d Decimal) string { return d.String() }
 
-// DateText is the external text of a Date: an RFC 3339 full-date, or the ISO 8601 expanded form with a sign and six digits for a year outside 0000 through 9999.
+// DateText is the external text of a Date.
 func DateText(d Date) string { return strings.TrimPrefix(d.String(), "d") }
 
 // ReadDate reads the external text of a Date.
@@ -23,7 +23,7 @@ func ReadDate(text string) (Date, error) {
 	return ParseDate("d" + text)
 }
 
-// TimeText is the external text of a Time: an RFC 3339 partial-time without a zero fraction or trailing fractional zeroes.
+// TimeText is the external text of a Time.
 func TimeText(t Time) string { return strings.TrimPrefix(t.String(), "t") }
 
 // ReadTime reads the external text of a Time, where a fraction of more than nine digits is beyond the Time domain.
@@ -34,10 +34,10 @@ func ReadTime(text string) (Time, error) {
 	return ParseTime("t" + text)
 }
 
-// DateTimeText is the external text of a DateTime: an RFC 3339 date-time with an uppercase T and Z and without a zero fraction or trailing fractional zeroes, which is its canonical display.
+// DateTimeText is the external text of a DateTime.
 func DateTimeText(dt DateTime) string { return dt.String() }
 
-// ReadDateTime reads an RFC 3339 date-time with an uppercase or lowercase t and z, truncating a fraction of more than nine digits after the ninth without carry and reporting that through truncated, where the unknown offset -00:00 and a local year outside 0000 through 9999 are beyond the DateTime domain.
+// ReadDateTime reads an RFC 3339 date-time with an uppercase or lowercase t and z.
 func ReadDateTime(text string) (dt DateTime, truncated bool, err error) {
 	b := []byte(text)
 	if len(b) > 10 && b[10] == 't' {
@@ -61,7 +61,7 @@ func ReadDateTime(text string) (dt DateTime, truncated bool, err error) {
 	return dt, truncated && err == nil, err
 }
 
-// DurationText is the external text of a Duration: a signed decimal number of seconds with at most nine fractional digits, without a zero fraction or trailing fractional zeroes, and the suffix s, which is the proto3 JSON form of google.protobuf.Duration.
+// DurationText is the external text of a Duration.
 func DurationText(d Duration) string {
 	neg, mag := nanos(d)
 	secs, frac := newWordDivisor(nanosPerSecond).div128(mag)
@@ -86,7 +86,7 @@ func appendU128(b []byte, x u128) []byte {
 	return appendCoefficient(b, x)
 }
 
-// ReadDuration reads the external text of a Duration in the tier its magnitude selects, where a value that neither tier holds exactly, like a span beyond the nanosecond tier with a fraction of a millisecond, is beyond the Duration domain.
+// ReadDuration reads the external text of a Duration in the tier its magnitude selects.
 func ReadDuration(text string) (Duration, error) {
 	body, ok := strings.CutSuffix(text, "s")
 	if !ok {

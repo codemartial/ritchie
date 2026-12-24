@@ -251,7 +251,7 @@ func TestExpiredRequestLeavesNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := make(chan struct{})
 		started := make(chan struct{}, 100)
-		rt := host(Config{Capacity: 1, Reserve: time.Millisecond}, map[string]mesh.Handler{"slow": func(inv *mesh.Invocation, req mesh.Request) mesh.AppResponse {
+		rt := host(Config{Capacity: 1, HopLoss: time.Nanosecond}, map[string]mesh.Handler{"slow": func(inv *mesh.Invocation, req mesh.Request) mesh.AppResponse {
 			started <- struct{}{}
 			<-gate
 			return mesh.AppResponse{}
@@ -272,7 +272,7 @@ func TestExpiredRequestLeavesNothing(t *testing.T) {
 			t.Errorf("unit holds %d workers and %d queued requests, want 1 and 1", workers, queued)
 		}
 		if r := <-rt.Client(time.Millisecond).Dispatch(locator("slow"), "run", false, bytesArg(nil)); r.Done || !r.Clean {
-			t.Errorf("an arrival whose budget the reserve uses up got %+v, want not done and clean", r)
+			t.Errorf("an arrival whose budget ends in the queue got %+v, want not done and clean", r)
 		}
 		time.Sleep(4 * time.Millisecond)
 		synctest.Wait()
@@ -374,5 +374,79 @@ func TestFaultedWorkerKeepsServing(t *testing.T) {
 	}
 	if got := bytes.Count(defects.Bytes(), []byte("internal defect: first call faults")); got != 1 {
 		t.Errorf("%d defect reports, want 1:\n%s", got, defects)
+	}
+}
+
+func TestAllocationComesFromConfigurationThenEnvironment(t *testing.T) {
+	t.Setenv(mesh.EntryBudgetEnv, "")
+	t.Setenv(mesh.HopLossEnv, "")
+	if got, want := Start(Config{}, nil).Allocate(mesh.Envelope{}), (mesh.Allocation{Entry: mesh.DefaultBudget, HopLoss: mesh.DefaultHopLoss}); got != want {
+		t.Errorf("allocation without configuration = %+v, want %+v", got, want)
+	}
+	t.Setenv(mesh.EntryBudgetEnv, "750")
+	t.Setenv(mesh.HopLossEnv, "3")
+	if got, want := Start(Config{}, nil).Allocate(mesh.Envelope{}), (mesh.Allocation{Entry: 750 * time.Millisecond, HopLoss: 3 * time.Millisecond}); got != want {
+		t.Errorf("allocation under the environment = %+v, want %+v", got, want)
+	}
+	cfg := Config{Budget: time.Second, HopLoss: time.Millisecond}
+	if got, want := Start(cfg, nil).Allocate(mesh.Envelope{}), (mesh.Allocation{Entry: time.Second, HopLoss: time.Millisecond}); got != want {
+		t.Errorf("allocation under a configuration = %+v, want %+v", got, want)
+	}
+}
+
+func TestHandlerStopsAtItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const budget = time.Second
+		var settled time.Duration
+		var inner mesh.Response
+		rt := host(Config{HopLoss: 10 * time.Millisecond}, map[string]mesh.Handler{
+			"slow": func(inv *mesh.Invocation, req mesh.Request) mesh.AppResponse {
+				<-req.Stop
+				panic(mesh.Halt{})
+			},
+			"outer": func(inv *mesh.Invocation, req mesh.Request) mesh.AppResponse {
+				began := time.Now()
+				inner, _ = inv.Start(locator("slow"), "run", false, nil).Settle()
+				settled = time.Since(began)
+				return mesh.AppResponse{}
+			},
+		})
+		began := time.Now()
+		r, _ := rt.Client(budget).Start(locator("outer"), "run", false, nil).Settle()
+		if took := time.Since(began); !r.Done || took >= budget {
+			t.Errorf("the entry got %+v after %v, want a completed call inside %v", r, took, budget)
+		}
+		if want := budget - 2*10*time.Millisecond; !inner.Expired || !inner.Clean || settled != want {
+			t.Errorf("the call got %+v after %v, want an expired clean response after %v", inner, settled, want)
+		}
+	})
+}
+
+func TestStoppedHandlerReportsItsCompletedWrites(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		writes bool
+	}{
+		{"stopped before a write", false},
+		{"stopped after a completed write", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rt := host(Config{HopLoss: 10 * time.Millisecond}, map[string]mesh.Handler{
+					"store": func(*mesh.Invocation, mesh.Request) mesh.AppResponse { return mesh.AppResponse{} },
+					"outer": func(inv *mesh.Invocation, req mesh.Request) mesh.AppResponse {
+						if tt.writes {
+							inv.Start(locator("store"), "write", true, nil).Settle()
+						}
+						<-req.Stop
+						panic(mesh.Halt{})
+					},
+				})
+				r, _ := rt.Client(time.Second).Start(locator("outer"), "run", true, nil).Settle()
+				if r.Done || r.Clean == tt.writes || r.Expired == tt.writes {
+					t.Errorf("got %+v, want an unfinished response with Clean and Expired %t", r, !tt.writes)
+				}
+			})
+		})
 	}
 }

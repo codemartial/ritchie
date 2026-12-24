@@ -24,7 +24,7 @@ var (
 	otherSeed = [32]byte([]byte("ritchie-g45-deterministic-seed!?"))
 )
 
-// deterministic returns the source of a provider composition whose clock reads one instant and whose entropy is the ChaCha8 stream of one seed.
+// deterministic returns the source of a provider composition with a fixed clock and a seeded entropy stream.
 func deterministic(instant time.Time, seed [32]byte) []byte {
 	return fmt.Appendf(nil, `package rlr
 
@@ -41,7 +41,7 @@ func init() {
 `, instant.Unix(), seed)
 }
 
-// probe builds and runs a program from standard input under a provider composition, returning its output and exit status.
+// probe builds and runs a program from standard input under a provider composition.
 func probe(t *testing.T, program string, providers []byte) (string, int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer

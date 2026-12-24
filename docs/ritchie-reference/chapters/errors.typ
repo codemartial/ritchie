@@ -57,6 +57,9 @@ Each fallible operation has an immediate implicit error
 check. Without recovery, execution is sequential fail-fast: a failed
 operation stops the unfinished statement and bubbles to the caller. A
 handler may recover the operation before propagation (#secref(<errors-inline-handle>, <errors-fallback-and-nested-handling>, range: true)).
+A constant expression is evaluated during compilation
+(#secref(<builtins-the-built-in-set>)), so an error that it raises is a compile
+error that no handler recovers.
 
 ```ritchie
 priceLine(Line line) -> Money {

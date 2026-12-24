@@ -1,0 +1,84 @@
+Status { OK, LOW, EMPTY }
+
+Missing! { String name }
+Overdraw! { String name
+            Int want
+            Int have }
+
+take([String: Int] stock, String name, Int qty) -> [String: Int] {
+    Int? have = stock.get(name)
+    if have == none {
+        return Missing! { name: name }
+    }
+    Int now = stock[name]
+    if qty > now {
+        return Overdraw! { name: name, want: qty, have: now }
+    }
+    stock[name] = now - qty
+    return stock
+}
+
+Outcome {
+    [String: Int] stock
+    String[] lines
+}
+
+status(Int n) -> Status {
+    if n == 0 { return Status.EMPTY }
+    if n < 3 { return Status.LOW }
+    return Status.OK
+}
+
+run([String: Int] stock, String[] names, Int[] qtys) -> Outcome {
+    String[] out = []
+    for i in range(count(names)) {
+        String name = names[i]
+        Int qty = qtys[i]
+        String problem = ""
+        Int want = 0
+        Int have = 0
+        stock = take(stock, name, qty) handle {
+            Missing! => {
+                problem = "missing"
+                resume stock
+            }
+            Overdraw! e => {
+                problem = "short"
+                want = e.want
+                have = e.have
+                resume stock
+            }
+        }
+        if problem == "missing" {
+            out = append(out, f"line {i}: no {name}")
+        } else if problem == "short" {
+            out = append(out, f"line {i}: {name} wants {want}, has {have}")
+        }
+    }
+    return Outcome { stock: stock, lines: out }
+}
+
+solve() -> String {
+    [String: Int] stock = ["nail": 5, "screw": 4]
+    String[] names = ["nail", "glue", "screw", "nail", "screw"]
+    Int[] qtys = [2, 1, 9, 3, 2]
+    Outcome result = run(stock, names, qtys)
+    String[] out = result.lines
+    for name in sort(keys(result.stock)) {
+        Int n = result.stock[name]
+        Status s = status(n)
+        out = append(out, f"{name} {n} {s}")
+    }
+    return join(out, "\n")
+}
+
+main() {
+    Int total = 0
+    String last = ""
+    for i in range(100000) {
+        last = solve()
+        total += count(last)
+    }
+    print(last)
+    print(f"checksum {total}")
+}

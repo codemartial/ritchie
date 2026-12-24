@@ -50,11 +50,12 @@ stock.
   `$Stock.reserve`, and `$Account.charge` each change their entity and
   publish the outcome in one transaction, so a crash leaves either both
   or neither.
-- **A repeated reaction changes nothing.** A reactor that runs again
-  after a crash receives the stored result of each call that it made
-  before, and a publication that it repeats adds no event. Each order
-  therefore reserves stock, charges an account, and ships at most once,
-  and no module keeps a list of the orders it has handled.
+- **A consumer executes once.** The runtime executes a consumer once for
+  each event. After a failure of the runtime or a crash it does not
+  execute the consumer again, and it places the event in the quarantine
+  of that consumer. Each order therefore reserves stock, charges an
+  account, and ships at most once, and no module keeps a list of the
+  orders it has handled.
 - **One module holds the policy.** `fulfilment` alone decides that a
   failed payment releases stock. Its consumers of the four streams run
   independently, so `Shipped` can arrive before `Paid`, and
@@ -63,8 +64,8 @@ stock.
   only through a view that the owner shares, such as `%OrderLine`. A
   report reflects the events that `fulfilment` has consumed so far.
 - **Routes are registered in `main`.** Under `--serve` the program accepts
-  orders, deposits, and queries over HTTP. A request that carries an
-  `Idempotency-Key` header and is sent again receives the first reply.
+  orders, deposits, and queries over HTTP. A request that is sent again
+  executes again.
 
 ## Running
 
@@ -81,6 +82,5 @@ cy has no account, and order 6 ships. A second run on the stored state places no
 lines.
 
 `drive.sh` starts the program with `--serve`, sends deposits and orders,
-including requests repeated with one idempotency key, and prints one line
-per request. `RITCHIE` gives the command when it is not on the path, and
+and prints one line per request. `RITCHIE` gives the command when it is not on the path, and
 `PORT` a port other than 7824.

@@ -20,13 +20,13 @@ const (
 	Address
 )
 
-// Conversion is the conversion of one argument of the type From, where To is the parameter type that a widening or a key projection gives it.
+// Conversion is the conversion of one argument of the type From.
 type Conversion struct {
 	Kind     ConversionKind
 	From, To syntax.Type
 }
 
-// Operation is the resolved form of one built-in call, which holds the row that the typer selected with the types that it bound to the letters of the row's signature, the variant of the row that the classes of its element type select, and the conversion of each argument.
+// Operation is the resolved form of one built-in call.
 type Operation struct {
 	Row       *builtin.Row
 	Bindings  map[string]syntax.Type
@@ -42,7 +42,7 @@ func (o *Operation) Element() syntax.Type {
 	return o.Bindings["T"]
 }
 
-// resolved returns the operation of a row selected for argument types under the bindings of its letters and array forms.
+// resolved returns the operation of a row selected for argument types under its letters and array forms.
 func (c *checker) resolved(row *builtin.Row, bind map[string]syntax.Type, types []syntax.Type) *Operation {
 	op := &Operation{Row: row, Bindings: map[string]syntax.Type{}, Arguments: make([]Conversion, len(types))}
 	for letter, t := range bind {
@@ -58,7 +58,7 @@ func (c *checker) resolved(row *builtin.Row, bind map[string]syntax.Type, types 
 		c := Conversion{From: t}
 		param := row.Inputs[min(i, len(row.Inputs)-1)]
 		letter, isLetter := builtin.Letter(param)
-		to := instantiate(param, bind, nil)
+		to := instantiate(param, bind, t)
 		switch {
 		case i == 0 && row.Ref:
 			c.Kind = Address
@@ -74,7 +74,7 @@ func (c *checker) resolved(row *builtin.Row, bind map[string]syntax.Type, types 
 	return op
 }
 
-// indexed returns the operation of an index operator on an array or a dictionary with its index or key and, for a store, its value.
+// indexed returns the operation of an index operator on an array or a dictionary.
 func (c *checker) indexed(name string, container syntax.Type, rest ...syntax.Type) *Operation {
 	rows := builtin.Lookup(builtin.Operator, name)
 	types := append([]syntax.Type{container}, rest...)

@@ -17,8 +17,12 @@ import (
 
 // print lowers the selected source set and writes each kernel file, preceded by its path when there are several.
 func (inv *invocation) print() int {
-	set, kernel, status := inv.lowered()
+	set, status := inv.selected()
 	if set == nil {
+		return status
+	}
+	kernel, status := inv.lower(set)
+	if kernel == nil {
 		return status
 	}
 	for _, f := range kernel.Files {
@@ -30,7 +34,7 @@ func (inv *invocation) print() int {
 	return ExitOK
 }
 
-// compare lowers the given inputs within the source tree, or the whole tree when none are given, and reports whether each lowered file is Equal to the file at the same path of the kernel tree, printing the first difference otherwise.
+// compare lowers the given inputs of a source tree and reports whether each equals its file in the kernel tree.
 func (inv *invocation) compare(kernelDir, sourceDir string, inputs []string) int {
 	src := &invocation{h: inv.h, debug: inv.debug, inputs: inputs}
 	src.h.Dir = inv.path(sourceDir)
@@ -46,8 +50,12 @@ func (inv *invocation) compare(kernelDir, sourceDir string, inputs []string) int
 		}
 		src.inputs = files
 	}
-	set, kernel, status := src.lowered()
+	set, status := src.selected()
 	if set == nil {
+		return status
+	}
+	kernel, status := src.lower(set)
+	if kernel == nil {
 		return status
 	}
 	equal := true

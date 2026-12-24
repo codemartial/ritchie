@@ -35,7 +35,7 @@ func (c *checker) call(x *syntax.Call, sc *scope, r *routine, want []syntax.Type
 				c.faultName(callee, callee.Start+len(callee.Module), callee.Name, diagnostics.ModuleUnknownMember, fmt.Sprintf("module %s declares no function %s", callee.Module, callee.Name))
 				return nil, false
 			}
-			if !resolve.Visible(e, r.module) {
+			if !c.p.Table.Visible(e, r.module) {
 				c.faultName(callee, callee.Start+len(callee.Module), callee.Name, diagnostics.ModuleUnpublished, fmt.Sprintf("module %s does not publish %s", callee.Module, callee.Name))
 				return nil, false
 			}
@@ -45,9 +45,10 @@ func (c *checker) call(x *syntax.Call, sc *scope, r *routine, want []syntax.Type
 			if b.typ == nil {
 				return nil, false
 			}
-			ft, ok := b.typ.(*syntax.FuncType)
+			typ := c.narrowed(callee, b.typ, r)
+			ft, ok := typ.(*syntax.FuncType)
 			if !ok {
-				c.faultAt(callee, diagnostics.CallNotCallable, fmt.Sprintf("%s is a value of type %s and not a function", diagnostics.Code(callee.Name), diagnostics.Code(show(b.typ))))
+				c.faultAt(callee, diagnostics.CallNotCallable, fmt.Sprintf("%s is a value of type %s and not a function%s", diagnostics.Code(callee.Name), diagnostics.Code(show(typ)), c.hidden(b, r)))
 				return nil, false
 			}
 			c.read(callee, b, r)
@@ -89,7 +90,20 @@ func (c *checker) call(x *syntax.Call, sc *scope, r *routine, want []syntax.Type
 	return c.valueCall(x, ft, sc, r)
 }
 
-// argValues returns the argument values of a call of a built-in in parameter order, where a named argument takes the place of the parameter of that name among the names the rows give, or nil when the arguments do not fill the parameters.
+// hidden returns the clause that states that a parameter or variable hides a function that has the same name.
+func (c *checker) hidden(b *binding, r *routine) string {
+	e := c.p.Table.Scope(r.module, b.name)
+	if (e == nil || e.Kind != resolve.FunctionKind) && len(builtin.Lookup(builtin.Function, b.name)) == 0 {
+		return ""
+	}
+	kind := "variable"
+	if _, ok := b.decl.(*syntax.Param); ok {
+		kind = "parameter"
+	}
+	return fmt.Sprintf(". Rename the %s %s, which hides the function %s", kind, diagnostics.Code(b.name), diagnostics.Code(b.name))
+}
+
+// argValues returns the argument values of a call of a built-in in parameter order.
 func (c *checker) argValues(args []*syntax.Arg, rows []*builtin.Row) []syntax.Expr {
 	names := builtin.Names(rows)
 	out := make([]syntax.Expr, len(args))
@@ -168,7 +182,7 @@ func (c *checker) typeLevelCall(x *syntax.Call, callee *syntax.Name, sc *scope, 
 
 // visibleMethod checks that a method may be called from the current module, reporting a private method at its name.
 func (c *checker) visibleMethod(at syntax.Node, from int, m *resolve.Entry, r *routine) bool {
-	if strings.HasPrefix(m.Name, "_") && m.Module != r.module {
+	if strings.HasPrefix(m.Name, "_") && m.Module != r.module && !c.kernel {
 		c.faultName(at, from, m.Name, diagnostics.ModuleUnpublished, fmt.Sprintf("the method %s is private to module %s", m.Name, m.Module))
 		return false
 	}
@@ -196,8 +210,8 @@ func (c *checker) routineCall(x syntax.Expr, e *resolve.Entry, sc *scope, r *rou
 	case *syntax.ServiceCall:
 		args = x.Args
 		kind = syntax.ServiceMethod
-		if c.reactor(e) {
-			c.faultAt(x, diagnostics.UnsupportedSyntax, fmt.Sprintf("%s is a reactor, which the runtime activates with the events of its stream and no program calls", diagnostics.Code(fn.Name)))
+		if c.consumer(e) {
+			c.faultAt(x, diagnostics.UnsupportedSyntax, fmt.Sprintf("%s is a consumer, which the runtime activates with the events of its stream and no program calls", diagnostics.Code(fn.Name)))
 			return nil, false
 		}
 	}
@@ -225,7 +239,7 @@ func (c *checker) routineCall(x syntax.Expr, e *resolve.Entry, sc *scope, r *rou
 	return results, ok
 }
 
-// ownInstance reports whether a call of an entity method executes in the transaction of the method that holds it, which holds for a method of that entity called on self or on a participant.
+// ownInstance reports whether a call of an entity method executes in the transaction of the method that holds it.
 func (c *checker) ownInstance(x syntax.Expr, e *resolve.Entry, r *routine) bool {
 	if r.entry == nil || r.entry.Owner != e.Owner {
 		return false
@@ -234,10 +248,10 @@ func (c *checker) ownInstance(x syntax.Expr, e *resolve.Entry, r *routine) bool 
 	if !ok {
 		return true
 	}
-	return r.closure == nil && c.p.Instance(m.Receiver)
+	return r.closure == nil && (c.p.Given(m.Receiver) || c.member(m.Receiver, r))
 }
 
-// matchParams checks an argument list against declared parameters: all positional or all named, each required parameter supplied once, each value assignable.
+// matchParams checks an argument list against declared parameters.
 func (c *checker) matchParams(call syntax.Expr, args []*syntax.Arg, params []*syntax.Param, sc *scope, r *routine, boundary bool) bool {
 	t := c.p.Table
 	ok, typed := true, true
@@ -324,9 +338,13 @@ func (c *checker) valueCall(x *syntax.Call, ft *syntax.FuncType, sc *scope, r *r
 
 // methodCall types a method call on a receiver value, deciding the callee kind from the receiver's type.
 func (c *checker) methodCall(x *syntax.MethodCall, sc *scope, r *routine) ([]syntax.Type, bool) {
-	recv := c.TypeOf(x.Receiver, sc, r, nil)
+	mark := len(c.pending)
+	recv := c.inferOne(x.Receiver, sc, r, nil)
 	if recv == nil {
 		return nil, false
+	}
+	if _, dict := recv.(*syntax.Dict); !dict {
+		recv = c.fix(mark, []syntax.Type{recv}, nil)[0]
 	}
 	from := x.Receiver.Where().End
 	if _, ok := recv.(*syntax.Nullable); ok {
@@ -457,7 +475,7 @@ func (c *checker) construct(x *syntax.Construct, sc *scope, r *routine) syntax.T
 		c.faultAt(x.Type, diagnostics.TypeMismatch, fmt.Sprintf("%s cannot be constructed", diagnostics.Code(show(t))))
 		return nil
 	}
-	if e.Module != r.module {
+	if e.Module != r.module && !c.kernel {
 		c.faultAt(x, diagnostics.ModuleUnpublished, fmt.Sprintf("a literal of %s can be written only in module %s", e.Name, e.Module))
 		return nil
 	}
@@ -467,7 +485,7 @@ func (c *checker) construct(x *syntax.Construct, sc *scope, r *routine) syntax.T
 	return named
 }
 
-// initList matches an initializer list against the fields of a type: all positional or all named, each field without a default supplied once, each value assignable.
+// initList matches an initializer list against the fields of a type.
 func (c *checker) initList(x syntax.Expr, args []*syntax.Arg, fields []*syntax.Field, e *resolve.Entry, sc *scope, r *routine) bool {
 	t := c.p.Table
 	ok := true
@@ -516,7 +534,7 @@ func (c *checker) initList(x syntax.Expr, args []*syntax.Arg, fields []*syntax.F
 	return ok
 }
 
-// builtinCall types a call of a built-in from its rows, matched in one step against the argument types, where the receiver of a method is the first argument.
+// builtinCall types a call of a built-in from its rows, matched in one step against the argument types.
 func (c *checker) builtinCall(x syntax.Expr, rows []*builtin.Row, args []syntax.Expr, recv syntax.Type, sc *scope, r *routine, want []syntax.Type) ([]syntax.Type, bool) {
 	if args == nil && len(rows) > 0 && len(rows[0].Params) > 0 {
 		return nil, false
@@ -561,18 +579,18 @@ func (c *checker) builtinCall(x syntax.Expr, rows []*builtin.Row, args []syntax.
 	switch {
 	case recv != nil:
 		rest, restOk := c.operandsUnder(args[1:], sc, r, ctx, func(rest []syntax.Type) []syntax.Type {
-			return requiredParams(rows, append([]syntax.Type{recv}, rest...))[1:]
+			return requiredParams(rows, append([]syntax.Type{recv}, rest...), c)[1:]
 		})
 		types, ok = append([]syntax.Type{recv}, rest...), restOk
 	case filled && rows[0].Name == "fill" && len(args) == 2:
-		types = []syntax.Type{c.TypeOf(args[0], sc, r, elems.Elem), c.TypeOf(args[1], sc, r, nil)}
+		types = []syntax.Type{c.TypeOf(args[0], sc, r, elems.Elem), c.TypeOf(args[1], sc, r, intType)}
 		ok = types[0] != nil && types[1] != nil
 	case zipped && rows[0].Name == "zip" && len(args) == 2:
 		types = []syntax.Type{c.TypeOf(args[0], sc, r, &syntax.Array{Elem: entries.Key}), c.TypeOf(args[1], sc, r, &syntax.Array{Elem: entries.Value})}
 		ok = types[0] != nil && types[1] != nil
 	default:
 		types, ok = c.operandsUnder(args, sc, r, ctx, func(types []syntax.Type) []syntax.Type {
-			return requiredParams(rows, types)
+			return requiredParams(rows, types, c)
 		})
 	}
 	if !ok {
@@ -584,6 +602,17 @@ func (c *checker) builtinCall(x syntax.Expr, rows []*builtin.Row, args []syntax.
 			return nil, false
 		}
 	}
+	if results, open := c.openResults(rows, types, one); open {
+		c.after(func() { c.builtinRow(x, rows, args, pruned(types), r, one) })
+		c.p.results[x] = results
+		return results, true
+	}
+	return c.builtinRow(x, rows, args, pruned(types), r, one)
+}
+
+// builtinRow selects the row of a built-in call under fixed argument types.
+func (c *checker) builtinRow(x syntax.Expr, rows []*builtin.Row, args []syntax.Expr, types []syntax.Type, r *routine, one syntax.Type) ([]syntax.Type, bool) {
+	elems, filled := unwrap(one).(*syntax.Array)
 	row, bind, at := c.selectRowOf(rows, types)
 	if row != nil && slices.Contains(row.Extra, builtin.Equal) && c.laterEquality(x, types[0]) {
 		return nil, false
@@ -593,8 +622,8 @@ func (c *checker) builtinCall(x syntax.Expr, rows []*builtin.Row, args []syntax.
 			message := fmt.Sprintf("%s does not accept a value of type %s here", diagnostics.Code(rows[0].Name), diagnostics.Code(show(types[at])))
 			known := slices.Clone(types)
 			clear(known[at:])
-			if want := requiredParams(rows, known)[at]; want != nil && !Same(want, endpoint) {
-				message += fmt.Sprintf("; the parameter has the type %s", diagnostics.Code(show(want)))
+			if want := requiredParams(rows, known, c)[at]; want != nil && !Same(want, endpoint) {
+				message += fmt.Sprintf(". Pass a value of type %s", diagnostics.Code(show(want)))
 			}
 			c.faultAt(args[at], diagnostics.TypeMismatch, message)
 		} else if at >= 0 {
@@ -671,12 +700,17 @@ func (c *checker) ineligibleKey(t syntax.Type) syntax.Type {
 // ordered reports whether values of a type have a natural order.
 func ordered(t syntax.Type) bool { return t != nil && order(t) != builtin.NoOrder }
 
-// selectRow selects among the rows of a form and name the first whose parameters accept the argument types, returning the row, its letter bindings, and the index of the first argument that no row accepts.
+// selectRow selects the first row of a form and name whose parameters accept the argument types.
 func (c *checker) selectRow(form builtin.Form, name string, types []syntax.Type) (*builtin.Row, map[string]syntax.Type, int) {
 	return c.selectRowOf(builtin.Lookup(form, name), types)
 }
 
 func (c *checker) selectRowOf(rows []*builtin.Row, types []syntax.Type) (*builtin.Row, map[string]syntax.Type, int) {
+	return c.selectRowUnder(rows, types, &solver{c: c})
+}
+
+// selectRowUnder is selectRowOf that records what it fixes, and undoes what a rejected row fixed.
+func (c *checker) selectRowUnder(rows []*builtin.Row, types []syntax.Type, s *solver) (*builtin.Row, map[string]syntax.Type, int) {
 	best := 0
 	for _, row := range rows {
 		if row.Variadic && len(types) == 0 || !row.Variadic && len(row.Inputs) != len(types) {
@@ -684,9 +718,10 @@ func (c *checker) selectRowOf(rows []*builtin.Row, types []syntax.Type) (*builti
 		}
 		bind := map[string]syntax.Type{}
 		matched := true
+		mark := len(s.trail)
 		for i, t := range types {
 			p := row.Inputs[min(i, len(row.Inputs)-1)]
-			if t == nil || !unify(p, t, bind) {
+			if t == nil || !unify(p, t, bind, s) {
 				matched = false
 				best = max(best, i)
 				break
@@ -698,13 +733,14 @@ func (c *checker) selectRowOf(rows []*builtin.Row, types []syntax.Type) (*builti
 		if matched {
 			return row, bind, -1
 		}
+		s.undo(mark)
 	}
 	return nil, nil, best
 }
 
 const unlimited = 1 << 30
 
-// arity returns the clause that states how many arguments a built-in takes, where a built-in that takes one argument of one type states the type.
+// arity returns the clause that states how many arguments a built-in takes.
 func arity(rows []*builtin.Row, least, most int) string {
 	switch {
 	case most >= unlimited-1:
@@ -717,14 +753,14 @@ func arity(rows []*builtin.Row, least, most int) string {
 		return fmt.Sprintf(" takes exactly %d arguments", most)
 	}
 	inputs := len(rows[0].Inputs)
-	if want := requiredParams(rows, make([]syntax.Type, inputs))[inputs-1]; want != nil {
+	if want := requiredParams(rows, make([]syntax.Type, inputs), nil)[inputs-1]; want != nil {
 		return " takes exactly 1 argument of the type " + diagnostics.Code(show(want))
 	}
 	return " takes exactly 1 argument"
 }
 
-// requiredParams returns, for each untyped position of types, the parameter type without letters on which every row that accepts the typed positions agrees, or nil where no such type exists.
-func requiredParams(rows []*builtin.Row, types []syntax.Type) []syntax.Type {
+// requiredParams returns the parameter type on which the accepting rows agree for each untyped position.
+func requiredParams(rows []*builtin.Row, types []syntax.Type, c *checker) []syntax.Type {
 	out := make([]syntax.Type, len(types))
 	agreed := make([]bool, len(types))
 	for i := range agreed {
@@ -737,8 +773,10 @@ func requiredParams(rows []*builtin.Row, types []syntax.Type) []syntax.Type {
 		}
 		bind := map[string]syntax.Type{}
 		matched := true
+		s := &solver{c: c}
+		defer s.undo(0)
 		for i, t := range types {
-			if t != nil && !unify(row.Inputs[min(i, len(row.Inputs)-1)], t, bind) {
+			if t != nil && !unify(row.Inputs[min(i, len(row.Inputs)-1)], t, bind, s) {
 				matched = false
 				break
 			}
@@ -789,15 +827,30 @@ func hasLetter(t syntax.Type) bool {
 }
 
 // unify matches a signature pattern against an argument type, binding letters and array forms consistently.
-func unify(pattern, actual syntax.Type, bind map[string]syntax.Type) bool {
-	return match(pattern, actual, bind, false)
+func unify(pattern, actual syntax.Type, bind map[string]syntax.Type, s *solver) bool {
+	return match(pattern, actual, bind, false, s)
 }
 
-// match unifies a pattern that stands inside a collection or outside one, where a letter that a collection bound keeps its type: a later collection has the same type there, and a later value is assignable to it.
-func match(pattern, actual syntax.Type, bind map[string]syntax.Type, inside bool) bool {
+// match unifies a pattern that stands inside a collection or outside one.
+func match(pattern, actual syntax.Type, bind map[string]syntax.Type, inside bool, s *solver) bool {
+	actual = prune(actual)
 	if letter, ok := builtin.Letter(pattern); ok {
 		bound, seen := bind[letter]
-		switch _, held := bind["="+letter]; {
+		_, held := bind["="+letter]
+		if seen && !isNone(bound) && !isNone(actual) && (isOpen(bound) || isOpen(actual)) {
+			m, ok := s.meet(bound, actual, held && (inside || !isOpen(actual)))
+			if !ok {
+				return false
+			}
+			if !held {
+				bind[letter] = m
+			}
+			if inside {
+				bind["="+letter] = bind[letter]
+			}
+			return true
+		}
+		switch {
 		case held && inside:
 			return Same(bound, actual)
 		case held:
@@ -820,6 +873,13 @@ func match(pattern, actual syntax.Type, bind map[string]syntax.Type, inside bool
 	}
 	switch p := pattern.(type) {
 	case *syntax.Named:
+		if o, ok := actual.(*syntax.Open); ok {
+			if !s.c.admits(o, p) {
+				return false
+			}
+			s.set(o, p)
+			return true
+		}
 		return Assignable(actual, p) && !isNone(actual)
 	case *syntax.Array:
 		a, ok := actual.(*syntax.Array)
@@ -827,10 +887,12 @@ func match(pattern, actual syntax.Type, bind map[string]syntax.Type, inside bool
 			return false
 		}
 		if letter, ok := builtin.Cardinality(p.Length); ok {
-			if bound, seen := bind["["+letter]; seen && !Same(bound, a) {
+			if bound, seen := bind["["+letter]; seen && !s.one(bound, a) {
 				return false
 			}
-			bind["["+letter] = a
+			if letter != builtin.AnyLength {
+				bind["["+letter] = a
+			}
 		} else {
 			pn, pfixed := lengthOf(p)
 			an, afixed := lengthOf(a)
@@ -838,27 +900,27 @@ func match(pattern, actual syntax.Type, bind map[string]syntax.Type, inside bool
 				return false
 			}
 		}
-		return match(p.Elem, a.Elem, bind, true)
+		return match(p.Elem, a.Elem, bind, true, s)
 	case *syntax.Dict:
 		a, ok := actual.(*syntax.Dict)
-		return ok && match(p.Key, a.Key, bind, true) && match(p.Value, a.Value, bind, true)
+		return ok && match(p.Key, a.Key, bind, true, s) && match(p.Value, a.Value, bind, true, s)
 	case *syntax.Nullable:
 		if a, ok := actual.(*syntax.Nullable); ok {
-			return match(p.Elem, a.Elem, bind, inside)
+			return match(p.Elem, a.Elem, bind, inside, s)
 		}
-		return match(p.Elem, actual, bind, inside)
+		return match(p.Elem, actual, bind, inside, s)
 	case *syntax.FuncType:
 		a, ok := actual.(*syntax.FuncType)
 		if !ok || len(a.Params) != len(p.Params) || len(a.Results) != len(p.Results) {
 			return false
 		}
 		for i := range p.Params {
-			if !match(p.Params[i], a.Params[i], bind, inside) {
+			if !match(p.Params[i], a.Params[i], bind, inside, s) {
 				return false
 			}
 		}
 		for i := range p.Results {
-			if !match(p.Results[i], a.Results[i], bind, inside) {
+			if !match(p.Results[i], a.Results[i], bind, inside, s) {
 				return false
 			}
 		}
@@ -867,7 +929,7 @@ func match(pattern, actual syntax.Type, bind map[string]syntax.Type, inside bool
 	return false
 }
 
-// instantiate replaces the letters of a signature result by their bindings, taking the form of an unbound array letter from the type of the position.
+// instantiate replaces the letters of a signature result by their bindings.
 func instantiate(pattern syntax.Type, bind map[string]syntax.Type, want syntax.Type) syntax.Type {
 	if letter, ok := builtin.Letter(pattern); ok {
 		if t := bind[letter]; t != nil {

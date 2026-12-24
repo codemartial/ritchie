@@ -39,7 +39,7 @@ func holdsFuture(t syntax.Type) bool {
 	return false
 }
 
-// send types a send: its operand is a call, each result of which the send yields as a future, and each arm supplies one value for each result of the call or returns one value for each result of the routine.
+// send types a send, whose operand is a call and which yields each result of the call as a future.
 func (c *checker) send(x *syntax.Send, sc *scope, r *routine) ([]syntax.Type, bool) {
 	results, ok := c.results(x.X, sc, r, nil)
 	if !ok {
@@ -76,7 +76,7 @@ func (c *checker) send(x *syntax.Send, sc *scope, r *routine) ([]syntax.Type, bo
 	return futures, ok
 }
 
-// wait types a wait as the results of the read of a send at its place, as the value of a future, or as the collection of the values of a collection of futures.
+// wait types a wait on a send, on a future, or on a collection of futures.
 func (c *checker) wait(x *syntax.Wait, sc *scope, r *routine) ([]syntax.Type, bool) {
 	var results []syntax.Type
 	if s, ok := x.X.(*syntax.Send); ok {
@@ -106,7 +106,7 @@ func (c *checker) wait(x *syntax.Wait, sc *scope, r *routine) ([]syntax.Type, bo
 	return results, true
 }
 
-// Flights performs the kernel checks on the forms of a read in flight over a kernel program and returns their diagnostics: where a future type, a send, and a wait stand, and that a join stands between a send and the next effect or exit that the send reaches.
+// Flights performs the kernel checks on the forms of a read in flight and returns their diagnostics.
 func (p *Program) Flights() []diagnostics.Record {
 	var diags []diagnostics.Record
 	report := func(n syntax.Node, start int, message string) {
@@ -146,7 +146,7 @@ func (n Node) body() *syntax.Block {
 	return nil
 }
 
-// placed reports each future type, send, and wait of a declaration that stands where the kernel does not admit it, which is a future type outside the type of a local variable or of the elements of a local collection, arms on a send that is no whole value and no statement, an arm value that is no known value, a wait for a future as the subject of an outcome match, and a send whose operand is no remote read and no call of a reader.
+// placed reports each future type, send, and wait of a declaration that stands where the kernel does not admit it.
 func (p *Program) placed(d syntax.Decl, report func(n syntax.Node, start int, message string)) {
 	admitted := map[syntax.Node]bool{}
 	armed := map[syntax.Node]bool{}
@@ -189,7 +189,7 @@ func (p *Program) placed(d syntax.Decl, report func(n syntax.Node, start int, me
 			for _, arm := range n.Arms {
 				for _, v := range arm.Values {
 					if !knownValue(v) {
-						report(v, 0, "an arm of a send must supply a literal or a variable")
+						report(v, 0, "an arm of a send must supply a literal, a constant, or a variable")
 					}
 				}
 			}
@@ -198,7 +198,7 @@ func (p *Program) placed(d syntax.Decl, report func(n syntax.Node, start int, me
 	})
 }
 
-// localFuture reports whether a written type is one that a local variable can have when it holds a future: a future, an array of futures, or a dictionary whose values are futures, where the type inside each future holds none.
+// localFuture reports whether a written type is one that a local variable can have when it holds a future.
 func localFuture(t syntax.Type) bool {
 	switch t := t.(type) {
 	case *syntax.Future:
@@ -213,7 +213,7 @@ func localFuture(t syntax.Type) bool {
 	return false
 }
 
-// knownValue reports whether an expression has the form of a known value: a literal, a negated literal, a collection literal of known values, or a name.
+// knownValue reports whether an expression has the form of a known value.
 func knownValue(x syntax.Expr) bool {
 	switch x := x.(type) {
 	case *syntax.Lit, *syntax.Name:
@@ -225,11 +225,13 @@ func knownValue(x syntax.Expr) bool {
 		return !slices.ContainsFunc(x.Elems, func(e syntax.Expr) bool { return !knownValue(e) })
 	case *syntax.DictLit:
 		return !slices.ContainsFunc(x.Entries, func(e *syntax.DictEntry) bool { return !knownValue(e.Key) || !knownValue(e.Value) })
+	case *syntax.Construct:
+		return !slices.ContainsFunc(x.Args, func(a *syntax.Arg) bool { return !knownValue(a.Value) })
 	}
 	return false
 }
 
-// reach is the state of the walk of Reached: whether a send reaches the current point with no join between, whether the point can be reached, the same facts at the breaks and the continues of each enclosing loop, and whether the walk reports.
+// reach is the state of the walk of Reached.
 type reach struct {
 	effect func(syntax.Expr) bool
 	at     func(syntax.Stmt)
@@ -237,13 +239,13 @@ type reach struct {
 	loops  []*reachLoop
 }
 
-// reachLoop holds whether a send reaches the statement after a loop through one of its breaks, and the head of the loop through one of its continues.
+// reachLoop holds whether a send reaches the statement after a loop or the head of the loop.
 type reachLoop struct {
 	label             string
 	breaks, continues bool
 }
 
-// Reached calls at for each statement of a routine body that holds an effect or returns, and with nil for the end of the body, where a send reaches that point on some path with no join between, and takes the join that the kernel requires there as present in what follows, so that each missing join is reported once.
+// Reached calls at for each statement of a routine body that a send reaches with no join between.
 func Reached(body *syntax.Block, effect func(syntax.Expr) bool, at func(syntax.Stmt)) {
 	w := &reach{effect: effect, at: at}
 	if flying, live := w.list(body.Stmts, false); flying && live {
@@ -262,7 +264,7 @@ func (w *reach) list(stmts []syntax.Stmt, flying bool) (bool, bool) {
 	return flying, true
 }
 
-// holds reports whether the expressions of a statement, outside its closures and the statements that it holds, hold a send and hold an effect.
+// holds reports whether the expressions of a statement hold a send and hold an effect.
 func (w *reach) holds(xs ...syntax.Expr) (send, effect bool) {
 	for _, x := range xs {
 		if x == nil {
@@ -283,7 +285,7 @@ func (w *reach) holds(xs ...syntax.Expr) (send, effect bool) {
 	return send, effect
 }
 
-// simple applies the expressions of one statement to the fact before it, where an effect, or an exit, that a send reaches is reported and takes the join, and a send of the statement reaches what follows.
+// simple applies the expressions of one statement to the fact before it.
 func (w *reach) simple(s syntax.Stmt, exit, flying bool, xs ...syntax.Expr) bool {
 	send, effect := w.holds(xs...)
 	if (effect || exit) && flying {
@@ -295,7 +297,7 @@ func (w *reach) simple(s syntax.Stmt, exit, flying bool, xs ...syntax.Expr) bool
 	return flying || send
 }
 
-// stmt walks one statement from the fact before it and returns the fact after it and whether the statement after it can be reached.
+// stmt walks one statement from the fact before it and returns the fact after it.
 func (w *reach) stmt(s syntax.Stmt, flying bool) (bool, bool) {
 	switch s := s.(type) {
 	case *syntax.Join:
@@ -374,7 +376,7 @@ func (w *reach) stmt(s syntax.Stmt, flying bool) (bool, bool) {
 	panic(fmt.Sprintf("check: unexpected statement %T", s))
 }
 
-// selective reports whether a match completes only through its arms: it has an any arm, or it selects the success outcome of a subject that has outcomes, because a failure that no arm selects leaves the routine.
+// selective reports whether a match completes only through its arms.
 func selective(s *syntax.Match) bool {
 	outcome := s.Subject != nil && fallibleForm(s.Subject) && outcomeArms(s.Arms)
 	for _, arm := range s.Arms {
@@ -404,7 +406,7 @@ func (w *reach) target(label string) *reachLoop {
 	return nil
 }
 
-// loop walks a loop body from the fact at its head, which holds when a send reaches the head on entry, at the end of the body, or at a continue, walking the body without reports until that fact is known, and returns the facts of the loop, where continues holds the fact at the end of the body as well.
+// loop walks a loop body from the fact at its head.
 func (w *reach) loop(label string, body *syntax.Block, flying bool) *reachLoop {
 	walk := func(head, quiet bool) *reachLoop {
 		l := &reachLoop{label: label}

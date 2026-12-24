@@ -1,0 +1,139 @@
+// Demonstration of public health notifications and the anonymised research
+// record. Pseudonyms are random and dates relative to today, so the printed
+// lines replace them with P1, P2, ... and dates of the last week with "recent".
+
+// Stable names for random pseudonyms and today's dates, for printing.
+Names {
+    [String: String] seen = [:]
+    String[] days = []
+}
+
+Names.of(String p) -> String {
+    String? n = self.seen.get(p)
+    if n { return n }
+    Int k = count(self.seen) + 1
+    String m = f"P{k}"
+    self.seen[p] = m
+    return m
+}
+
+Names.line(String x) -> String {
+    String[] f = split(x, " ")
+    if f[0] == "WITHDRAW" {
+        String w = self.of(f[1])
+        return f"WITHDRAW {w}"
+    }
+    f[0] = self.of(f[0])
+    Int? d = indexOf(self.days, f[1])
+    if d != none { f[1] = "recent" }
+    return join(f, " ")
+}
+
+Names.print(String title, String[] xs) {
+    print(f"{title}: {count(xs)} lines")
+    for x in xs {
+        String l = self.line(x)
+        print(f"  {l}")
+    }
+}
+
+final(Int number, String code, String reviewer) {
+    @Lab.techReview(number, code, reviewer)
+    for not @Lab.released(number, code) { r::Clock.sleep(5ms) }
+}
+
+researched(String key) {
+    for not monitoring::@Monitoring.recorded(key) { r::Clock.sleep(5ms) }
+}
+
+monitoringTests(DateTime now) {
+    Names names = Names {}
+    for k in range(8) {
+        Date d = monitoring::@Monitoring.dayOf(now - k * 1d)
+        names.days = append(names.days, f"{d}")
+    }
+    String[] organisms = monitoring::@Monitoring.notifiable()
+    print(f"notifiable organisms: {count(organisms)}")
+
+    // Request 19 was served 6 days ago, before the regional contract.
+    @Lab.order(19, "GP practice", "MRN-1919", "Dr Smith", ["GLU"])
+    @Lab.collect(19, "R19-B", Kind.BLOOD, 500)
+    @Lab.receive(19, "R19-B", now - 6d)
+    @Lab.result(19, "GLU", 5.1)
+    final(19, "GLU", "tech Lee")
+
+    // The contract started 4 days ago: the record holds every result since
+    // that day that the laboratory already has, without patient details.
+    Date start = monitoring::@Monitoring.dayOf(now - 4d)
+    @Lab.startResearch(start)
+    String[] record = monitoring::@Monitoring.researchRecord()
+    names.print("research record", record)
+    String all = join(record, " ")
+    Bool mrn = contains(all, "MRN")
+    print(f"patient numbers in the record: {mrn}")
+    Int first = monitoring::@Monitoring.supply()
+    print(f"daily supply {first}: {count(monitoring::@Monitoring.batch(first))} lines")
+
+    // Request 17: a wound culture grows Streptococcus pyogenes at 24 hours.
+    // The preliminary reading is a positive result and is notified.
+    @Lab.order(17, "Hospital B ED", "MRN-1717", "Dr Ito", ["CXW"])
+    @Lab.collect(17, "R17-S", Kind.SWAB, 1)
+    @Lab.receiveTube("R17-S", now - 73h)
+    @Lab.read(17, "CXW", 24, "moderate growth", "Streptococcus pyogenes", "tech Ruiz")
+    for not monitoring::@Monitoring.notified("17/CXW/Streptococcus pyogenes") { r::Clock.sleep(5ms) }
+    print("notified: 17/CXW Streptococcus pyogenes at the 24-hour reading")
+    @Lab.read(17, "CXW", 48, "heavy growth", "Streptococcus pyogenes", "tech Ruiz")
+    @Lab.read(17, "CXW", 72, "heavy growth", "Streptococcus pyogenes", "tech Ruiz")
+    @Lab.sensitivity(17, "AMX", "S")
+    @Lab.sensitivity(17, "FLU", "S")
+    @Lab.sensitivity(17, "VAN", "R")
+    final(17, "AMX", "tech Ruiz")
+    final(17, "FLU", "tech Ruiz")
+    final(17, "VAN", "tech Ruiz")
+
+    // Request 18: the partner institute sequences a mycobacterial isolate and
+    // reports Mycobacterium tuberculosis: also notified.
+    @Lab.order(18, "Chest clinic", "MRN-1818", "Dr Haddad", ["WGS"])
+    @Lab.collect(18, "R18-B", Kind.BLOOD, 1000)
+    @Lab.receiveTube("R18-B", now)
+    @Lab.consent(18, "WGS", "Dr Haddad")
+    @Lab.ship(DateTime.fromUnix(1798797600) + 14d)
+    @Lab.partnerAccepts(18, "WGS", "DE-GX-4610")
+    @Lab.partnerSequencing("DE-GX-4610")
+    @Lab.partnerResult("DE-GX-4610", "rifampicin resistance (rpoB S450L)", "Mycobacterium tuberculosis")
+    for not monitoring::@Monitoring.notified("18/WGS/Mycobacterium tuberculosis") { r::Clock.sleep(5ms) }
+    final(18, "WGS", "tech Lee")
+    // A positive result recorded 25 hours after it was produced is reported
+    // as late; Staphylococcus aureus (request 5) is not notifiable.
+    Bool late = monitoring::@Monitoring.positive("21/CXW", "Vibrio cholerae", "MRN-2121", "GP practice",
+                                                     "Dr Smith", "CXW", "laboratory", now - 25h)
+    Bool staph = monitoring::@Monitoring.positive("5/CXW", "Staphylococcus aureus", "MRN-5005",
+                                                      "St Mary's ED", "Dr Ahmed", "CXW", "laboratory", now)
+    print(f"notifiable: Vibrio cholerae {late}, Staphylococcus aureus {staph}")
+    for not monitoring::@Monitoring.notified("21/CXW/Vibrio cholerae") { r::Clock.sleep(5ms) }
+    for x in monitoring::@Monitoring.notifications() { print(f"notification {x}") }
+
+    // The patient of request 5 opts out of research. Their later result is
+    // not recorded and their earlier results leave the record.
+    String p5 = monitoring::@Monitoring.pseudonym("MRN-5005")
+    String known = names.of(p5)
+    print(f"MRN-5005 is {known} in the record and opts out")
+    monitoring::@Monitoring.optOut("MRN-5005")
+    @Lab.order(20, "St Mary's ED", "MRN-5005", "Dr Ahmed", ["FBC"])
+    @Lab.collect(20, "R20-B", Kind.BLOOD, 500)
+    @Lab.receiveTube("R20-B", now)
+    @Lab.result(20, "FBC", 6.0)
+    final(20, "FBC", "tech Lee")
+    for key in ["17/CXW", "17/AMX", "17/FLU", "17/VAN", "18/WGS"] { researched(key) }
+
+    // The next day's supply: the new results, and the deletion of P-names
+    // of patients who opted out.
+    Int second = monitoring::@Monitoring.supply()
+    names.print(f"daily supply {second}", monitoring::@Monitoring.batch(second))
+    String[] after = monitoring::@Monitoring.researchRecord()
+    String rest = join(after, " ")
+    Bool present = contains(rest, p5)
+    print(f"research record: {count(after)} lines, opted-out patient present: {present}")
+    String[] firstAgain = monitoring::@Monitoring.batch(first)
+    print(f"daily supply {first} now: {count(firstAgain)} lines")
+}

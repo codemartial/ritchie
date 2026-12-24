@@ -9,59 +9,56 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
-	"strconv"
-	"strings"
-	"sync"
 	"time"
 	"uuid"
 
 	"ritchie.dev/rlr"
-	"ritchie.dev/rlr/mesh"
 	"ritchie.dev/rlr/store"
 )
 
-// Type is one entity type of a program over a store, where form returns the value whose JSON text is the state of an instance, decode returns the state of a stored text, holds checks the invariant of a state, invariant lists the fields that the invariant reads, changes is the name of the change stream when a reactor consumes it and empty otherwise, and running holds the identity of each execution of a mutating method that has not ended.
+// Type is one entity type of a program over a store.
 type Type struct {
 	st        *store.Store
 	log       Log
 	table     string
 	changes   string
 	held      *instances
-	form      func(state any) any
-	decode    func(text string) (any, error)
-	holds     func(inv rlr.Invocation, id rlr.UUId, state any) error
-	invariant []string
+	lay       layout
+	fresh     func() State
+	holds     func(inv rlr.Invocation, id rlr.UUId, state State) error
+	invariant rlr.Fields
 	unique    []string
-	running   sync.Map
+	verify    bool
 }
 
-// Spec describes an entity type to the runtime, where Changes is the name under which the event log holds the change stream of the type, Form returns the value whose JSON text is the state of an instance, with the lifecycle state in the member life_, Decode reads a state from that text, in which an active instance has no such member, Holds evaluates the invariant of the type on the state of an instance and is nil for a type without an invariant, and Invariant lists the fields that the invariant reads.
+// Spec describes an entity type to the runtime.
 type Spec struct {
 	Table     string
 	Changes   string
 	Unique    []string
-	Form      func(state any) any
-	Decode    rlr.Decoder[any]
-	Holds     func(inv rlr.Invocation, id rlr.UUId, state any) (bool, error)
-	Invariant []string
-}
-
-// Results is the form of the results of an entity method in a receipt: Form returns the values whose JSON text the receipt holds, and Decode reads the results from that text and is nil for a method without results.
-type Results struct {
-	Form   func(results []any) []any
-	Decode rlr.Decoder[[]any]
+	Keys      []string
+	Names     []string
+	Widths    []uint8
+	New       func() State
+	Holds     func(inv rlr.Invocation, id rlr.UUId, state State) (bool, error)
+	Invariant rlr.Fields
 }
 
 // New returns the entity type of a specification, which serves no operation before Open.
+//
+//go:noinline
 func New(s Spec) *Type {
-	decode := s.Decode
 	t := &Type{
-		table: s.Table, changes: s.Changes, unique: s.Unique, form: s.Form, invariant: s.Invariant,
-		decode: func(text string) (any, error) { return rlr.Decode(rlr.Raw(text), decode) },
-		holds:  func(rlr.Invocation, rlr.UUId, any) error { return nil },
+		table: s.Table, changes: s.Changes, unique: s.Unique, fresh: s.New, invariant: s.Invariant,
+		lay:   layout{names: s.Names, widths: s.Widths, life: slices.Index(s.Names, lifeName), keys: s.Keys, columns: []string{store.State}},
+		holds: func(rlr.Invocation, rlr.UUId, State) error { return nil },
+	}
+	for _, field := range s.Unique {
+		t.lay.unique = append(t.lay.unique, slices.Index(s.Names, `"`+field+`":`))
+		t.lay.columns = append(t.lay.columns, keyColumn(field))
 	}
 	if holds := s.Holds; holds != nil {
-		t.holds = func(inv rlr.Invocation, id rlr.UUId, state any) error {
+		t.holds = func(inv rlr.Invocation, id rlr.UUId, state State) error {
 			ok, err := holds(inv, id, state)
 			switch {
 			case err != nil:
@@ -75,65 +72,69 @@ func New(s Spec) *Type {
 	return t
 }
 
-// Open defines the table and the unique indexes of the type in a store, where a commit appends the events of its transaction to a log.
+// Open defines the table of the type in a store, with a unique column for the key of each unique field.
 func (t *Type) Open(st *store.Store, log Log) error {
 	t.st, t.log = st, log
-	if err := t.open(t.changes); err != nil {
-		return err
-	}
-	for _, field := range t.unique {
-		if err := st.Unique(t.table, store.State, field); err != nil {
-			return err
-		}
-	}
-	return nil
+	t.verify = os.Getenv(VerifyStoresEnv) != ""
+	return t.open(t.changes)
 }
 
-// open defines the table of the type and keeps the name of its change stream when a reactor consumes it.
+// open defines the table of the type and keeps the name of its change stream when a consumer consumes it.
 func (t *Type) open(changes string) error {
 	t.changes = ""
 	if t.log.Consumed(changes) {
 		t.changes = changes
 	}
-	t.held = newInstances(t.st, t.table)
-	return t.st.Define(t.table, []store.Column{{Name: store.State, Type: "TEXT"}})
+	t.held = newInstances(t.st, t.table, &t.lay)
+	columns := []store.Column{{Name: store.State, Type: "TEXT"}}
+	for _, name := range t.lay.columns[1:] {
+		columns = append(columns, store.Column{Name: name, Type: "ANY", Unique: true})
+	}
+	return t.st.Define(t.table, columns)
 }
 
-// Operations returns the methods of the unit of the type that create and find instances, where a state crosses as the value that the decoder of the type returns, the key of a by_ method crosses as the value whose JSON text the unique field holds, a find_ method returns whether the instance exists in place of NotFound!, and an obtain_ method also returns whether it created the instance.
+// Operations returns the methods of the unit of the type that create and find instances.
 func (t *Type) Operations() []rlr.Method {
 	ops := []rlr.Method{
 		{Name: "create_", Mutates: true, Private: true, Invoke: func(inv rlr.Invocation, args []any) ([]any, error) {
-			id, err := t.create(inv, args[0])
+			id, err := t.create(inv, args[0].(State))
 			if err != nil {
 				return nil, err
 			}
 			return []any{id}, nil
 		}},
-		{Name: "get_", Private: true, Invoke: func(_ rlr.Invocation, args []any) ([]any, error) {
-			if _, _, _, err := t.load(args[0].(rlr.UUId)); err != nil {
+		{Name: "get_", Private: true, Invoke: func(inv rlr.Invocation, args []any) ([]any, error) {
+			if err := t.give(inv, args[0].(rlr.UUId)); err != nil {
 				return nil, err
 			}
 			return []any{args[0]}, nil
 		}},
-		{Name: "find_", Private: true, Invoke: func(_ rlr.Invocation, args []any) ([]any, error) {
-			_, _, _, err := t.load(args[0].(rlr.UUId))
-			return existing(args[0].(rlr.UUId), err)
+		{Name: "find_", Private: true, Invoke: func(inv rlr.Invocation, args []any) ([]any, error) {
+			return existing(args[0].(rlr.UUId), t.give(inv, args[0].(rlr.UUId)))
+		}},
+		{Name: rlr.CopyMethod, Private: true, Invoke: func(inv rlr.Invocation, args []any) ([]any, error) {
+			for _, id := range args[0].([]rlr.UUId) {
+				if _, err := existing(id, t.give(inv, id)); err != nil {
+					return nil, err
+				}
+			}
+			return nil, nil
 		}},
 	}
 	for _, field := range t.unique {
 		ops = append(ops,
-			rlr.Method{Name: "by_" + field + "_", Private: true, Invoke: func(_ rlr.Invocation, args []any) ([]any, error) {
-				id, err := t.find(field, args[0])
+			rlr.Method{Name: "by_" + field + "_", Private: true, Invoke: func(inv rlr.Invocation, args []any) ([]any, error) {
+				id, err := t.find(inv, field, args[0])
 				if err != nil {
 					return nil, err
 				}
 				return []any{id}, nil
 			}},
-			rlr.Method{Name: "find_" + field + "_", Private: true, Invoke: func(_ rlr.Invocation, args []any) ([]any, error) {
-				return existing(t.find(field, args[0]))
+			rlr.Method{Name: "find_" + field + "_", Private: true, Invoke: func(inv rlr.Invocation, args []any) ([]any, error) {
+				return existing(t.find(inv, field, args[0]))
 			}},
 			rlr.Method{Name: "obtain_" + field + "_", Mutates: true, Private: true, Invoke: func(inv rlr.Invocation, args []any) ([]any, error) {
-				id, created, err := t.obtain(inv, field, args[0])
+				id, created, err := t.obtain(inv, field, args[0].(State))
 				if err != nil {
 					return nil, err
 				}
@@ -144,7 +145,7 @@ func (t *Type) Operations() []rlr.Method {
 	return ops
 }
 
-// existing returns the results of an operation that yields an identifier and whether its instance exists, where NotFound! means that it does not.
+// existing returns the results of an operation that yields an identifier and whether its instance exists.
 func existing(id rlr.UUId, err error) ([]any, error) {
 	if e, raised := errors.AsType[rlr.RitchieError](err); raised && rlr.TypeIDOf(e) == rlr.NotFound.TypeID() {
 		return []any{rlr.UUId{}, false}, nil
@@ -155,80 +156,107 @@ func existing(id rlr.UUId, err error) ([]any, error) {
 	return []any{id, true}, nil
 }
 
-// Read executes the body of a method that changes no instance on the committed state of an instance.
-func (t *Type) Read(id rlr.UUId, body func(state any) ([]any, error)) ([]any, error) {
-	_, state, _, err := t.load(id)
+// give loads an instance and adds its copy to the response of the invocation.
+func (t *Type) give(inv rlr.Invocation, id rlr.UUId) error {
+	_, _, rec, err := t.load(id)
+	if err == nil {
+		inv.Give(id, rec.text)
+	}
+	return err
+}
+
+// readEach returns the states on which a method that changes no instance executes.
+func (t *Type) readEach(inv rlr.Invocation, ids []rlr.UUId) ([]State, error) {
+	states := make([]State, len(ids))
+	for i, id := range ids {
+		held, found, local := inv.Local(id)
+		switch {
+		case !local:
+			all, err := t.loadEach(ids)
+			return all.states, err
+		case !found:
+			return nil, failure(rlr.NotFound.TypeID())
+		}
+		var err error
+		if states[i], _, err = t.decode(held.State); err != nil {
+			return nil, unavailable(err)
+		}
+	}
+	return states, nil
+}
+
+// Read executes the body of a method that changes no instance on the copies of the scope or on the committed states.
+//
+//go:noinline
+func (t *Type) Read(inv rlr.Invocation, ids []rlr.UUId, body func(states []State) ([]any, error)) ([]any, error) {
+	states, err := t.readEach(inv, ids)
 	if err != nil {
 		return nil, err
 	}
-	return body(state)
+	return body(states)
 }
 
-// Transact executes the body of a method on the committed states of the instances of its transaction, which are the instance of the call and its participants, and commits the states that the body leaves in one write transaction, where the states are those of one point between two commits, an identifier that is given twice has one state, reads lists the fields that the method reads, a failure of the body commits nothing, a conflict with another commit executes the body again, after the pause that conflictPause returns, on the states that the other commit left, an invocation whose budget has ended is not executed again, and an invocation whose identity has a receipt returns the results of the execution that stored it.
-func (t *Type) Transact(inv rlr.Invocation, method string, ids []rlr.UUId, reads []string, results Results, body func(states []any) ([]any, error)) ([]any, error) {
-	return t.Establish(inv, &Creation{}, method, ids, reads, results, body)
+// Transact executes the body of a method on the committed states of the instances of its transaction.
+//
+//go:noinline
+func (t *Type) Transact(inv rlr.Invocation, ids []rlr.UUId, reads, deltas rlr.Fields, body func(states []State) ([]any, error)) ([]any, error) {
+	return t.Establish(inv, &Transaction{}, ids, reads, deltas, body)
 }
 
-// Establish executes the body of a method as Transact does and commits the instances that the body adds to a creation, with its events, in the same write transaction.
-func (t *Type) Establish(inv rlr.Invocation, made *Creation, method string, ids []rlr.UUId, reads []string, results Results, body func(states []any) ([]any, error)) ([]any, error) {
-	identity := inv.Identity()
-	if identity != "" {
-		if values, found, err := t.executed(identity, method, results.Decode); err != nil || found {
-			return values, err
-		}
-		if _, busy := t.running.LoadOrStore(identity, method); busy {
-			return nil, failure(rlr.Unverified.TypeID())
-		}
-		defer t.running.Delete(identity)
-	}
+// Establish executes the body of a method as Transact does, where the body adds instances to a transaction.
+func (t *Type) Establish(inv rlr.Invocation, x *Transaction, ids []rlr.UUId, reads, deltas rlr.Fields, body func(states []State) ([]any, error)) ([]any, error) {
 	for conflicts := 0; ; conflicts++ {
-		versions, states, texts, err := t.loadEach(ids)
+		given, err := t.loadEach(ids)
 		if err != nil {
 			return nil, err
 		}
-		made.states, made.events = nil, nil
-		values, err := body(states)
-		if err != nil {
-			return nil, err
+		x.start(t, given)
+		values, err := x.execute(body)
+		committed := false
+		if err == nil {
+			committed, err = t.commit(inv, x, &reads, &deltas)
 		}
-		outcome := ""
-		if identity != "" && len(values) > 0 {
-			if outcome, err = outcomeText(results.Form(values)); err != nil {
-				return nil, unavailable(err)
-			}
-		}
-		committed, err := t.commit(inv, made, identity, method, outcome, ids, versions, texts, states, reads)
-		if err != nil || committed {
+		switch {
+		case errors.Is(err, store.ErrConflict):
+		case err != nil:
 			return values, err
+		case committed:
+			inv.Stale(x.changed())
+			for _, id := range inv.Later() {
+				_ = t.give(inv, id)
+			}
+			return values, nil
 		}
-		time.Sleep(conflictPause(conflicts))
+		if conflicts > 0 {
+			time.Sleep(conflictPause(conflicts - 1))
+		}
 		if err := inv.Ended(true); err != nil {
 			return nil, err
 		}
 	}
 }
 
-// loadEach returns the committed version, the state, and the stored text of each of several instances as they were at one point between two commits, or NotFound! when one of them is absent, where an identifier that is given twice has one state.
-func (t *Type) loadEach(given []rlr.UUId) ([]int64, []any, []string, error) {
+// loadEach returns the instances of a list with their committed states at one point between two commits.
+func (t *Type) loadEach(given []rlr.UUId) (loads, error) {
 	ids, at := distinct(given)
-	rows, found, err := t.held.all(context.Background(), ids)
+	rows, epoch, found, err := t.held.all(context.Background(), ids)
 	switch {
 	case err != nil:
-		return nil, nil, nil, unavailable(err)
+		return loads{}, unavailable(err)
 	case !found:
-		return nil, nil, nil, failure(rlr.NotFound.TypeID())
+		return loads{}, failure(rlr.NotFound.TypeID())
 	}
-	decoded := make([]any, len(rows))
+	decoded, records := make([]State, len(rows)), make([]record, len(rows))
 	for i, row := range rows {
-		if decoded[i], err = t.decode(row.text); err != nil {
-			return nil, nil, nil, unavailable(err)
+		if decoded[i], records[i], err = t.decode(row.text); err != nil {
+			return loads{}, unavailable(err)
 		}
 	}
-	versions, states, texts := make([]int64, len(given)), make([]any, len(given)), make([]string, len(given))
+	out := loads{epoch: epoch, ids: given, versions: make([]int64, len(given)), states: make([]State, len(given)), records: make([]record, len(given))}
 	for i, j := range at {
-		versions[i], states[i], texts[i] = rows[j].version, decoded[j], rows[j].text
+		out.versions[i], out.states[i], out.records[i] = rows[j].version, decoded[j], records[j]
 	}
-	return versions, states, texts, nil
+	return out, nil
 }
 
 const (
@@ -236,12 +264,12 @@ const (
 	lastConflictPause  = 50 * time.Millisecond
 )
 
-// conflictPause returns the pause before the execution that follows a number of earlier conflicts of a transaction: a uniformly random duration below a bound that starts at one millisecond and doubles with each conflict up to 50 milliseconds, so that transactions that conflict on one instance execute again at different times.
+// conflictPause returns the pause before the execution that follows a number of earlier conflicts of a transaction.
 func conflictPause(conflicts int) time.Duration {
 	return rand.N(min(firstConflictPause<<min(conflicts, 6), lastConflictPause))
 }
 
-// distinct returns the identifiers of a list without repetition, in the order of their first occurrence, and for each given identifier its position among them.
+// distinct returns the identifiers of a list without repetition, and the position of each given identifier.
 func distinct(given []rlr.UUId) (ids []rlr.UUId, at []int) {
 	first := make(map[rlr.UUId]int, len(given))
 	at = make([]int, len(given))
@@ -257,117 +285,52 @@ func distinct(given []rlr.UUId) (ids []rlr.UUId, at []int) {
 	return ids, at
 }
 
-// outcomeText returns the JSON text of the results of a method as a receipt holds them: the one result, or the array of several.
-func outcomeText(values []any) (string, error) {
-	var form any = rlr.ArrayValue{Elems: values}
-	if len(values) == 1 {
-		form = values[0]
-	}
-	text, err := rlr.JSON(form)
-	return string(text), err
+// decode returns the state of a stored text and its record.
+func (t *Type) decode(text string) (State, record, error) {
+	state := t.fresh()
+	rec := record{text: text, spans: make([]rlr.Span, len(t.lay.names))}
+	var r rlr.Reader
+	r.Reset(text, rec.spans)
+	state.ReadState(&r)
+	return state, rec, r.Err()
 }
 
-// executed returns the results that an earlier execution of a method stored under an identity and whether the store holds such a receipt, where a receipt that another operation stored under the identity raises Rejected!.
-func (t *Type) executed(identity, method string, decode rlr.Decoder[[]any]) ([]any, bool, error) {
-	outcome, stored, found, err := t.st.Receipt(context.Background(), identity)
-	switch {
-	case err != nil:
-		return nil, false, unavailable(err)
-	case !found:
-		return nil, false, nil
-	case stored != t.table+"."+method:
-		return nil, false, t.shifted(identity, stored, t.table+"."+method)
-	case decode == nil || outcome == "":
-		return nil, true, nil
-	}
-	values, err := rlr.Decode(rlr.Raw(outcome), decode)
-	if err != nil {
-		return nil, false, unavailable(err)
-	}
-	return values, true, nil
-}
-
-// full returns the JSON text of a state as the body of a method left it.
-func (t *Type) full(state any) (string, error) {
-	text, err := rlr.JSON(t.form(state))
-	return string(text), err
-}
-
-// encode returns the JSON text of a state as the store holds it.
-func (t *Type) encode(state any) (string, error) {
-	text, err := t.full(state)
-	if err != nil {
-		return "", err
-	}
-	m, err := parse(text)
-	if err != nil {
-		return "", err
-	}
-	return m.text(), nil
+// encode returns the record of the stored text of a state.
+func (t *Type) encode(state State) (record, error) {
+	rec := record{spans: make([]rlr.Span, len(t.lay.names))}
+	text, err := state.AppendState(nil, rec.spans)
+	rec.text = string(text)
+	return rec, err
 }
 
 // load returns the committed version, the state, and the stored text of an instance, or NotFound!.
-func (t *Type) load(id rlr.UUId) (int64, any, string, error) {
+func (t *Type) load(id rlr.UUId) (int64, State, record, error) {
 	s, found, err := t.held.get(context.Background(), id)
 	switch {
 	case err != nil:
-		return 0, nil, "", unavailable(err)
+		return 0, nil, record{}, unavailable(err)
 	case !found:
-		return 0, nil, "", failure(rlr.NotFound.TypeID())
+		return 0, nil, record{}, failure(rlr.NotFound.TypeID())
 	}
-	state, err := t.decode(s.text)
+	state, rec, err := t.decode(s.text)
 	if err != nil {
-		return 0, nil, "", unavailable(err)
+		return 0, nil, record{}, unavailable(err)
 	}
-	return s.version, state, s.text, nil
+	return s.version, state, rec, nil
 }
 
-// insert stores a new instance in a write transaction and appends the event of its creation to the change stream when a reactor consumes it.
-func (t *Type) insert(tx *store.Tx, identity string, id rlr.UUId, text string, position *int64) error {
-	if err := tx.Insert(t.table, id.String(), []string{store.State}, []any{text}); err != nil || t.changes == "" {
-		return err
-	}
-	state, err := parse(text)
+// insert stores a new instance in a write transaction and appends the event of its creation where consumed.
+func (t *Type) insert(tx *store.Tx, id rlr.UUId, state record, position *int64) error {
+	values, err := t.lay.values(state)
 	if err != nil {
 		return err
 	}
-	created := changeEvent(t.changes, id, 1, state)
-	if identity != "" {
-		created.Identity = mesh.Derive(identity, "change", id.String())
+	err = tx.Insert(t.table, id.String(), t.lay.columns, values)
+	if err != nil || t.changes == "" {
+		return err
 	}
-	*position, err = t.log.Append(tx, created)
+	*position, err = t.log.Append(tx, changeEvent(t.changes, id, 1, t.lay.stage(state) == archived, t.lay.plain(state)))
 	return err
-}
-
-// receipt stores, in a write transaction, the identifier that a creation with an identity returned and whether it created the instance.
-func (t *Type) receipt(tx *store.Tx, identity string, id rlr.UUId, created bool) error {
-	if identity == "" {
-		return nil
-	}
-	return tx.Receipt(identity, t.table+" create", id.String()+" "+strconv.FormatBool(created), time.Now().UnixNano())
-}
-
-// shifted reports a call whose identity has the receipt of another operation and returns Rejected!.
-func (t *Type) shifted(identity, stored, operation string) error {
-	os.Stderr.WriteString("ritchie runtime: the call of " + operation + " has the identity " + identity + " under which an earlier execution of its cause stored the outcome of " + stored + ", so the mutating calls of the two executions are at different positions\n")
-	return failure(rlr.Rejected.TypeID())
-}
-
-// obtained returns the identifier that an earlier creation stored under an identity, whether it created the instance, and whether the store holds such a receipt.
-func (t *Type) obtained(identity string) (id rlr.UUId, created, found bool, err error) {
-	if identity == "" {
-		return id, false, false, nil
-	}
-	text, stored, found, err := t.st.Receipt(context.Background(), identity)
-	if err != nil || !found {
-		return id, false, false, err
-	}
-	if stored != t.table+" create" {
-		return id, false, false, t.shifted(identity, stored, t.table+" create")
-	}
-	first, second, _ := strings.Cut(text, " ")
-	id, err = uuid.Parse(first)
-	return id, second == "true", err == nil, err
 }
 
 // accepted tells the log that the transaction of an appended creation event has committed.
@@ -386,15 +349,7 @@ func parsed(text string, found bool, err error) (rlr.UUId, bool, error) {
 	return id, err == nil, err
 }
 
-// refused returns the catalog error that an error is or wraps, and Unavailable! for any other fault.
-func refused(err error) error {
-	if e, catalog := errors.AsType[rlr.RitchieError](err); catalog {
-		return e
-	}
-	return unavailable(err)
-}
-
-// writeFault returns the error of a write transaction: Duplicate! for a unique value that another instance holds, and Unavailable! for any other fault.
+// writeFault returns the error of a write transaction.
 func writeFault(err error) error {
 	switch {
 	case err == nil:
@@ -405,7 +360,7 @@ func writeFault(err error) error {
 	return unavailable(err)
 }
 
-// inserted returns the error of the write transaction of a creation, where a transaction whose outcome is unknown raises Unavailable! when the store does not hold the instance and Unverified! otherwise.
+// inserted returns the error of the write transaction of a creation.
 func (t *Type) inserted(id rlr.UUId, err error) error {
 	if !errors.Is(err, store.ErrUnknown) {
 		return writeFault(err)
@@ -417,57 +372,58 @@ func (t *Type) inserted(id rlr.UUId, err error) error {
 	return failure(rlr.Unverified.TypeID())
 }
 
-// commit stores the states that the body of a method left for the instances that it loaded, in one write transaction with the events that the body published and the receipt of the method under the identity cause, and reports false for a conflict with another commit, after which the method is executed again.
-func (t *Type) commit(inv rlr.Invocation, made *Creation, cause, operation, outcome string, ids []rlr.UUId, versions []int64, loaded []string, states []any, reads []string) (bool, error) {
+// commit stores the states that the body of a method left for the instances of its transaction.
+func (t *Type) commit(inv rlr.Invocation, x *Transaction, reads, deltas *rlr.Fields) (bool, error) {
 	ctx := context.Background()
 	var changes []*change
 	seen := map[rlr.UUId]bool{}
-	for i, id := range ids {
+	for i, id := range x.loaded.ids {
 		if seen[id] {
 			continue
 		}
 		seen[id] = true
-		final, err := t.full(states[i])
+		final, err := t.encode(x.loaded.states[i])
 		if err != nil {
 			return false, unavailable(err)
 		}
-		c, err := newChange(id, versions[i], loaded[i], final)
-		switch {
-		case errors.Is(err, errFrozen):
-			return false, failure(rlr.Frozen.TypeID())
-		case err != nil:
+		head := x.loaded.states[i].Head()
+		events, err := publications(head.Events)
+		if err != nil {
 			return false, unavailable(err)
 		}
-		if len(c.differs) > 0 && c.final.life() != archived {
-			if err := t.holds(inv, id, states[i]); err != nil {
+		c, err := t.lay.newChange(id, x.loaded.versions[i], x.loaded.records[i], final, head.Dirty, events)
+		if errors.Is(err, errFrozen) {
+			return false, failure(rlr.Frozen.TypeID())
+		}
+		if field := t.lay.unrecorded(c); t.verify && field != "" {
+			return false, unavailable(errors.New("the field " + field + " of " + t.table + " changed without a recorded store"))
+		}
+		if c.changed.Any() && head.Life != archived {
+			if err := t.holds(inv, id, x.loaded.states[i]); err != nil {
 				return false, err
 			}
 		}
 		changes = append(changes, c)
 	}
-	fresh, err := made.changes(t, inv)
+	fresh, err := x.creations(inv)
+	if err != nil {
+		return false, err
+	}
+	loose, err := x.attribute(fresh, changes)
 	if err != nil {
 		return false, err
 	}
 	all := append(slices.Clone(changes), fresh...)
-	if !keyed(all) {
-		os.Stderr.WriteString("ritchie runtime: an entity method of " + t.table + " published an event whose ordering key is not the identifier of an instance of its transaction\n")
-		return false, failure(rlr.Rejected.TypeID())
-	}
-	if cause != "" {
-		n := 0
-		for _, c := range all {
-			for i := range c.events {
-				c.events[i].Identity = mesh.Derive(cause, "event", strconv.Itoa(n))
-				n++
-			}
-		}
-	}
+	keyed(all)
+	ordered(all)
 	var last int64
 	var streams []string
 	establish := func(tx *store.Tx, c *change) error {
+		if t.lay.stage(c.final) == archived {
+			return nil
+		}
 		var position int64
-		if err := t.insert(tx, cause, c.id, c.final.text(), &position); err != nil {
+		if err := t.insert(tx, c.id, c.final, &position); err != nil {
 			return err
 		}
 		if position > 0 {
@@ -475,19 +431,10 @@ func (t *Type) commit(inv rlr.Invocation, made *Creation, cause, operation, outc
 		}
 		return nil
 	}
-	err = t.held.commit(ctx, changes, fresh, reads, t.invariant, establish, func(tx *store.Tx, c *change) error {
-		if cause != "" {
-			if err := tx.Receipt(cause, t.table+"."+operation, outcome, time.Now().UnixNano()); err != nil {
-				return err
-			}
-		}
+	accept := func(tx *store.Tx, c *change) error {
 		events := c.events
 		if t.changes != "" && c.base != 0 {
-			changed := changeEvent(t.changes, c.id, c.base+1, c.next)
-			if cause != "" {
-				changed.Identity = mesh.Derive(cause, "change", c.id.String())
-			}
-			events = append(slices.Clone(events), changed)
+			events = append(slices.Clone(events), changeEvent(t.changes, c.id, c.base+1, t.lay.stage(c.next) == archived, t.lay.plain(c.next)))
 		}
 		for _, e := range events {
 			position, err := t.log.Append(tx, e)
@@ -500,11 +447,12 @@ func (t *Type) commit(inv rlr.Invocation, made *Creation, cause, operation, outc
 			}
 		}
 		return nil
-	})
+	}
+	err = t.held.commit(ctx, &request{changes: changes, fresh: fresh, loose: loose, absent: x.absent, reads: reads, invariant: &t.invariant, deltas: deltas, establish: establish, accept: accept})
 	if errors.Is(err, store.ErrConflict) {
 		return false, nil
 	}
-	if errors.Is(err, store.ErrUnknown) && !uncommitted(ctx, t.st, t.table, changes) && !absent(ctx, t.st, t.table, fresh) {
+	if errors.Is(err, store.ErrUnknown) && !uncommitted(ctx, t.st, t.table, changes) && !unstored(ctx, t.st, t.table, fresh) {
 		os.Stderr.WriteString("ritchie runtime: the outcome of the commit is unknown: " + err.Error() + "\n")
 		return false, failure(rlr.Unverified.TypeID())
 	}
@@ -514,61 +462,67 @@ func (t *Type) commit(inv rlr.Invocation, made *Creation, cause, operation, outc
 	return true, writeFault(err)
 }
 
-// create stores a new instance with a state and returns its identifier, or the identifier that an earlier execution with the identity of the invocation stored.
-func (t *Type) create(inv rlr.Invocation, state any) (rlr.UUId, error) {
+// create stores a new instance with a state and returns its identifier.
+func (t *Type) create(inv rlr.Invocation, state State) (rlr.UUId, error) {
 	text, err := t.encode(state)
 	if err != nil {
 		return rlr.UUId{}, unavailable(err)
-	}
-	identity := inv.Identity()
-	if first, _, found, err := t.obtained(identity); err != nil {
-		return rlr.UUId{}, refused(err)
-	} else if found {
-		return first, nil
 	}
 	id := rlr.NewUUId()
 	if err := t.holds(inv, id, state); err != nil {
 		return rlr.UUId{}, err
 	}
 	var position int64
-	err = t.st.Commit(context.Background(), func(tx *store.Tx) error {
-		if err := t.insert(tx, identity, id, text, &position); err != nil {
-			return err
-		}
-		return t.receipt(tx, identity, id, true)
-	})
+	err = t.st.Submit(context.Background(), func(tx *store.Tx) error {
+		position = 0
+		return t.insert(tx, id, text, &position)
+	}, nil)
 	t.accepted(position, err)
+	if err == nil {
+		inv.Give(id, text.text)
+	}
 	return id, t.inserted(id, err)
 }
 
-// find returns the identifier of the instance that holds a key in a unique field, where the key is the value whose JSON text the field holds, or NotFound!.
-func (t *Type) find(field string, key any) (rlr.UUId, error) {
+// find returns the identifier of the instance that holds a key in a unique field and gives its copy.
+func (t *Type) find(inv rlr.Invocation, field string, key any) (rlr.UUId, error) {
+	u := slices.Index(t.unique, field)
 	text, err := rlr.JSON(key)
 	if err != nil {
 		return rlr.UUId{}, unavailable(err)
 	}
-	id, found, err := parsed(t.st.Find(context.Background(), t.table, store.State, field, string(text), "$"))
+	k, err := rlr.Key(t.lay.keys[u], string(text))
+	if err != nil {
+		return rlr.UUId{}, unavailable(err)
+	}
+	if k == nil {
+		return rlr.UUId{}, failure(rlr.NotFound.TypeID())
+	}
+	id, found, err := parsed(t.st.Find(context.Background(), t.table, keyColumn(field), k))
 	switch {
 	case err != nil:
 		return rlr.UUId{}, unavailable(err)
 	case !found:
 		return rlr.UUId{}, failure(rlr.NotFound.TypeID())
 	}
+	if inv.Wants() {
+		if err := t.give(inv, id); err != nil {
+			return rlr.UUId{}, err
+		}
+	}
 	return id, nil
 }
 
-// obtain returns the identifier of the instance that holds, in a unique field, the value that a state has in that field, and creates the instance with the state when the store holds none, in one write transaction, and reports whether it created the instance.
-func (t *Type) obtain(inv rlr.Invocation, field string, state any) (rlr.UUId, bool, error) {
+// obtain returns the identifier of the instance with a unique field value, and creates the instance when absent.
+func (t *Type) obtain(inv rlr.Invocation, field string, state State) (rlr.UUId, bool, error) {
 	ctx := context.Background()
 	text, err := t.encode(state)
 	if err != nil {
 		return rlr.UUId{}, false, unavailable(err)
 	}
-	identity := inv.Identity()
-	if first, made, found, err := t.obtained(identity); err != nil {
-		return rlr.UUId{}, false, refused(err)
-	} else if found {
-		return first, made, nil
+	k, err := t.lay.key(slices.Index(t.unique, field), text)
+	if err != nil {
+		return rlr.UUId{}, false, unavailable(err)
 	}
 	fresh := rlr.NewUUId()
 	if err := t.holds(inv, fresh, state); err != nil {
@@ -577,22 +531,29 @@ func (t *Type) obtain(inv rlr.Invocation, field string, state any) (rlr.UUId, bo
 	var id rlr.UUId
 	created := false
 	var position int64
-	err = t.st.Commit(ctx, func(tx *store.Tx) error {
+	err = t.st.Submit(ctx, func(tx *store.Tx) error {
 		position = 0
-		var found bool
-		id, found, err = parsed(tx.Find(ctx, t.table, store.State, field, text, store.Member(field)))
+		found := false
+		if k != nil {
+			id, found, err = parsed(tx.Find(ctx, t.table, keyColumn(field), k))
+		}
 		if err != nil {
 			return err
 		}
 		if !found {
-			id, err = fresh, t.insert(tx, identity, fresh, text, &position)
+			id, err = fresh, t.insert(tx, fresh, text, &position)
 			created = err == nil
 		}
-		if err != nil || !created {
-			return err
-		}
-		return t.receipt(tx, identity, id, created)
-	})
+		return err
+	}, nil)
 	t.accepted(position, err)
-	return id, created, t.inserted(fresh, err)
+	if err := t.inserted(fresh, err); err != nil || !inv.Wants() {
+		return id, created, err
+	}
+	if created {
+		inv.Give(id, text.text)
+	} else {
+		_ = t.give(inv, id)
+	}
+	return id, created, nil
 }

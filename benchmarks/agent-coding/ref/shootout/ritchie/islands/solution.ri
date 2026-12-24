@@ -1,0 +1,50 @@
+sink(Int[][] grid, Int r, Int c) -> Int[][] {
+    if r < 0 or c < 0 or r >= count(grid) or c >= count(grid[0]) {
+        return grid
+    }
+    if grid[r][c] != 1 {
+        return grid
+    }
+    grid[r][c] = 0
+    grid = sink(grid, r + 1, c)
+    grid = sink(grid, r - 1, c)
+    grid = sink(grid, r, c + 1)
+    grid = sink(grid, r, c - 1)
+    return grid
+}
+
+solve() -> String {
+    String[] out = []
+    String[] rows = ["11000", "11011", "00100", "10011", "10001"]
+    Int[][] grid = []
+    for row in rows {
+        Int[] cells = []
+        for i in range(count(row)) {
+            String ch = row[i:i + 1]
+            cells = append(cells, ch == "1" ? 1 : 0)
+        }
+        grid = append(grid, cells)
+    }
+    Int islands = 0
+    for r in range(count(grid)) {
+        for c in range(count(grid[r])) {
+            if grid[r][c] == 1 {
+                islands += 1
+                grid = sink(grid, r, c)
+            }
+        }
+    }
+    out = append(out, f"islands {islands}")
+    return join(out, "\n")
+}
+
+main() {
+    Int total = 0
+    String last = ""
+    for i in range(100000) {
+        last = solve()
+        total += count(last)
+    }
+    print(last)
+    print(f"checksum {total}")
+}

@@ -13,7 +13,7 @@ import (
 	"ritchie.dev/rlr"
 )
 
-// Form is how a built-in is written at its use: as a type, as an error type of the catalog, as a free call, as an operator, index, or slice, as a method called on its type, as a method called on a value, or as a read-only member of a value.
+// Form is how a built-in is written at its use.
 type Form uint8
 
 const (
@@ -26,7 +26,7 @@ const (
 	Field
 )
 
-// Tier is the catalog tier of an error row, where the runtime tier is the group of errors that every remote call can raise and no catalog error of any tier is listed in a declared error set.
+// Tier is the catalog tier of an error row.
 type Tier uint8
 
 const (
@@ -34,7 +34,7 @@ const (
 	Runtime
 )
 
-// Extra is a parameter of a row's rlr function that the row's signature lacks: the formatting module, which comes first, or a key projection, copy, equality, or order function, or the invocation of the calling routine, which follow the arguments.
+// Extra is a parameter of a row's rlr function that the row's signature lacks.
 type Extra uint8
 
 const (
@@ -46,7 +46,7 @@ const (
 	Caller
 )
 
-// Variant is an implementation of a row that the classes of its element type select: the base implementation, which serves every type and which constant evaluation calls, the block copy for an element type of the flat copy class, or the unstable sort for an element type of an indistinguishable order.
+// Variant is an implementation of a row that the classes of its element type select.
 type Variant uint8
 
 const (
@@ -55,7 +55,7 @@ const (
 	UnstableSort
 )
 
-// Row is one built-in, whose Capabilities a type row states, whose Eligible marks an error row of the eligible error set, which holds the errors of operations on values that the evaluation of a constant expression reports as compile errors, whose Effect marks a row that writes output or waits on the clock and is therefore an effect, before which a routine waits for every read in flight, whose Futures marks a row that reads no element value of its collection, because it stores an argument as an element or its result depends on no element value, so that the collection can hold futures as its elements, whose Standalone marks a direct impurity root, whose result depends on when its call runs and whose call the generator therefore writes as a Go statement of its own, so that the call runs at its place in the order of evaluation, whose Iterator marks a row that is the source of an iterator loop and yields the values of its result type to the loop alone, whose Unordered marks a row whose result holds the entries of a dictionary in an order that the language leaves unspecified, whose Keyed, FlatKeyed, and KeyedExtra serve a dictionary with projected keys, KeyedExtra defaulting to Extra, whose Block is the function of its block copy, which takes no copy function, whose Unstable is the function of its unstable sort, whose InPlace is the function that works in the storage of its first argument and takes the extra parameters of InPlaceExtra, which the generator calls in place of the function of the variant when the call consumes that argument, whose InPlaceKeyed and InPlaceUnstable are that function over a dictionary with projected keys and under the unstable sort, whose Keeps marks a row whose in-place function leaves every element of its first argument as it was, so that the argument still holds its value when a later operation of the statement fails, whose Go, FlatGo, KeyedGo, FlatKeyedGo, BlockGo, UnstableGo, InPlaceGo, InPlaceKeyedGo, and InPlaceUnstableGo name its functions in package rlr, whose Names are the parameter names its signature gives, whose Inputs list the receiver of a method before the parameters, and whose Constant marks a mapping that constant evaluation admits, all derived once by the table.
+// Row is one built-in, whose Capabilities a type row states.
 type Row struct {
 	Form            Form
 	Name            string
@@ -190,21 +190,21 @@ var Rows = []*Row{
 	{Form: Function, Name: "range", Signature: "range(Duration, Duration, Duration) -> Duration", Iterator: true},
 
 	{Form: Function, Name: "count", Signature: "count(String) -> Int", Impl: rlr.Count[string]},
-	{Form: Function, Name: "count", Signature: "count(Byte[]) -> Int", Impl: rlr.Count[[]byte]},
+	{Form: Function, Name: "count", Signature: "count(Byte[N]) -> Int", Impl: rlr.Count[[]byte]},
 	{Form: Function, Name: "count", Signature: "count(T[N]) -> Int", Impl: rlr.Length[any], Futures: true},
 	{Form: Function, Name: "count", Signature: "count([K: V]) -> Int", Impl: rlr.DictLength[int64, any], Keyed: rlr.DictLength[int64, any], Futures: true},
 	{Form: Function, Name: "contains", Signature: "contains(String, String) -> Bool", Impl: rlr.ContainsString},
-	{Form: Function, Name: "contains", Signature: "contains(Byte[], Byte[]) -> Bool", Impl: rlr.ContainsBytes},
+	{Form: Function, Name: "contains", Signature: "contains(Byte[N], Byte[M]) -> Bool", Impl: rlr.ContainsBytes},
 	{Form: Function, Name: "contains", Signature: "contains(T[N], T) -> Bool", Impl: rlr.Contains[any], Extra: equal},
-	{Form: Function, Name: "indexOf", Signature: "indexOf(String, String) -> (Int, Bool)", Impl: rlr.IndexOfString},
-	{Form: Function, Name: "indexOf", Signature: "indexOf(Byte[], Byte[]) -> (Int, Bool)", Impl: rlr.IndexOfBytes},
+	{Form: Function, Name: "indexOf", Signature: "indexOf(String, String) -> Int?", Impl: rlr.IndexOfString},
+	{Form: Function, Name: "indexOf", Signature: "indexOf(Byte[N], Byte[M]) -> Int?", Impl: rlr.IndexOfBytes},
 	{Form: Function, Name: "indexOf", Signature: "indexOf(T[N], T) -> Int?", Impl: rlr.IndexOf[any], Extra: equal},
 	{Form: Function, Name: "first", Signature: "first(T[N]) -> T?", Impl: rlr.First[any], Flat: rlr.FirstFlat[any], Extra: clone},
 	{Form: Function, Name: "last", Signature: "last(T[N]) -> T?", Impl: rlr.Last[any], Flat: rlr.LastFlat[any], Extra: clone},
-	{Form: Function, Name: "append", Signature: "append(T[], T) -> T[]", Faults: outOfRange, Impl: rlr.Append[any], Block: rlr.AppendBlock[any], InPlace: rlr.AppendInPlace[any], InPlaceExtra: clone, Keeps: true, Extra: clone, Futures: true},
-	{Form: Function, Name: "insert", Signature: "insert(T[], Int, T) -> T[]", Faults: outOfRange, Impl: rlr.Insert[any], Block: rlr.InsertBlock[any], InPlace: rlr.InsertInPlace[any], InPlaceExtra: clone, Extra: clone},
-	{Form: Function, Name: "removeAt", Signature: "removeAt(T[], Int) -> T[]", Faults: outOfRange, Impl: rlr.RemoveAt[any], Block: rlr.RemoveAtBlock[any], InPlace: rlr.RemoveAtInPlace[any], Extra: clone},
-	{Form: Function, Name: "concat", Signature: "concat(T[], T[]) -> T[]", Faults: outOfRange, Impl: rlr.Concat[any], Block: rlr.ConcatBlock[any], InPlace: rlr.ConcatInPlace[any], InPlaceExtra: clone, Keeps: true, Extra: clone},
+	{Form: Function, Name: "append", Signature: "append(T[N], T) -> T[]", Faults: outOfRange, Impl: rlr.Append[any], Block: rlr.AppendBlock[any], InPlace: rlr.AppendInPlace[any], InPlaceExtra: clone, Keeps: true, Extra: clone, Futures: true},
+	{Form: Function, Name: "insert", Signature: "insert(T[N], Int, T) -> T[]", Faults: outOfRange, Impl: rlr.Insert[any], Block: rlr.InsertBlock[any], InPlace: rlr.InsertInPlace[any], InPlaceExtra: clone, Extra: clone},
+	{Form: Function, Name: "removeAt", Signature: "removeAt(T[N], Int) -> T[]", Faults: outOfRange, Impl: rlr.RemoveAt[any], Block: rlr.RemoveAtBlock[any], InPlace: rlr.RemoveAtInPlace[any], Extra: clone},
+	{Form: Function, Name: "concat", Signature: "concat(T[N], T[M]) -> T[]", Faults: outOfRange, Impl: rlr.Concat[any], Block: rlr.ConcatBlock[any], InPlace: rlr.ConcatInPlace[any], InPlaceExtra: clone, Keeps: true, Extra: clone},
 	{Form: Function, Name: "reverse", Signature: "reverse(T[N]) -> T[N]", Impl: rlr.Reverse[any], InPlace: rlr.ReverseInPlace[any], Extra: clone},
 	{Form: Function, Name: "sort", Signature: "sort(T[N]) -> T[N]", Impl: rlr.Sorted[any], Unstable: rlr.SortedUnstable[any], InPlace: rlr.SortInPlace[any], InPlaceUnstable: rlr.SortUnstableInPlace[any], InPlaceExtra: []Extra{Less}, Extra: []Extra{Less, Clone}},
 	{Form: Function, Name: "fill", Signature: "fill(T, Int) -> T[N]", Faults: outOfRange, Impl: rlr.Fill[any], Extra: clone},
@@ -218,11 +218,11 @@ var Rows = []*Row{
 	{Form: Function, Name: "unzip", Signature: "unzip([K: V] d) -> (K[], V[])", Impl: rlr.Unzip[int64, any], Extra: clone, Keyed: rlr.UnzipKeyed[int64, any, any], Unordered: true},
 
 	{Form: Function, Name: "isEmpty", Signature: "isEmpty(String) -> Bool", Impl: rlr.IsEmpty[string]},
-	{Form: Function, Name: "isEmpty", Signature: "isEmpty(Byte[]) -> Bool", Impl: rlr.IsEmpty[[]byte]},
+	{Form: Function, Name: "isEmpty", Signature: "isEmpty(Byte[N]) -> Bool", Impl: rlr.IsEmpty[[]byte]},
 	{Form: Function, Name: "startsWith", Signature: "startsWith(String, String) -> Bool", Impl: rlr.StartsWithString},
-	{Form: Function, Name: "startsWith", Signature: "startsWith(Byte[], Byte[]) -> Bool", Impl: rlr.StartsWithBytes},
+	{Form: Function, Name: "startsWith", Signature: "startsWith(Byte[N], Byte[M]) -> Bool", Impl: rlr.StartsWithBytes},
 	{Form: Function, Name: "endsWith", Signature: "endsWith(String, String) -> Bool", Impl: rlr.EndsWithString},
-	{Form: Function, Name: "endsWith", Signature: "endsWith(Byte[], Byte[]) -> Bool", Impl: rlr.EndsWithBytes},
+	{Form: Function, Name: "endsWith", Signature: "endsWith(Byte[N], Byte[M]) -> Bool", Impl: rlr.EndsWithBytes},
 	{Form: Function, Name: "toUpper", Signature: "toUpper(String) -> String", Faults: outOfRange, Impl: rlr.ToUpper},
 	{Form: Function, Name: "toLower", Signature: "toLower(String) -> String", Faults: outOfRange, Impl: rlr.ToLower},
 	{Form: Function, Name: "trim", Signature: "trim(String) -> String", Impl: rlr.Trim},
@@ -246,6 +246,8 @@ var Rows = []*Row{
 	{Form: Function, Name: "min", Signature: "min(Decimal...) -> Decimal", Impl: rlr.MinDecimal},
 	{Form: Function, Name: "min", Signature: "min(String...) -> String", Impl: rlr.Min[string]},
 	{Form: Function, Name: "min", Signature: "min(Byte[]...) -> Byte[]", Impl: rlr.MinBytes},
+	{Form: Function, Name: "min", Signature: "min(Byte[N]...) -> Byte[N]", Impl: rlr.MinBytes},
+	{Form: Function, Name: "min", Signature: "min(Byte[_]...) -> Byte[]", Impl: rlr.MinBytes},
 	{Form: Function, Name: "min", Signature: "min(Date...) -> Date", Impl: rlr.MinDate},
 	{Form: Function, Name: "min", Signature: "min(Time...) -> Time", Impl: rlr.MinTime},
 	{Form: Function, Name: "min", Signature: "min(DateTime...) -> DateTime", Impl: rlr.MinDateTime},
@@ -259,6 +261,8 @@ var Rows = []*Row{
 	{Form: Function, Name: "max", Signature: "max(Decimal...) -> Decimal", Impl: rlr.MaxDecimal},
 	{Form: Function, Name: "max", Signature: "max(String...) -> String", Impl: rlr.Max[string]},
 	{Form: Function, Name: "max", Signature: "max(Byte[]...) -> Byte[]", Impl: rlr.MaxBytes},
+	{Form: Function, Name: "max", Signature: "max(Byte[N]...) -> Byte[N]", Impl: rlr.MaxBytes},
+	{Form: Function, Name: "max", Signature: "max(Byte[_]...) -> Byte[]", Impl: rlr.MaxBytes},
 	{Form: Function, Name: "max", Signature: "max(Date...) -> Date", Impl: rlr.MaxDate},
 	{Form: Function, Name: "max", Signature: "max(Time...) -> Time", Impl: rlr.MaxTime},
 	{Form: Function, Name: "max", Signature: "max(DateTime...) -> DateTime", Impl: rlr.MaxDateTime},
@@ -347,7 +351,7 @@ var Rows = []*Row{
 	{Form: TypeMethod, Name: "Float.fromInt", Signature: "Float.fromInt(Int) -> Float", Impl: rlr.FloatFromInt},
 	{Form: TypeMethod, Name: "Float.fromDecimal", Signature: "Float.fromDecimal(Decimal) -> Float", Faults: outOfRange, Impl: rlr.FloatFromDecimal},
 	{Form: TypeMethod, Name: "Byte.fromInt", Signature: "Byte.fromInt(Int) -> Byte", Faults: outOfRange, Impl: rlr.ByteFromInt},
-	{Form: TypeMethod, Name: "String.fromBytes", Signature: "String.fromBytes(Byte[]) -> String", Faults: []string{"Malformed!"}, Impl: rlr.StringFromBytes},
+	{Form: TypeMethod, Name: "String.fromBytes", Signature: "String.fromBytes(Byte[N]) -> String", Faults: []string{"Malformed!"}, Impl: rlr.StringFromBytes},
 	{Form: TypeMethod, Name: "String.fromUUId", Signature: "String.fromUUId(UUId) -> String", Impl: rlr.StringFromUUId},
 	{Form: TypeMethod, Name: "Byte[].fromString", Signature: "Byte[].fromString(String) -> Byte[]", Impl: rlr.BytesFromString},
 	{Form: TypeMethod, Name: "Decimal.fromInt", Signature: "Decimal.fromInt(Int) -> Decimal", Impl: rlr.DecimalFromInt},
@@ -402,7 +406,7 @@ var orderings = []struct {
 	impl any
 }{
 	{"Int8", nil}, {"Int16", nil}, {"Int32", nil}, {"Int", nil}, {"Byte", nil}, {"Float", nil}, {"String", nil},
-	{"Byte[]", rlr.CompareBytes}, {"Decimal", rlr.CompareDecimal}, {"Date", rlr.CompareDate},
+	{"Byte[]", rlr.CompareBytes}, {"Byte[N]", rlr.CompareBytes}, {"Decimal", rlr.CompareDecimal}, {"Date", rlr.CompareDate},
 	{"Time", rlr.CompareTime}, {"DateTime", rlr.CompareDateTime}, {"Duration", rlr.CompareDuration},
 }
 
@@ -453,7 +457,7 @@ func (r *Row) Select(c Copy, o Order) Variant {
 	return Base
 }
 
-// Function returns the name in package rlr of the function of a variant of the row and the extra parameters of that function.
+// Function returns the name of the rlr function of a variant of the row, with its extra parameters.
 func (r *Row) Function(v Variant) (string, []Extra) {
 	switch v {
 	case BlockCopy:
@@ -464,7 +468,7 @@ func (r *Row) Function(v Variant) (string, []Extra) {
 	return r.Go, r.Extra
 }
 
-// InPlaceFunction returns the name of the in-place function of the row for a variant, over a dictionary with projected keys when keyed is set, and its extra parameters.
+// InPlaceFunction returns the name of the in-place function of the row for a variant, with its extra parameters.
 func (r *Row) InPlaceFunction(v Variant, keyed bool) (string, []Extra) {
 	switch {
 	case keyed:
@@ -492,7 +496,7 @@ func Lookup(form Form, name string) []*Row { return byName[nameKey{form, name}] 
 // Members returns the method and field rows of an owner type, written as the rows write it.
 func Members(owner string) []*Row { return byOwner[owner] }
 
-// Names returns the parameter names of the row that names the most parameters, whose names the rows of fewer parameters share as a prefix, or nil.
+// Names returns the parameter names of the row that names the most parameters.
 func Names(rows []*Row) []string {
 	var names []string
 	for _, r := range rows {
@@ -503,7 +507,7 @@ func Names(rows []*Row) []string {
 	return names
 }
 
-// KeyProjection is a built-in key type whose Go equality is not its Ritchie equality: Impl is the rlr function that projects a key to a comparable value, Go names it, Type names the type of that value in package rlr, and KeyProjections holds one per such type by name.
+// KeyProjection is a built-in key type whose Go equality is not its Ritchie equality.
 type KeyProjection struct {
 	Impl any
 	Go   string
@@ -544,6 +548,8 @@ func Letter(t syntax.Type) (string, bool) {
 	}
 	return n.Name, true
 }
+
+const AnyLength = "_"
 
 // Cardinality returns the letter of a signature array length that stands for either array form, or false.
 func Cardinality(length syntax.Expr) (string, bool) {

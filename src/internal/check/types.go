@@ -28,6 +28,9 @@ var signedWidths = map[string]int{"Int8": 8, "Int16": 16, "Int32": 32, "Int": 64
 
 // norm returns a type with Int64 written as Int.
 func norm(t syntax.Type) syntax.Type {
+	if o, ok := t.(*syntax.Open); ok && o.Is != nil {
+		return norm(o.Is)
+	}
 	if n, ok := t.(*syntax.Named); ok && n.Module == "" && n.Name == "Int64" && len(n.Args) == 0 {
 		return intType
 	}
@@ -55,7 +58,7 @@ func lengthOf(t *syntax.Array) (int64, bool) {
 	return n, err == nil
 }
 
-// constantInt returns the value of a constant Int expression, or false when the expression is not constant or not an integer.
+// constantInt returns the value of a constant Int expression, or false when the expression is not one.
 func (c *checker) constantInt(x syntax.Expr, sc *scope, r *routine) (int64, bool) {
 	v := c.constantOf(x, sc, r)
 	negative := false
@@ -128,7 +131,7 @@ func Same(a, b syntax.Type) bool {
 	return false
 }
 
-// Assignable reports whether a value of one type stands where another is required, which holds for the same type, for a narrower signed integer, for a value injected into its nullable, for an error type where Error! is required, for a value where a future of a type that it stands for is required, and for a collection of values where a collection of futures of the same type is required, which then hold the values.
+// Assignable reports whether a value of one type stands where another is required.
 func Assignable(from, to syntax.Type) bool {
 	if from == nil || to == nil {
 		return false
@@ -157,7 +160,7 @@ func Assignable(from, to syntax.Type) bool {
 	return isError(from) && builtinName(to) == "Error!"
 }
 
-// Futures reports whether a type is a collection whose elements are futures: an array of futures, or a dictionary whose values are futures.
+// Futures reports whether a type is a collection whose elements are futures.
 func Futures(t syntax.Type) bool {
 	switch t := t.(type) {
 	case *syntax.Array:
@@ -170,7 +173,7 @@ func Futures(t syntax.Type) bool {
 	return false
 }
 
-// Waited returns the type of the value that a wait yields for a future or for a collection of futures, or nil for any other type.
+// Waited returns the type of the value that a wait yields for a future or a collection of futures, or nil.
 func Waited(t syntax.Type) syntax.Type {
 	switch t := t.(type) {
 	case *syntax.Future:

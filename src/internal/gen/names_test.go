@@ -49,7 +49,7 @@ func (n name) goName() string {
 	case 3:
 		return memberName(n.module, n.owner, n.part)
 	case 4:
-		return decoderName(n.module, n.part)
+		return decoderName("", n.module, n.part)
 	case 5:
 		return localName(n.part)
 	case 7:
@@ -72,9 +72,9 @@ func TestNamesMapToGoIdentifiers(t *testing.T) {
 		{name{1, "", "", "geo__area"}, "F_d_dgeo_u_uarea"},
 		{name{2, "", "Dollar", "code"}, "M_d_dDollar_dcode"},
 		{name{3, "", "Suit", "HEARTS"}, "N_d_dSuit_dHEARTS"},
-		{name{4, "", "", "Dollar"}, "D_d_dDollar"},
+		{name{4, "", "", "Dollar"}, "D_d_d_dDollar"},
 		{name{5, "", "", "count"}, "v_count"},
-		{name{6, "", "", "x_m"}, "f_x_um"},
+		{name{6, "", "", "x_m"}, "V_x_um"},
 		{name{7, "geo", "", "TABLE"}, "C_dgeo_dTABLE"},
 	}
 	for _, row := range table {

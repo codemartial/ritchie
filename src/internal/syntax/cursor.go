@@ -4,83 +4,94 @@ package syntax
 
 import "fmt"
 
-// cursorLoop returns the block of a loop whose source is a query call, which opens a cursor on the call, executes the loop of the program over each fetched batch until a batch holds no row, and closes the cursor after the last batch and before each return statement of the body, so that a break of the loop leaves the fetching loop and a handler on the loop is a handler on the block.
-func (p *parser) cursorLoop(loop *IterFor) Stmt {
+// cursorLoop returns a statement as it is, or the block of a loop whose source is a query call.
+func (p *parser) cursorLoop(s Stmt) Stmt {
+	h, _ := s.(*Handled)
+	loop, _ := s.(*IterFor)
+	if h != nil {
+		loop, _ = h.Stmt.(*IterFor)
+	}
+	if loop == nil || len(loop.Vars) != 1 {
+		return s
+	}
 	call, ok := loop.Source.(*QueryCall)
 	if !ok || call.Step != "" {
-		return loop
+		return s
 	}
 	p.implied++
-	handle, more, outer := fmt.Sprintf("q%d_", p.implied), fmt.Sprintf("more%d_", p.implied), fmt.Sprintf("fetch%d_", p.implied)
+	handle := fmt.Sprintf("q%d_", p.implied)
 	at := func(c Form) Origin {
 		o := loop.Origin
 		o.End = o.Start
 		o.Construct = c
 		return o
 	}
-	name := func(n string) Expr { return &Name{Origin: at(NameExpr), Name: n} }
 	step := func(s string) *QueryCall {
-		return &QueryCall{Origin: call.Origin, View: call.View, Name: call.Name, Step: s, Args: []*Arg{{Origin: at(ArgNode), Value: name(handle)}}}
+		return &QueryCall{Origin: call.Origin, View: call.View, Name: call.Name, Step: s, Args: []*Arg{{Origin: at(ArgNode), Value: &Name{Origin: at(NameExpr), Name: handle}}}}
 	}
-	declare := func(typ, local string, value Expr) Stmt {
-		target := &VarTarget{Origin: at(VarDeclStmt), Type: &Named{Origin: at(NamedType), Name: typ}, Name: local, Implied: true}
-		return &VarDecl{Origin: at(VarDeclStmt), Targets: []*VarTarget{target}, Values: []Expr{value}}
+	declare := func(typ Type, local string, value Expr) Stmt {
+		return &VarDecl{Origin: at(VarDeclStmt), Targets: []*VarTarget{{Origin: at(VarDeclStmt), Type: typ, Name: local, Implied: true}}, Values: []Expr{value}}
 	}
-	flag := func(kind Kind) Expr { return &Lit{Origin: at(LitExpr), Kind: kind, Text: kind.String()} }
-	set := func(kind Kind) Stmt {
-		return &Store{Origin: at(StoreStmt), Targets: []Expr{name(more)}, Values: []Expr{flag(kind)}}
+	row := loop.Vars[0]
+	if !mentions(s, row) {
+		row = Discarded
 	}
-	closing := func() Stmt { return &ExprStmt{Origin: at(ExprStmtNode), X: step(CursorClose)} }
-	opened := &QueryCall{Origin: call.Origin, View: call.View, Name: call.Name, Step: CursorOpen, Args: call.Args}
-	leave(loop.Body, loop.Label, outer, closing)
 	body := *loop.Body
-	body.Stmts = append([]Stmt{set(KwTrue)}, loop.Body.Stmts...)
-	inner := *loop
-	inner.Source, inner.Body = step(CursorNext), &body
-	fetch := &CondFor{Origin: at(CondForStmt), Label: outer, Cond: name(more), Body: &Block{Origin: at(BlockStmt), Stmts: []Stmt{set(KwFalse), &inner}}}
-	o := loop.Origin
+	body.Stmts = append([]Stmt{declare(nil, row, step(CursorRow))}, loop.Body.Stmts...)
+	var rows Stmt = &CondFor{Origin: loop.Origin, Label: loop.Label, Cond: step(CursorMore), Body: &body}
+	if h != nil {
+		protected := *h
+		protected.Stmt = rows
+		rows = &protected
+	}
+	opened := &QueryCall{Origin: call.Origin, View: call.View, Name: call.Name, Step: CursorOpen, Args: call.Args}
+	o := s.Where()
 	o.Construct = BlockStmt
-	return &Block{Origin: o, Stmts: []Stmt{declare("Int", handle, opened), declare("Bool", more, flag(KwTrue)), fetch, closing()}}
+	return &Block{Origin: o, Stmts: []Stmt{declare(&Named{Origin: at(NamedType), Name: "Int"}, handle, opened), rows}}
 }
 
-// cursorStep parses the cursor step that follows the name of a query in a call, or returns the empty text when the call has none.
+// mentions reports whether a statement reads, stores, or declares a variable of a name.
+func mentions(s Stmt, name string) bool {
+	found := false
+	Inspect(s, func(n Node) bool {
+		switch n := n.(type) {
+		case *Name:
+			found = found || n.Name == name
+		case *VarTarget:
+			found = found || n.Name == name
+		}
+		return !found
+	})
+	return found
+}
+
+// RowRead returns the cursor step of a declaration of the variable of a loop over a query.
+func RowRead(d *VarDecl) *QueryCall {
+	if len(d.Targets) != 1 || len(d.Values) != 1 {
+		return nil
+	}
+	if q, ok := d.Values[0].(*QueryCall); ok && q.Step == CursorRow {
+		return q
+	}
+	return nil
+}
+
+// RowLoop returns the declaration that reads the next row in a loop over the rows of a query.
+func RowLoop(s *CondFor) *VarDecl {
+	if q, ok := s.Cond.(*QueryCall); !ok || q.Step != CursorMore || len(s.Body.Stmts) == 0 {
+		return nil
+	}
+	if d, ok := s.Body.Stmts[0].(*VarDecl); ok && RowRead(d) != nil {
+		return d
+	}
+	return nil
+}
+
+// cursorStep parses the cursor step that follows the name of a query in a call.
 func (p *parser) cursorStep() string {
 	if p.at(Dot) && p.peek(1).Kind == Variable && cursorSteps[p.peek(1).Text] && p.peek(2).Kind == LParen {
 		p.next()
 		return p.next().Text
 	}
 	return ""
-}
-
-// leave prepares the body of a loop over a query for the outer loop that fetches its batches: a break of the loop, which has no label outside a nested loop or has the label of the loop, receives the label of the outer loop, and each return statement of a block receives the statement that closes the cursor before it, where the body of a closure is left as it is.
-func leave(body *Block, label, outer string, closing func() Stmt) {
-	var visit func(n Node, nested bool)
-	visit = func(root Node, nested bool) {
-		Inspect(root, func(n Node) bool {
-			switch n := n.(type) {
-			case *Closure:
-				return false
-			case *For, *CondFor, *IterFor:
-				if n != root {
-					visit(n, true)
-					return false
-				}
-			case *Break:
-				if (n.Label == "" && !nested) || (label != "" && n.Label == label) {
-					n.Label = outer
-				}
-			case *Block:
-				var stmts []Stmt
-				for _, s := range n.Stmts {
-					if _, returns := s.(*Return); returns {
-						stmts = append(stmts, closing())
-					}
-					stmts = append(stmts, s)
-				}
-				n.Stmts = stmts
-			}
-			return true
-		})
-	}
-	visit(body, false)
 }

@@ -1,0 +1,434 @@
+// The result of one tube, linked to the tube by its ID: every test that the
+// tube serves, with its readings, its reviews, and its critical calls.
+
+Int[] READ_HOURS = [24, 48, 72]   // a culture is read at these hours after receipt
+
+Step { ORDERED, PRELIMINARY, RESULTED, PATHOLOGY, REVIEWED }
+
+Line {
+    TestCode code
+    String name
+    Kind kind
+    VolumeUL volume
+    Decimal low
+    Decimal high
+    String unit
+    String tube = ""          // label of the tube the test is run from, for display
+    Step step = Step.ORDERED
+    Decimal value = 0.00
+    Technician technician = ""
+    Pathologist pathologist = ""
+    Bool alarm = false
+    Decimal alarmLow = 0.00
+    Decimal alarmHigh = 0.00
+    Method method = Method.ANALYSER
+    Duration soonest = 0s
+    Duration latest = 0s
+    Bool late = false             // not final within its turnaround
+    Bool reflex = false           // added by the laboratory, not the clinician
+    String origin = ""            // the culture whose growth added it
+    String finding = ""           // text result of a culture, sensitivity, or histology
+    String[] readings = []        // preliminary culture readings
+    Organism organism = ""
+    histology::Work histo         // done by the histology unit
+    Bool consent = false          // genetic test: consent recorded
+    String consentBy = ""
+    Gene gene = Gene.WAITING      // genetic test: where it is with the partner
+    Int week = 0                  // week of the shipment that carried it
+    String partnerId = ""         // the partner institute's identifier
+    String partnerNote = ""       // why the partner asked for a fresh specimen
+}
+
+Line.abnormal() -> Bool {
+    if self.method != Method.ANALYSER { return false }
+    return self.value < self.low or self.value > self.high
+}
+
+Line.turnaround() -> String {
+    if self.latest == 0s { return "" }
+    Duration lo = self.soonest
+    Duration hi = self.latest
+    String from = self.method == Method.GENETIC ? "shipment" : "receipt"
+    if lo == 0s or lo == hi { return f" final within {hi} of {from}" }
+    return f" final {lo} to {hi} after {from}"
+}
+
+Line.work() -> String {
+    String[] out = []
+    if count(self.readings) > 0 {
+        String r = join(self.readings, "; ")
+        out = append(out, r)
+    }
+    if self.method == Method.HISTOLOGY {
+        String h = self.histo.text()
+        if h != "" { out = append(out, h) }
+    }
+    if self.reflex {
+        String o = self.origin
+        out = append(out, f"added: growth in {o}")
+    }
+    return join(out, "; ")
+}
+
+// What an outstanding test shows on the interim status.
+Line.progress() -> String {
+    String state = f"{self.step}"
+    if self.step == Step.PRELIMINARY { state = "PRELIMINARY" }
+    String w = self.work()
+    if w != "" { state = f"{state} ({w})" }
+    if self.method == Method.HISTOLOGY { state = self.histo.progress() }
+    if self.method == Method.GENETIC and self.step == Step.ORDERED { state = self.geneText() }
+    String t = self.turnaround()
+    String late = self.late ? " LATE" : ""
+    return f"{state}{t}{late}"
+}
+
+Line.critical() -> Bool {
+    return self.alarm and (self.value < self.alarmLow or self.value > self.alarmHigh)
+}
+
+Line.flag() -> String {
+    if self.value < self.low { return "L" }
+    if self.value > self.high { return "H" }
+    return ""
+}
+
+// A critical result and the telephone call that reports it to the clinician.
+Critical {
+    TestCode code
+    Decimal value
+    String unit
+    DateTime resultedAt
+    Bool phoned = false
+    String caller = ""
+    String spokeTo = ""
+    DateTime phonedAt
+    Bool inTime = false
+    Bool overdue = false
+}
+
+$Result {
+    unique $Tube# tube
+    $Request# request
+    Line[] lines
+    Critical[] criticals = []
+    Int unphoned = 0        // critical results not yet telephoned
+    Int added = 0           // tests that a clinician added after collection
+    Bool scheduled = false  // the turnaround checks are scheduled
+}
+
+$Result.tube() -> $Tube# { return self.tube }
+$Result.request() -> $Request# { return self.request }
+$Result.added() -> Int { return self.added }
+$Result.lines() -> Line[] { return self.lines }
+
+$Result.has(TestCode code) -> Bool {
+    for l in self.lines { if l.code == code { return true } }
+    return false
+}
+
+$Result._line(TestCode code) -> Int {
+    for i in range(count(self.lines)) { if self.lines[i].code == code { return i } }
+    return NotOrdered! { code: code }
+}
+
+// A test that a clinician adds while the tube `label` has enough volume.
+$Result.add(Line line, Label label) {
+    if self.has(line.code) { return }
+    Line x = line
+    x.tube = label
+    self.lines = append(self.lines, x)
+    self.added += 1
+}
+
+// Each test with a turnaround is checked when it falls due.
+$Result.schedule(DateTime at, DateTime now) {
+    if self.scheduled { return }
+    self.scheduled = true
+    for l in self.lines {
+        if l.latest > 0s and l.method != Method.GENETIC {
+            Duration wait = (at + l.latest) - now
+            if wait < 0s { wait = 0s }
+            Lab~>Due { request: self.request, code: l.code } after wait
+        }
+    }
+}
+
+// The turnaround has passed: a test not yet final is marked late.
+$Result.due(TestCode code) -> Bool {
+    Int i = self._line(code)
+    if self.lines[i].step == Step.REVIEWED { return false }
+    self.lines[i].late = true
+    return true
+}
+
+// A test becomes final: it is released to the clinician on its own.
+$Result._final(Int i) {
+    self.lines[i].step = Step.REVIEWED
+    Lab~>Final { request: self.request, code: self.lines[i].code }
+    self._finish()
+}
+
+$Result.complete() -> Bool {
+    for l in self.lines { if l.step != Step.REVIEWED { return false } }
+    return true
+}
+
+// The last review of the tube completes the result.
+$Result._finish() {
+    if self.complete() { Lab~>ResultComplete { tube: self.tube, added: self.added } }
+}
+
+// A technician reads a culture at 24, 48, and 72 hours after receipt. Each
+// reading is a preliminary finding; the 72-hour reading is final. The first
+// reading that grows an organism adds the sensitivity tests `extra`.
+$Result.read(TestCode code, Int hour, String finding, Organism organism, Technician technician,
+              DateTime now, DateTime receivedAt, Line[] extra) {
+    Int i = self._line(code)
+    Line l = self.lines[i]
+    if l.method != Method.CULTURE { return WrongStep! { code: code, why: "not a culture" } }
+    if l.step == Step.REVIEWED { return WrongStep! { code: code, why: "culture already final" } }
+    Int next = READ_HOURS[count(l.readings)]
+    if hour != next { return WrongStep! { code: code, why: f"next reading is at {next} hours" } }
+    if now < receivedAt + hour * 1h { return TooEarly! { code: code, hour: hour } }
+    String entry = f"{hour}h {finding}"
+    if organism != "" { entry = f"{entry}, {organism}" }
+    self.lines[i].readings = append(self.lines[i].readings, entry)
+    self.lines[i].technician = technician
+    self.lines[i].finding = finding
+    if organism != "" and l.organism == "" {
+        self.lines[i].organism = organism
+        Lab~>Positive { request: self.request, code: code, organism: organism, source: "laboratory", at: now }
+        for x in extra {
+            if not self.has(x.code) {
+                Line s = x
+                s.tube = l.tube
+                s.reflex = true
+                s.origin = code
+                self.lines = append(self.lines, s)
+            }
+        }
+    }
+    if hour == READ_HOURS[2] {
+        String org = self.lines[i].organism
+        if org != "" { self.lines[i].finding = f"{finding}, {org}" }
+        self._final(i)
+    } else {
+        self.lines[i].step = Step.PRELIMINARY
+    }
+}
+
+// The susceptibility of the grown organism: S, I, or R.
+$Result.sensitivity(TestCode code, String reading) {
+    Int i = self._line(code)
+    Line l = self.lines[i]
+    if l.method != Method.SENSITIVITY { return WrongStep! { code: code, why: "not a sensitivity test" } }
+    if l.step != Step.ORDERED { return WrongStep! { code: code, why: "already resulted" } }
+    if not contains(["S", "I", "R"], reading) { return WrongStep! { code: code, why: "reading is S, I, or R" } }
+    self.lines[i].finding = reading
+    self.lines[i].step = Step.RESULTED
+}
+
+$Result._histo(TestCode code) -> Int {
+    Int i = self._line(code)
+    if self.lines[i].method != Method.HISTOLOGY { return WrongStep! { code: code, why: "not histology" } }
+    if self.lines[i].histo.signed() { return WrongStep! { code: code, why: "already signed out" } }
+    return i
+}
+
+// The histology unit's work on the test's tissue (`histology::Work`).
+$Result.embedBlocks(TestCode code, Int blocks, Technician technician) {
+    Int i = self._histo(code)
+    self.lines[i].histo.embedBlocks(blocks, technician) handle histology::OutOfOrder! e => \
+        return WrongStep! { code: code, why: e.why }
+    self.lines[i].technician = technician
+}
+
+$Result.cut(TestCode code, Int slides, Technician technician) {
+    Int i = self._histo(code)
+    self.lines[i].histo.cut(slides, technician) handle histology::OutOfOrder! e => \
+        return WrongStep! { code: code, why: e.why }
+    self.lines[i].technician = technician
+}
+
+$Result.stain(TestCode code, String stain, Technician technician) {
+    Int i = self._histo(code)
+    self.lines[i].histo.stain(stain, technician) handle histology::OutOfOrder! e => \
+        return WrongStep! { code: code, why: e.why }
+    self.lines[i].technician = technician
+}
+
+$Result.examine(TestCode code, Pathologist pathologist, String[] further) {
+    Int i = self._histo(code)
+    self.lines[i].histo.examine(pathologist, further) handle histology::OutOfOrder! e => \
+        return WrongStep! { code: code, why: e.why }
+    self.lines[i].pathologist = pathologist
+}
+
+$Result.signOut(TestCode code, Pathologist pathologist, String diagnosis) {
+    Int i = self._histo(code)
+    self.lines[i].histo.signOut(pathologist, diagnosis) handle histology::OutOfOrder! e => \
+        return WrongStep! { code: code, why: e.why }
+    self.lines[i].pathologist = pathologist
+    self.lines[i].finding = diagnosis
+    self._final(i)
+}
+
+// `untilDue` is the time left until the call for a critical result is due.
+$Result.result(TestCode code, Decimal value, DateTime at, Duration untilDue) {
+    Int i = self._line(code)
+    Line l = self.lines[i]
+    if l.method != Method.ANALYSER { return WrongStep! { code: code, why: "not an analyser test" } }
+    if l.step != Step.ORDERED { return WrongStep! { code: code, why: "already resulted" } }
+    self.lines[i].value = value
+    self.lines[i].step = Step.RESULTED
+    if self.lines[i].critical() {
+        self.criticals = append(self.criticals, Critical { code: code, value: value, unit: l.unit,
+                                                           resultedAt: at, phonedAt: at })
+        self.unphoned += 1
+        Lab~>CallDue { result: self.id, code: code } after untilDue
+    }
+}
+
+$Result._critical(TestCode code) -> Int {
+    for i in range(count(self.criticals)) {
+        if self.criticals[i].code == code { return i }
+    }
+    return NotCritical! { code: code }
+}
+
+// Records the telephone call against the critical result, whatever the state
+// of the other tests. Returns whether it was within CALL_WITHIN.
+$Result.phoned(TestCode code, String caller, String spokeTo, DateTime at) -> Bool {
+    Int c = self._critical(code)
+    if self.criticals[c].phoned { return self.criticals[c].inTime }
+    self.criticals[c].phoned = true
+    self.criticals[c].caller = caller
+    self.criticals[c].spokeTo = spokeTo
+    self.criticals[c].phonedAt = at
+    self.criticals[c].inTime = at - self.criticals[c].resultedAt <= CALL_WITHIN
+    self.unphoned -= 1
+    return self.criticals[c].inTime
+}
+
+// The call deadline has passed: a result not yet phoned becomes overdue.
+$Result.callDue(TestCode code) -> Bool {
+    Int c = self._critical(code)
+    if self.criticals[c].phoned { return false }
+    self.criticals[c].overdue = true
+    return true
+}
+
+$Result._callText(TestCode code) -> String {
+    for c in self.criticals {
+        if c.code == code {
+            if c.phoned {
+                String when = c.inTime ? "within 15 min" : "late"
+                return f" CRITICAL, phoned by {c.caller} to {c.spokeTo} {when}"
+            }
+            return " CRITICAL, not yet phoned"
+        }
+    }
+    return ""
+}
+
+$Result.techReview(TestCode code, Technician technician) {
+    Int i = self._line(code)
+    if self.lines[i].step != Step.RESULTED { return WrongStep! { code: code, why: "no result to review" } }
+    self.lines[i].technician = technician
+    if self.lines[i].abnormal() {
+        self.lines[i].step = Step.PATHOLOGY
+    } else {
+        self._final(i)
+    }
+}
+
+$Result.pathReview(TestCode code, Pathologist pathologist) {
+    Int i = self._line(code)
+    if self.lines[i].step != Step.PATHOLOGY { return WrongStep! { code: code, why: "not awaiting a pathologist" } }
+    self.lines[i].pathologist = pathologist
+    self._final(i)
+}
+
+// The calls still to make.
+$Result.openCalls() -> Critical[] {
+    Critical[] out = []
+    for c in self.criticals { if not c.phoned { out = append(out, c) } }
+    return out
+}
+
+// What clinicians see of this tube while results arrive.
+$Result.status() -> String[] {
+    String[] out = []
+    for l in self.lines {
+        String call = self._callText(l.code)
+        if l.step == Step.REVIEWED and l.method != Method.ANALYSER {
+            String f = l.finding
+            out = append(out, f"  {l.code}: {f} final")
+        } else if l.step == Step.REVIEWED {
+            String flag = l.flag()
+            out = append(out, f"  {l.code}: {l.value} {l.unit} {flag}{call}")
+        } else if call != "" {
+            out = append(out, f"  {l.code}: {l.value} {l.unit} unvalidated{call}")
+        } else {
+            String p = l.progress()
+            out = append(out, f"  {l.code}: {p}")
+        }
+    }
+    return out
+}
+
+$Result.report() -> String[] {
+    String[] out = []
+    for l in self.lines { out = append(out, self._reportLine(l)) }
+    return out
+}
+
+$Result.reportLine(TestCode code) -> String { return self._reportLine(self.lines[self._line(code)]) }
+
+$Result.pending() -> String[] {
+    String[] out = []
+    for l in self.lines {
+        if l.step != Step.REVIEWED { out = append(out, f"{l.code}:{l.step}") }
+    }
+    return out
+}
+
+$Result._reportLine(Line l) -> String {
+    String by = l.technician
+    if l.pathologist != "" {
+        String p = l.pathologist
+        by = f"{by}, {p}"
+    }
+    if l.method != Method.ANALYSER {
+        String w = l.work()
+        if w != "" { w = f" [{w}]" }
+        return f"  {l.code} {l.name}: {l.finding}{w} ({by})"
+    }
+    String flag = l.flag()
+    String call = self._callText(l.code)
+    return f"  {l.code} {l.name}: {l.value} {l.unit} [{l.low}-{l.high}] {flag} ({by}){call}"
+}
+
+// A final result as the research record keeps it: method, organism (of the
+// culture, for a sensitivity), and result.
+$Result.researchItem(TestCode code) -> String[] {
+    Line l = self.lines[self._line(code)]
+    Organism organism = l.organism
+    if l.reflex and organism == "" { organism = self.lines[self._line(l.origin)].organism }
+    String result = l.finding
+    if l.method == Method.ANALYSER { result = f"{l.value} {l.unit}" }
+    return [f"{l.method}", organism, result]
+}
+
+// The tests whose results are final and were performed.
+$Result.finalCodes() -> TestCode[] {
+    TestCode[] out = []
+    for l in self.lines {
+        if l.step == Step.REVIEWED and l.gene != Gene.WITHDRAWN { out = append(out, l.code) }
+    }
+    return out
+}
+
+// A test is billed unless it was not performed (genetic consent withdrawn).
+$Result.billable(TestCode code) -> Bool { return self.lines[self._line(code)].gene != Gene.WITHDRAWN }

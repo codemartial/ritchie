@@ -112,6 +112,8 @@ type Entry struct {
 
 // Table is the declaration table of a source set.
 type Table struct {
+	Kernel bool
+
 	entries  map[Key]*Entry
 	builtins map[string]*Entry
 	modules  map[string]bool
@@ -143,7 +145,7 @@ func (t *Table) Lookup(module, name string) *Entry {
 	return nil
 }
 
-// Errors returns the error types that the program declares, without the built-in catalog errors, in no particular order.
+// Errors returns the error types that the program declares.
 func (t *Table) Errors() []Key {
 	var out []Key
 	for k, e := range t.entries {
@@ -154,10 +156,21 @@ func (t *Table) Errors() []Key {
 	return out
 }
 
+// Types returns the canonical type of each struct, event, and view of the table, in no particular order.
+func (t *Table) Types() []syntax.Type {
+	var out []syntax.Type
+	for k, e := range t.entries {
+		if e.Kind == StructKind || e.Kind == EventKind || e.Kind == ViewKind {
+			out = append(out, &syntax.Named{Module: k.Module, Name: k.Name})
+		}
+	}
+	return out
+}
+
 // Of returns the entry of a declaration node.
 func (t *Table) Of(decl syntax.Node) *Entry { return t.decls[decl] }
 
-// Type returns the canonical form of a type written in a declaration, which is resolved on demand while the table is collected, because the evaluation of a constant that a fixed array type writes as its length reads the declared types of the names that it uses.
+// Type returns the canonical form of a type written in a declaration.
 func (t *Table) Type(written syntax.Type) syntax.Type {
 	r, seen := t.types[written]
 	if !seen && written != nil && t.c.collecting && written.Where().File != nil {
@@ -220,7 +233,7 @@ func FieldsOf(d syntax.Node) []*syntax.Field {
 	return nil
 }
 
-// EventsOf returns the events of the stream that a canonical type denotes, in declaration order, and nil for any other type.
+// EventsOf returns the events of the stream that a canonical type denotes, in declaration order.
 func (t *Table) EventsOf(ty syntax.Type) []*Entry {
 	n, ok := ty.(*syntax.Named)
 	if !ok {
@@ -239,7 +252,7 @@ func (t *Table) EventsOf(ty syntax.Type) []*Entry {
 	return events
 }
 
-// EventOf returns the event of the stream that a canonical type denotes whose name a written type is without the name of the stream, and nil for any other pair of types.
+// EventOf returns the event of the stream that a canonical type denotes under a written type, or nil.
 func (t *Table) EventOf(stream, written syntax.Type) *Entry {
 	n, ok := written.(*syntax.Named)
 	if !ok || n.Module != "" || len(n.Args) > 0 {
@@ -262,9 +275,9 @@ func (e *Entry) Implicit() bool {
 	return e.Kind == ViewKind && entity
 }
 
-// Visible reports whether a declaration may be named from a module.
-func Visible(e *Entry, from string) bool {
-	return e.Module == from || public(e)
+// Visible reports whether a declaration may be named from a module, which every declaration of a kernel program may.
+func (t *Table) Visible(e *Entry, from string) bool {
+	return t.Kernel || e.Module == from || public(e)
 }
 
 // public reports whether a declaration may be named from every module.

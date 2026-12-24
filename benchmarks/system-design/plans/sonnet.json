@@ -1,0 +1,44 @@
+{
+  "name": "sonnet",
+  "problems": [
+    "P1",
+    "P2",
+    "P3",
+    "P4",
+    "P5"
+  ],
+  "languages": [
+    "ritchie",
+    "rust",
+    "typescript"
+  ],
+  "replicas": [
+    1,
+    2,
+    3
+  ],
+  "model": "sonnet",
+  "coder": {
+    "budgetUSD": {
+      "ritchie": 2.32,
+      "rust": 2.11,
+      "typescript": 2.11
+    },
+    "maxTurns": 80,
+    "wallMinutes": 45,
+    "effort": "medium"
+  },
+  "judge": {
+    "model": "opus",
+    "effort": "high",
+    "runs": 1,
+    "wallMinutes": 30,
+    "extraFraction": 0.3333
+  },
+  "coderSlots": 6,
+  "judgeSlots": 4,
+  "stopAfterStage": -1,
+  "system": {
+    "ritchie": "{SKILL}/SKILL.md"
+  }
+}

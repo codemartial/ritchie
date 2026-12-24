@@ -56,18 +56,17 @@ of that commit.
   event carries. Its methods `credit` and `debit` take a ledger event as
   their parameter, written with its stream as `Ledger~>Credited`.
 - `@Statements {}` declares a service. `@Statements.post(e) <~ Ledger` is
-  a reactor, a service method that the runtime calls once for each event
+  a consumer, a service method that the runtime calls once for each event
   of the stream. Its parameter has no type, so it receives every event,
   and `match e` selects the arm of the event. An arm names the event
   without its stream, as `case Opened o`. The compiler requires an arm
   for every event of the stream or an `any` arm.
 - `create $Statement { ... }` stores a new instance, and
   `$Statement[wallet: c.wallet]` looks an instance up by a unique field.
-  An activation of a reactor keeps its identity over every attempt, so
-  an attempt after a failure finds the stored results of the creations
-  and calls of the earlier attempt and adds no line twice.
+  The runtime executes a consumer once for each event, so no line is
+  added twice.
 - `@Receipts.record(Paid p) <~ Payments` receives only `Paid`.
-  `@Mail->tell(...)` sends a message: the reactor continues when the
+  `@Mail->tell(...)` sends a message: the consumer continues when the
   message is queued on the channel of `@Mail`, and it receives no
   result. Each
   note is a `$Note` of its own, which `@Mail.tell` creates.
@@ -109,7 +108,7 @@ snapshot and returns rows of a projection.
 - `play` is the scenario of the first run. `handle` after a statement
   receives the errors of that statement, and the arm prints the `Short!`
   value of the refused payment.
-- The reactors and the messages work after the calls of `play` return,
+- The consumers and the messages work after the calls of `play` return,
   so `main` waits until `settled` holds before it prints. `lag` counts
   the events that a consumer has not settled, and a query call outside a
   `for` loop returns its rows as an array, which `count` measures. The

@@ -16,7 +16,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// TypeOf types an expression that must yield one value, under the expected type of its position, and attaches and returns its type, or nil after reporting.
+// TypeOf types an expression that must yield one value and returns its type, or nil after reporting.
 func (c *checker) TypeOf(x syntax.Expr, sc *scope, r *routine, want syntax.Type) syntax.Type {
 	var wants []syntax.Type
 	if want != nil {
@@ -33,8 +33,74 @@ func (c *checker) TypeOf(x syntax.Expr, sc *scope, r *routine, want syntax.Type)
 	return c.attach(x, types[0])
 }
 
-// results types an expression in a position that accepts its arity, returning its result types and whether they are valid, where a position that requires a future gives the expression the context of the type that the future holds, because a value of that type stands there.
+// results types a root expression in a position that accepts its arity.
 func (c *checker) results(x syntax.Expr, sc *scope, r *routine, want []syntax.Type) ([]syntax.Type, bool) {
+	return c.root(want, func() ([]syntax.Type, bool) { return c.infer(x, sc, r, want) })
+}
+
+// root types a root expression through f and fixes the literal types that f leaves unfixed.
+func (c *checker) root(want []syntax.Type, f func() ([]syntax.Type, bool)) ([]syntax.Type, bool) {
+	mark, ints, thin := len(c.pending), c.ints, c.thin
+	c.ints, c.thin = nil, false
+	types, ok := f()
+	types = c.fix(mark, types, want)
+	if c.thin {
+		for _, x := range c.ints {
+			c.p.wide[x] = true
+		}
+	}
+	c.ints, c.thin = ints, thin
+	return types, ok
+}
+
+// inferOne types an operand that must yield one value, whose literal types may stay unfixed.
+func (c *checker) inferOne(x syntax.Expr, sc *scope, r *routine, want syntax.Type) syntax.Type {
+	var wants []syntax.Type
+	if want != nil {
+		wants = []syntax.Type{want}
+	}
+	types, ok := c.infer(x, sc, r, wants)
+	if !ok {
+		return nil
+	}
+	if len(types) != 1 {
+		c.faultAt(x, diagnostics.ExpressionArity, fmt.Sprintf("the expression yields %d values where one is required", len(types)))
+		return nil
+	}
+	return types[0]
+}
+
+// complete attaches the type of an expression and folds it, once its literal types are fixed.
+func (c *checker) complete(x syntax.Expr, t syntax.Type, mark int, sc *scope, r *routine) {
+	c.attach(x, t)
+	switch {
+	case isOpen(t):
+	case c.holdsNarrow(t):
+		c.thin = true
+	case Same(unwrap(c.plain(t)), intType):
+		c.ints = append(c.ints, x)
+	}
+	if len(c.pending) == mark && !isOpen(t) {
+		c.fold(x, sc, r)
+		return
+	}
+	n := len(c.faults)
+	c.after(func() {
+		if _, lit := x.(*syntax.Lit); !lit && !negated(x) {
+			c.attach(x, prune(t))
+		}
+		if len(c.faults) == n {
+			c.fold(x, sc, r)
+		}
+	})
+}
+
+// infer types an expression in a position that accepts its arity, returning its result types.
+func (c *checker) infer(x syntax.Expr, sc *scope, r *routine, want []syntax.Type) ([]syntax.Type, bool) {
+	mark := len(c.pending)
+	if slices.ContainsFunc(want, isOpen) && !empty(x) {
+		want = nil
+	}
 	var one syntax.Type
 	if len(want) == 1 {
 		one = want[0]
@@ -47,15 +113,13 @@ func (c *checker) results(x syntax.Expr, sc *scope, r *routine, want []syntax.Ty
 	case *syntax.Call:
 		results, ok := c.call(x, sc, r, want)
 		if ok && len(results) == 1 {
-			c.attach(x, results[0])
-			c.fold(x, sc, r)
+			c.complete(x, results[0], mark, sc, r)
 		}
 		return results, ok
 	case *syntax.MethodCall:
 		results, ok := c.methodCall(x, sc, r)
 		if ok && len(results) == 1 {
-			c.attach(x, results[0])
-			c.fold(x, sc, r)
+			c.complete(x, results[0], mark, sc, r)
 		}
 		return results, ok
 	case *syntax.ServiceCall:
@@ -100,8 +164,7 @@ func (c *checker) results(x syntax.Expr, sc *scope, r *routine, want []syntax.Ty
 	if t == nil {
 		return nil, false
 	}
-	c.attach(x, t)
-	c.fold(x, sc, r)
+	c.complete(x, t, mark, sc, r)
 	return []syntax.Type{t}, true
 }
 
@@ -122,6 +185,9 @@ func (c *checker) fold(x syntax.Expr, sc *scope, r *routine) {
 func (c *checker) single(x syntax.Expr, sc *scope, r *routine, want syntax.Type) syntax.Type {
 	switch x := x.(type) {
 	case *syntax.Lit:
+		if len(literalTypes[x.Kind]) > 1 {
+			return c.unfixed(x, x, false)
+		}
 		return c.literal(x, want)
 	case *syntax.Name:
 		return c.name(x, sc, r)
@@ -192,7 +258,7 @@ func isNoneLit(x syntax.Expr) bool {
 	return ok && lit.Kind == syntax.KwNone
 }
 
-// contextual reports whether an expression takes its type from its context before anything else: a numeric literal, a negated one, none, and the empty collections.
+// contextual reports whether an expression takes its type from its context before anything else.
 func contextual(x syntax.Expr) bool {
 	switch x := x.(type) {
 	case *syntax.Lit:
@@ -207,20 +273,6 @@ func contextual(x syntax.Expr) bool {
 	return false
 }
 
-// deferred reports whether an operand is typed after the operands that have a type of their own, under the type of the operand beside it: an expression that takes its type from its context, an arithmetic operator over such operands, and a conditional whose two values are such operands, so that the context distributes through them to each literal.
-func deferred(x syntax.Expr) bool {
-	switch x := x.(type) {
-	case *syntax.Prim:
-		switch x.Op {
-		case "+", "-", "*", "/", "%":
-			return !slices.ContainsFunc(x.Args, func(a syntax.Expr) bool { return !deferred(a) })
-		}
-	case *syntax.Ternary:
-		return deferred(x.Then) && deferred(x.Else)
-	}
-	return contextual(x)
-}
-
 var integerBounds = map[string][2]*big.Int{
 	"Int8":   {big.NewInt(-128), big.NewInt(127)},
 	"Int16":  {big.NewInt(-32768), big.NewInt(32767)},
@@ -230,12 +282,12 @@ var integerBounds = map[string][2]*big.Int{
 	"BitSet": {big.NewInt(0), new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 64), big.NewInt(1))},
 }
 
-// literal types a literal under the type of its position: an integer literal takes the integer type the context requires, a fractional literal Decimal where required, and none its nullable context.
+// literal types a literal under the type of its position.
 func (c *checker) literal(x *syntax.Lit, want syntax.Type) syntax.Type {
 	return c.literalValue(x, x, false, want)
 }
 
-// literalValue types a literal, possibly negated, checking an integer against the range of its context type, where a context that is a distinct type of any module types the literal under the type that is not distinct under it, and a literal that has that type takes the distinct type.
+// literalValue types a literal, possibly negated, checking an integer against the range of its context type.
 func (c *checker) literalValue(at syntax.Expr, x *syntax.Lit, negative bool, want syntax.Type) syntax.Type {
 	if whole := unwrap(want); c.distinct(whole) != nil && x.Kind != syntax.KwNone {
 		under := c.plain(whole)
@@ -248,6 +300,12 @@ func (c *checker) literalValue(at syntax.Expr, x *syntax.Lit, negative bool, wan
 	name := builtinName(unwrap(want))
 	switch x.Kind {
 	case syntax.IntLit:
+		if name == "Decimal" {
+			if digits := strings.TrimRight(x.Canonical(), "0"); len(digits) > 34 {
+				c.faultAt(at, diagnostics.ConstantOutOfRange, fmt.Sprintf("the constant %s has more digits than Decimal holds", x.Text))
+			}
+			return decimalType
+		}
 		bounds, integer := integerBounds[name]
 		if !integer {
 			name, bounds = "Int", integerBounds["Int"]
@@ -268,25 +326,14 @@ func (c *checker) literalValue(at syntax.Expr, x *syntax.Lit, negative bool, wan
 			c.faultAt(at, diagnostics.ConstantOutOfRange, fmt.Sprintf("the constant %s is out of range for Float", x.Text))
 		}
 		return floatType
-	case syntax.StringLit, syntax.RawStringLit:
-		return stringType
-	case syntax.BytesLit, syntax.RawBytesLit:
-		return bytesType
-	case syntax.DurationLit:
-		return named("Duration")
-	case syntax.DateLit:
-		return named("Date")
-	case syntax.TimeLit:
-		return named("Time")
-	case syntax.DateTimeLit:
-		return named("DateTime")
-	case syntax.KwTrue, syntax.KwFalse:
-		return boolType
 	case syntax.KwNone:
 		if _, ok := want.(*syntax.Nullable); ok {
 			return want
 		}
 		return noneType
+	}
+	if of := literalTypes[x.Kind]; len(of) == 1 {
+		return of[0]
 	}
 	panic(fmt.Sprintf("check: unexpected literal kind %v", x.Kind))
 }
@@ -321,7 +368,7 @@ func (c *checker) name(x *syntax.Name, sc *scope, r *routine) syntax.Type {
 			c.faultName(x, x.Start+len(x.Module), x.Name, diagnostics.ModuleUnknownMember, fmt.Sprintf("module %s declares no %s", x.Module, x.Name))
 			return nil
 		}
-		if !resolve.Visible(e, r.module) {
+		if !t.Visible(e, r.module) {
 			c.faultName(x, x.Start+len(x.Module), x.Name, diagnostics.ModuleUnpublished, fmt.Sprintf("module %s does not publish %s", x.Module, x.Name))
 			return nil
 		}
@@ -354,13 +401,13 @@ func (c *checker) read(x *syntax.Name, b *binding, r *routine) syntax.Type {
 		c.record(x, b.value)
 		return b.typ
 	}
-	if !b.param && r.facts != nil && !r.facts.assigned[b] {
-		c.reportAt(x, diagnostics.VariableUseBeforeAssign, diagnostics.Code(x.Name)+" cannot be read while unassigned")
+	if !b.param && r.facts != nil && r.facts.live && !r.facts.assigned[b] {
+		c.reportAt(x, diagnostics.VariableUseBeforeAssign, diagnostics.Code(sourceName(x))+" cannot be read while unassigned")
 	}
 	return c.narrowed(x, b.typ, r)
 }
 
-// narrowed types a read of a path at the value type of its nullable type where the path is present, and at its declared type elsewhere, recording the narrowing anew at every walk, because a loop body is walked again until its facts are stable.
+// narrowed types a read of a path at the value type of its nullable type where the path is present.
 func (c *checker) narrowed(x syntax.Expr, t syntax.Type, r *routine) syntax.Type {
 	if _, nullable := t.(*syntax.Nullable); nullable && r.facts != nil && r.facts.present[c.pathOf(x)] {
 		c.p.narrowed[x] = true
@@ -370,7 +417,7 @@ func (c *checker) narrowed(x syntax.Expr, t syntax.Type, r *routine) syntax.Type
 	return t
 }
 
-// whole types a path that a presence test reads at its declared nullable type, because the test reads the presence of the path and not its value.
+// whole types a path that a presence test reads at its declared nullable type.
 func (c *checker) whole(x syntax.Expr, t syntax.Type) syntax.Type {
 	if !c.p.narrowed[x] {
 		return t
@@ -394,7 +441,7 @@ func (c *checker) typeMember(x *syntax.Name, r *routine) syntax.Type {
 	if e != nil && e.Kind == resolve.EnumKind {
 		for _, m := range e.Decl.(*syntax.Enum).Members {
 			if m.Name == x.Name {
-				if e.Module != r.module {
+				if e.Module != r.module && !c.kernel {
 					c.faultName(x, x.Owner.Where().End, x.Name, diagnostics.ModuleUnpublished, "enum members are reachable only in the declaring module")
 				}
 				c.p.constant[x] = &syntax.Name{Origin: x.Origin, Owner: named, Name: x.Name}
@@ -441,13 +488,7 @@ func (c *checker) resolveType(ty syntax.Type, module string) syntax.Type {
 func (c *checker) prim(x *syntax.Prim, sc *scope, r *routine, want syntax.Type) syntax.Type {
 	if x.Op == "-" && len(x.Args) == 1 {
 		if lit, ok := x.Args[0].(*syntax.Lit); ok && (lit.Kind == syntax.IntLit || lit.Kind == syntax.FloatLit) {
-			n := len(c.faults)
-			t := c.literalValue(x, lit, true, want)
-			c.attach(lit, t)
-			if len(c.faults) > n {
-				c.p.constant[x] = nil
-			}
-			return t
+			return c.unfixed(x, lit, true)
 		}
 	}
 	ctx := want
@@ -464,9 +505,25 @@ func (c *checker) prim(x *syntax.Prim, sc *scope, r *routine, want syntax.Type) 
 		for i, a := range x.Args {
 			types[i] = c.whole(a, types[i])
 		}
+		for i, a := range x.Args {
+			if t, ok := types[1-i].(*syntax.Nullable); ok && isNoneLit(a) {
+				types[i] = c.attach(a, t)
+			}
+		}
 	}
+	c.beside(types)
+	if results, open := c.openResults(builtin.Lookup(builtin.Operator, x.Op), types, want); open {
+		c.after(func() { c.primRow(x, pruned(types), test, r, want) })
+		return results[0]
+	}
+	return c.primRow(x, pruned(types), test, r, want)
+}
+
+// primRow selects the row of an operator under fixed operand types.
+func (c *checker) primRow(x *syntax.Prim, types []syntax.Type, test bool, r *routine, want syntax.Type) syntax.Type {
 	shown := types
 	types, whole := c.erased(types, r)
+	types = compared(x.Op, types)
 	row, bind, at := c.selectRow(builtin.Operator, x.Op, types)
 	if row == nil {
 		if at >= 0 {
@@ -474,9 +531,10 @@ func (c *checker) prim(x *syntax.Prim, sc *scope, r *routine, want syntax.Type) 
 		}
 		return nil
 	}
+	types = pruned(types)
 	if x.Op == "==" || x.Op == "!=" {
 		for i, t := range types {
-			if !comparable(t) {
+			if !test && !comparable(t) {
 				c.operatorFault(x, x.Op, shown, r)
 				return nil
 			}
@@ -492,7 +550,31 @@ func (c *checker) prim(x *syntax.Prim, sc *scope, r *routine, want syntax.Type) 
 	return c.restored(x.Op, instantiate(row.Results[0], bind, want), types, whole)
 }
 
-// laterEquality reports at a node, and returns true, when the equality of a type is the structural equality of structs or of nested collections, which is not available yet.
+// compared returns the operand types under which a comparison is selected.
+func compared(op string, types []syntax.Type) []syntax.Type {
+	switch op {
+	case "==", "!=", "<", ">", "<=", ">=":
+	default:
+		return types
+	}
+	if len(types) != 2 || types[0] == nil || types[1] == nil || Same(types[0], types[1]) {
+		return types
+	}
+	loose := func(t syntax.Type) syntax.Type {
+		if n, ok := t.(*syntax.Nullable); ok {
+			return nullable(dynamic(n.Elem))
+		}
+		return dynamic(t)
+	}
+	for _, t := range types {
+		if _, ok := unwrap(t).(*syntax.Array); !ok {
+			return types
+		}
+	}
+	return []syntax.Type{loose(types[0]), loose(types[1])}
+}
+
+// laterEquality reports at a node, and returns true.
 func (c *checker) laterEquality(at syntax.Node, t syntax.Type) bool {
 	if !c.structural(t, false) {
 		return false
@@ -536,7 +618,7 @@ func (c *checker) operatorFault(x syntax.Node, op string, types []syntax.Type, r
 	c.fault(x.Where(), start, end, diagnostics.OperatorInvalidOperands, message)
 }
 
-// absence describes why a nullable path is not present at a use: the origin that the flow facts record for its removal, or that no test, early exit, or store establishes it on every path, and nothing for an expression that is not a path.
+// absence describes why a nullable path is not present at a use.
 func (c *checker) absence(x syntax.Expr, r *routine) string {
 	p := c.pathOf(x)
 	switch {
@@ -563,7 +645,7 @@ func operandsOf(x syntax.Node) []syntax.Expr {
 	return nil
 }
 
-// opSpan locates the operator text of an operator expression: before the operand of a prefix form, between the operands otherwise.
+// opSpan locates the operator text of an operator expression.
 func (c *checker) opSpan(x syntax.Node, op string) (int, int) {
 	o := x.Where()
 	operands := operandsOf(x)
@@ -577,12 +659,12 @@ func (c *checker) opSpan(x syntax.Node, op string) (int, int) {
 	return o.Start, o.End
 }
 
-// operands types the operands of an operator or built-in: every operand that has a type of its own first, then each contextual literal under the type beside it or the type of the position.
+// operands types the operands of an operator or built-in.
 func (c *checker) operands(args []syntax.Expr, sc *scope, r *routine, ctx syntax.Type) ([]syntax.Type, bool) {
 	return c.operandsUnder(args, sc, r, ctx, nil)
 }
 
-// operandsUnder types operands as operands does, where params, given the types of the operands that are typed so far, returns the type each position requires, and an operand at a position with a required type is typed under that type.
+// operandsUnder types operands as operands does.
 func (c *checker) operandsUnder(args []syntax.Expr, sc *scope, r *routine, ctx syntax.Type, params func([]syntax.Type) []syntax.Type) ([]syntax.Type, bool) {
 	types := make([]syntax.Type, len(args))
 	ok := true
@@ -592,14 +674,16 @@ func (c *checker) operandsUnder(args []syntax.Expr, sc *scope, r *routine, ctx s
 		required = params(types)
 	}
 	for i, a := range args {
-		if deferred(a) {
+		if empty(a) {
 			continue
 		}
 		want := ctx
 		if required != nil && required[i] != nil {
-			want = required[i]
+			types[i] = c.TypeOf(a, sc, r, required[i])
+		} else {
+			types[i] = c.inferOne(a, sc, r, want)
 		}
-		if types[i] = c.TypeOf(a, sc, r, want); types[i] == nil {
+		if types[i] == nil {
 			ok = false
 		} else if sibling == nil {
 			sibling = types[i]
@@ -610,7 +694,7 @@ func (c *checker) operandsUnder(args []syntax.Expr, sc *scope, r *routine, ctx s
 		required = params(types)
 	}
 	for i, a := range args {
-		if !deferred(a) {
+		if !empty(a) {
 			continue
 		}
 		want := ctx
@@ -620,7 +704,7 @@ func (c *checker) operandsUnder(args []syntax.Expr, sc *scope, r *routine, ctx s
 		case sibling != nil:
 			want = sibling
 		}
-		if types[i] = c.TypeOf(a, sc, r, want); types[i] == nil {
+		if types[i] = c.inferOne(a, sc, r, want); types[i] == nil {
 			ok = false
 		} else if sibling == nil && !isNone(types[i]) {
 			sibling = types[i]
@@ -655,7 +739,7 @@ func (c *checker) format(x *syntax.Format, sc *scope, r *routine) syntax.Type {
 	return stringType
 }
 
-// closure types a function literal: its parameter types come from a function-typed position or are written, and its body is a routine of its own.
+// closure types a function literal, whose body is a routine of its own.
 func (c *checker) closure(x *syntax.Closure, sc *scope, r *routine, want syntax.Type) syntax.Type {
 	pin, _ := want.(*syntax.FuncType)
 	if pin != nil && len(pin.Params) != len(x.Params) {
@@ -704,7 +788,7 @@ func (c *checker) closure(x *syntax.Closure, sc *scope, r *routine, want syntax.
 		facts := newFlow()
 		if r.facts != nil {
 			facts = r.facts.copy()
-			facts.enclosed(where(x))
+			facts.enclosed(x.Params)
 		}
 		inner.facts = &facts
 		t := c.TypeOf(x.Expr, body, inner, want)
@@ -730,7 +814,7 @@ func (c *checker) closure(x *syntax.Closure, sc *scope, r *routine, want syntax.
 	start := newFlow()
 	if r.facts != nil {
 		start = r.facts.copy()
-		start.enclosed(where(x))
+		start.enclosed(x.Params)
 	}
 	c.body(x.Body, body, inner, start)
 	return ft
@@ -741,12 +825,12 @@ func (c *checker) mismatch(x syntax.Expr, got, want syntax.Type) {
 	c.faultAt(x, diagnostics.TypeMismatch, fmt.Sprintf("a value of type %s cannot stand where %s is required", show(got), show(want)))
 }
 
-// assign types an expression under the type its position requires and checks that its value is assignable, returning the type of the value or nil.
+// assign types an expression under the type its position requires and checks that its value is assignable.
 func (c *checker) assign(x syntax.Expr, sc *scope, r *routine, want syntax.Type) syntax.Type {
 	return c.assignAt(x, sc, r, want, false)
 }
 
-// assignAt is assign for a position that is or is not a parameter of a service method, where an entity stands for its identity.
+// assignAt is assign for a position that is or is not a parameter of a service method.
 func (c *checker) assignAt(x syntax.Expr, sc *scope, r *routine, want syntax.Type, boundary bool) syntax.Type {
 	t := c.TypeOf(x, sc, r, want)
 	if t == nil {
@@ -766,7 +850,7 @@ func (c *checker) assignAt(x syntax.Expr, sc *scope, r *routine, want syntax.Typ
 	return t
 }
 
-// identifies reports whether a type is an entity type whose identity type is the required one, where a required nullable identity admits the entity type and its nullable form, and where a parameter and a result of a service method admit such a value, because the identity of an instance is what crosses the boundary of a service.
+// identifies reports whether a type is an entity type whose identity type is the required one.
 func (c *checker) identifies(t, want syntax.Type) bool {
 	if n, ok := want.(*syntax.Nullable); ok {
 		t, want = unwrap(t), n.Elem
@@ -780,7 +864,7 @@ func (c *checker) identifies(t, want syntax.Type) bool {
 	return e != nil && e.Kind == resolve.EntityKind && !e.Identity
 }
 
-// represents reports whether a value stands where another type is required because one of the two types is a distinct type that the module of the routine declares and the other is its representation, which is how a module makes the values of its distinct types and reads them back, where a required nullable type admits what its element admits.
+// represents reports whether a value stands where a distinct type or its representation is required.
 func (c *checker) represents(t, want syntax.Type, r *routine) bool {
 	if n, ok := want.(*syntax.Nullable); ok {
 		t, want = unwrap(t), n.Elem
@@ -792,7 +876,7 @@ func (c *checker) represents(t, want syntax.Type, r *routine) bool {
 	return over(t, want) || over(want, t)
 }
 
-// representation returns the representation of a distinct type that the module of the routine declares, which for the identity of an entity of that module is UUId, or nil for any other type.
+// representation returns the representation of a distinct type that the module of the routine declares.
 func (c *checker) representation(t syntax.Type, r *routine) syntax.Type {
 	n, ok := t.(*syntax.Named)
 	if !ok || r == nil || n.Module != r.module {
@@ -829,7 +913,7 @@ func (c *checker) distinct(t syntax.Type) syntax.Type {
 	return c.p.Table.Type(d.Repr)
 }
 
-// plain returns a type with the distinct types at its top replaced by the type under them that is not distinct, keeping its nullability, which is the type whose constants the evaluator holds.
+// plain returns a type with the distinct types at its top replaced by the type under them that is not distinct.
 func (c *checker) plain(t syntax.Type) syntax.Type {
 	under := unwrap(t)
 	for repr := c.distinct(under); repr != nil; repr = c.distinct(under) {
@@ -841,7 +925,7 @@ func (c *checker) plain(t syntax.Type) syntax.Type {
 	return under
 }
 
-// erased returns the operand types under which an operator is selected and the distinct type of its operands, or the given types and nil: where an operand has a distinct type, an operand of its representation beside it takes the distinct type inside the declaring module, and when every operand then has that distinct type, each takes the type under it that is not distinct and keeps its nullability, so that the operators of the representation apply to the distinct type.
+// erased returns the operand types under which an operator is selected and the distinct type of its operands.
 func (c *checker) erased(types []syntax.Type, r *routine) ([]syntax.Type, syntax.Type) {
 	var whole syntax.Type
 	for _, t := range types {
@@ -871,7 +955,7 @@ func (c *checker) erased(types []syntax.Type, r *routine) ([]syntax.Type, syntax
 	return out, whole
 }
 
-// restored returns the result type of an operator whose operands had the distinct type whole and were selected under the erased types: the result as it is for a comparison, the distinct type where another operator gives the type of its operands, and the result as it is otherwise.
+// restored returns the result type of an operator whose operands had a distinct type.
 func (c *checker) restored(op string, result syntax.Type, erased []syntax.Type, whole syntax.Type) syntax.Type {
 	switch op {
 	case "==", "!=", "<", ">", "<=", ">=":
@@ -889,7 +973,7 @@ func (c *checker) restored(op string, result syntax.Type, erased []syntax.Type, 
 	return result
 }
 
-// fixedConstant reports whether a constant expression's value has the cardinality that every fixed length of a required array type states, so that its dynamic array type stands where the fixed one is required.
+// fixedConstant reports whether a constant's value has the cardinality that a required fixed array type states.
 func (c *checker) fixedConstant(x syntax.Expr, t, want syntax.Type) bool {
 	if k := c.p.collections[x]; k != nil {
 		return k.v.cardinal(want) && Assignable(dynamic(t), dynamic(want))
@@ -936,7 +1020,7 @@ func dynamic(t syntax.Type) syntax.Type {
 	return t
 }
 
-// arrayLit types an array literal from its context or its first element, checking every element against the element type and a fixed context against the count.
+// arrayLit types an array literal from its context or its first element.
 func (c *checker) arrayLit(x *syntax.ArrayLit, sc *scope, r *routine, want syntax.Type) syntax.Type {
 	array, _ := unwrap(want).(*syntax.Array)
 	if len(x.Elems) == 0 {
@@ -950,34 +1034,15 @@ func (c *checker) arrayLit(x *syntax.ArrayLit, sc *scope, r *routine, want synta
 		}
 		return array
 	}
-	var elem syntax.Type
+	col := column{xs: x.Elems}
 	if array != nil {
-		elem = array.Elem
+		col.elem = array.Elem
 	}
-	ok := true
-	for _, e := range x.Elems {
-		var t syntax.Type
-		if elem != nil {
-			t = c.assign(e, sc, r, elem)
-		} else {
-			t = c.TypeOf(e, sc, r, nil)
-		}
-		if t == nil {
-			ok = false
-			continue
-		}
-		if elem == nil {
-			elem = t
-		} else if array == nil {
-			if j, joined := join(elem, t); joined {
-				elem = j
-			} else {
-				c.mismatch(e, t, elem)
-				ok = false
-			}
-		}
+	for i := range x.Elems {
+		c.entry(&col, i, sc, r)
 	}
-	if !ok {
+	elem := c.share(&col, sc, r)
+	if elem == nil {
 		return nil
 	}
 	if array != nil {
@@ -1000,37 +1065,31 @@ func (c *checker) dictLit(x *syntax.DictLit, sc *scope, r *routine, want syntax.
 		}
 		return dict
 	}
-	var key, value syntax.Type
-	if dict != nil {
-		key, value = dict.Key, dict.Value
-	}
-	ok := true
+	var keys, values column
 	for _, e := range x.Entries {
-		var k, v syntax.Type
-		if key != nil {
-			k = c.assign(e.Key, sc, r, key)
-		} else {
-			k = c.TypeOf(e.Key, sc, r, nil)
-		}
-		if value != nil {
-			v = c.assign(e.Value, sc, r, value)
-		} else {
-			v = c.TypeOf(e.Value, sc, r, nil)
-		}
-		if k == nil || v == nil {
-			ok = false
-			continue
-		}
-		if key == nil {
-			key, value = k, v
-		}
+		keys.xs, values.xs = append(keys.xs, e.Key), append(values.xs, e.Value)
 	}
-	if !ok {
+	if dict != nil {
+		keys.elem, values.elem = dict.Key, dict.Value
+	}
+	for i := range x.Entries {
+		c.entry(&keys, i, sc, r)
+		c.entry(&values, i, sc, r)
+	}
+	key, value := c.share(&keys, sc, r), c.share(&values, sc, r)
+	if key == nil || value == nil {
 		return nil
 	}
-	if dict == nil && !c.p.Table.ValidKey(key) {
-		c.faultAt(x, diagnostics.TypeInvalidKey, fmt.Sprintf("%s is not a dictionary key type", diagnostics.Code(show(key))))
-		return nil
+	if dict == nil {
+		n := len(c.faults)
+		c.whenFixed(key, func(key syntax.Type) {
+			if !c.p.Table.ValidKey(key) {
+				c.faultAt(x, diagnostics.TypeInvalidKey, fmt.Sprintf("%s is not a dictionary key type", diagnostics.Code(show(key))))
+			}
+		})
+		if len(c.faults) > n {
+			return nil
+		}
 	}
 	return &syntax.Dict{Key: key, Value: value}
 }
@@ -1090,7 +1149,7 @@ func (c *checker) field(x *syntax.FieldRead, recv syntax.Type, r *routine) synta
 	if e.Identity {
 		fields = nil
 	}
-	if e.Kind == resolve.EntityKind && !e.Identity && x.Name == "id" && !slices.ContainsFunc(fields, func(f *syntax.Field) bool { return f.Name == "id" }) {
+	if e.Kind == resolve.EntityKind && !e.Identity && x.Name == "id" {
 		return &syntax.Named{Module: e.Module, Name: e.Name + "#"}
 	}
 	for _, f := range fields {
@@ -1132,9 +1191,9 @@ func (c *checker) pathOf(x syntax.Expr) string {
 	return ""
 }
 
-// indexRead types an element read of an array or a dictionary, and rejects a constant array index that no sequence admits, because the reference makes such an index invalid and a compile-time rejection is preferred wherever the compiler can decide it.
+// indexRead types an element read and rejects a constant array index that no sequence admits.
 func (c *checker) indexRead(x *syntax.IndexRead, sc *scope, r *routine) syntax.Type {
-	recv := c.TypeOf(x.X, sc, r, nil)
+	recv := c.inferOne(x.X, sc, r, nil)
 	if recv == nil {
 		return nil
 	}
@@ -1144,14 +1203,26 @@ func (c *checker) indexRead(x *syntax.IndexRead, sc *scope, r *routine) syntax.T
 		if index == nil || !c.admitsIndex(x.Index, t, sc, r) {
 			return nil
 		}
-		c.p.callees[x] = &callee{kind: syntax.BuiltinFunction, op: c.indexed("[]", t, index)}
+		c.whenFixed(t, func(t syntax.Type) {
+			c.p.callees[x] = &callee{kind: syntax.BuiltinFunction, op: c.indexed("[]", t, index)}
+		})
 		return t.Elem
 	case *syntax.Dict:
-		key := c.assign(x.Index, sc, r, t.Key)
+		var key syntax.Type
+		if !isOpen(t.Key) {
+			key = c.assign(x.Index, sc, r, t.Key)
+		} else if key = c.inferOne(x.Index, sc, r, nil); key != nil {
+			if _, ok := c.try(t.Key, key); !ok {
+				c.mismatch(x.Index, key, t.Key)
+				return nil
+			}
+		}
 		if key == nil {
 			return nil
 		}
-		c.p.callees[x] = &callee{kind: syntax.BuiltinFunction, op: c.indexed("[]", t, key)}
+		c.whenFixed(t, func(t syntax.Type) {
+			c.p.callees[x] = &callee{kind: syntax.BuiltinFunction, op: c.indexed("[]", t, prune(key))}
+		})
 		return t.Value
 	case *syntax.Nullable:
 		message := fmt.Sprintf("a value of type %s can be indexed only after its absence is resolved", show(recv))
@@ -1165,7 +1236,7 @@ func (c *checker) indexRead(x *syntax.IndexRead, sc *scope, r *routine) syntax.T
 	return nil
 }
 
-// admitsIndex reports whether an array admits a constant index and reports one it does not admit as out of range, where an index that is not constant is admitted and checked at run time.
+// admitsIndex reports whether an array admits a constant index and reports one it does not admit as out of range.
 func (c *checker) admitsIndex(index syntax.Expr, t *syntax.Array, sc *scope, r *routine) bool {
 	n, ok := c.constantInt(index, sc, r)
 	if !ok {
@@ -1182,9 +1253,9 @@ func (c *checker) admitsIndex(index syntax.Expr, t *syntax.Array, sc *scope, r *
 	return true
 }
 
-// slice types a slice of an array, a string, or a byte array, and rejects a constant bound that no sequence admits, because the reference makes such a bound invalid and a compile-time rejection is preferred wherever the compiler can decide it.
+// slice types a slice of an array, a string, or a byte array, and rejects a constant bound that no sequence admits.
 func (c *checker) slice(x *syntax.Slice, sc *scope, r *routine) syntax.Type {
-	recv := c.TypeOf(x.X, sc, r, nil)
+	recv := c.inferOne(x.X, sc, r, nil)
 	if recv == nil {
 		return nil
 	}
@@ -1223,8 +1294,10 @@ func (c *checker) slice(x *syntax.Slice, sc *scope, r *routine) syntax.Type {
 				}
 			}
 		}
-		bind := map[string]syntax.Type{"T": t.Elem, "[N": t}
-		c.p.callees[x] = &callee{kind: syntax.BuiltinFunction, op: c.resolved(builtin.Lookup(builtin.Operator, "[:]")[0], bind, types)}
+		c.whenFixed(t, func(t syntax.Type) {
+			bind := map[string]syntax.Type{"T": t.(*syntax.Array).Elem, "[N": t}
+			c.p.callees[x] = &callee{kind: syntax.BuiltinFunction, op: c.resolved(builtin.Lookup(builtin.Operator, "[:]")[0], bind, pruned(types))}
+		})
 		return &syntax.Array{Elem: t.Elem}
 	case *syntax.Named:
 		if builtinName(t) == "String" {
@@ -1234,6 +1307,11 @@ func (c *checker) slice(x *syntax.Slice, sc *scope, r *routine) syntax.Type {
 	}
 	c.faultAt(x, diagnostics.IndexUnsupported, fmt.Sprintf("a value of type %s cannot be sliced", show(recv)))
 	return nil
+}
+
+// joins reports whether an operation on an entity executes in the transaction of the method that holds it.
+func joins(r *routine, e *resolve.Entry) bool {
+	return r.closure == nil && r.entry != nil && r.entry.Routine == resolve.EntityMethod && r.entry.Owner == e
 }
 
 // create types an entity creation.
@@ -1246,15 +1324,14 @@ func (c *checker) create(x *syntax.Create, sc *scope, r *routine) syntax.Type {
 	if e == nil {
 		return nil
 	}
-	own := r.closure == nil && r.entry != nil && r.entry.Routine == resolve.EntityMethod && r.entry.Level == resolve.TypeLevel && r.entry.Owner == e
-	c.edge(r, x, &callee{kind: syntax.EntityMethod, entry: e, remote: !own, create: true})
+	c.edge(r, x, &callee{kind: syntax.EntityMethod, entry: e, remote: !joins(r, e), create: true})
 	if !c.initList(x, x.Args, resolve.FieldsOf(e.Decl), e, sc, r) {
 		return nil
 	}
 	return t
 }
 
-// getOrCreate types a get-or-create, which looks an instance up by a unique field and creates it from a named initializer list that does not supply that field, and returns the type of the entity.
+// getOrCreate types a get-or-create and returns the type of the entity.
 func (c *checker) getOrCreate(x *syntax.GetOrCreate, sc *scope, r *routine) syntax.Type {
 	if x.Then != nil {
 		c.faultAt(x, diagnostics.UnsupportedSyntax, "a get-or-create with a then block is supported as a statement of a block and as the value of a declaration of one variable in a block")
@@ -1273,7 +1350,7 @@ func (c *checker) getOrCreate(x *syntax.GetOrCreate, sc *scope, r *routine) synt
 		c.faultAt(x.Create.Type, diagnostics.TypeMismatch, fmt.Sprintf("a get-or-create of %s creates an instance of %[1]s, and the creation states %s", diagnostics.Code(show(t)), diagnostics.Code(show(made))))
 		return nil
 	}
-	c.edge(r, x, &callee{kind: syntax.EntityMethod, entry: e, remote: true, create: true})
+	c.edge(r, x, &callee{kind: syntax.EntityMethod, entry: e, remote: !joins(r, e), create: true})
 	if x.Lookup.Key == "" {
 		c.faultAt(x.Lookup, diagnostics.UnsupportedSyntax, "a get-or-create looks its instance up by a unique field")
 		return nil
@@ -1341,7 +1418,7 @@ func (c *checker) lookup(x *syntax.Lookup, sc *scope, r *routine) syntax.Type {
 		}
 		want = c.p.Table.Type(key.Type)
 	}
-	c.edge(r, x, &callee{kind: syntax.EntityMethod, entry: e, remote: true, lookup: true})
+	c.edge(r, x, &callee{kind: syntax.EntityMethod, entry: e, remote: !joins(r, e), lookup: true})
 	if c.assign(x.Value, sc, r, want) == nil {
 		return nil
 	}
@@ -1381,33 +1458,50 @@ func (c *checker) ternary(x *syntax.Ternary, sc *scope, r *routine, want syntax.
 	saved := r.facts
 	yes, no := c.narrow(x.Cond, *saved)
 	r.facts = &yes
+	if want == nil {
+		defer func() { r.facts = saved }()
+		return c.arms(x, sc, r, &yes, &no)
+	}
 	then := c.TypeOf(x.Then, sc, r, want)
 	r.facts = &no
-	var other syntax.Type
-	if then != nil && want == nil && !contextual(x.Then) {
-		other = c.TypeOf(x.Else, sc, r, then)
-	} else {
-		other = c.TypeOf(x.Else, sc, r, want)
-	}
+	other := c.TypeOf(x.Else, sc, r, want)
 	r.facts = saved
 	if then == nil || other == nil {
 		return nil
 	}
-	if want != nil {
-		if !Assignable(then, want) {
-			c.mismatch(x.Then, then, want)
-			return nil
-		}
-		if !Assignable(other, want) {
-			c.mismatch(x.Else, other, want)
-			return nil
-		}
-		return want
+	if !Assignable(then, want) {
+		c.mismatch(x.Then, then, want)
+		return nil
 	}
-	if contextual(x.Then) && !contextual(x.Else) {
-		then = c.TypeOf(x.Then, sc, r, other)
+	if !Assignable(other, want) {
+		c.mismatch(x.Else, other, want)
+		return nil
 	}
-	if j, ok := join(then, other); ok {
+	return want
+}
+
+// arms types the arms of a conditional expression that no position gives a type.
+func (c *checker) arms(x *syntax.Ternary, sc *scope, r *routine, yes, no *flow) syntax.Type {
+	var then, other syntax.Type
+	typed := func(e syntax.Expr, facts *flow, beside syntax.Type) syntax.Type {
+		r.facts = facts
+		return c.inferOne(e, sc, r, beside)
+	}
+	if empty(x.Then) && !empty(x.Else) {
+		other = typed(x.Else, no, nil)
+		then = typed(x.Then, yes, other)
+	} else {
+		then = typed(x.Then, yes, nil)
+		beside := then
+		if empty(x.Then) {
+			beside = nil
+		}
+		other = typed(x.Else, no, beside)
+	}
+	if then == nil || other == nil {
+		return nil
+	}
+	if j, ok := c.try(then, other); ok {
 		return j
 	}
 	c.mismatch(x.Else, other, then)
@@ -1439,7 +1533,11 @@ func (c *checker) coalesce(x *syntax.Coalesce, sc *scope, r *routine, want synta
 	if want != nil {
 		leftWant = nullable(want)
 	}
-	left := c.TypeOf(x.Left, sc, r, leftWant)
+	typed := c.inferOne
+	if c.constantForm(x.Left, sc) {
+		typed = c.TypeOf
+	}
+	left := typed(x.Left, sc, r, leftWant)
 	if left == nil {
 		return nil
 	}
@@ -1452,11 +1550,15 @@ func (c *checker) coalesce(x *syntax.Coalesce, sc *scope, r *routine, want synta
 		c.unselected++
 		defer func() { c.unselected-- }()
 	}
-	right := c.TypeOf(x.Right, sc, r, n.Elem)
+	typed = c.TypeOf
+	if isOpen(n) {
+		typed = c.inferOne
+	}
+	right := typed(x.Right, sc, r, n.Elem)
 	if right == nil {
 		return nil
 	}
-	if !Same(unwrap(right), n.Elem) {
+	if !c.one(n.Elem, unwrap(right)) {
 		c.faultAt(x.Right, diagnostics.TypeMismatch, fmt.Sprintf("the right operand of ?? must have the base type %s and not %s", show(n.Elem), show(right)))
 		return nil
 	}
@@ -1511,10 +1613,21 @@ func (c *checker) chain(x *syntax.Chain, sc *scope, r *routine) syntax.Type {
 	if !ok {
 		return nil
 	}
+	c.beside(types)
+	for i := range x.Ops {
+		c.try(types[i], types[i+1])
+	}
+	for _, t := range types {
+		for _, o := range cells(t, nil) {
+			o.Is = fallback(o)
+		}
+	}
+	types = pruned(types)
 	ops := make([]*Operation, len(x.Ops))
 	for i, op := range x.Ops {
 		shown := []syntax.Type{types[i], types[i+1]}
 		pair, _ := c.erased(shown, r)
+		pair = compared(op, pair)
 		row, bind, _ := c.selectRow(builtin.Operator, op, pair)
 		if row == nil || !comparable(pair[0]) {
 			c.operatorFault(x, op, shown, r)
@@ -1526,7 +1639,7 @@ func (c *checker) chain(x *syntax.Chain, sc *scope, r *routine) syntax.Type {
 	return boolType
 }
 
-// narrow returns the flow facts of the true and false paths of a condition, adding the nullable paths that the test knows present.
+// narrow returns the flow facts of the true and false paths of a condition.
 func (c *checker) narrow(cond syntax.Expr, facts flow) (yes, no flow) {
 	yes, no = facts.copy(), facts.copy()
 	switch x := cond.(type) {

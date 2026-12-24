@@ -1,0 +1,231 @@
+// The billing service: price lists, insurers' cover and limits, charges,
+// corrections, and the month-end summaries.
+
+@Billing {}
+
+@Billing.insurer(String name, Bool public) {
+    PayerKind kind = public ? PayerKind.PUBLIC : PayerKind.PRIVATE
+    $Payer[name: name] else create $Payer { kind: kind }
+}
+
+// Prices of an insurer's list, or of the self-pay list "patient".
+@Billing.setPrice(String list, String code, Decimal amount) {
+    String key = f"{list}/{code}"
+    $Price p = $Price[key: key] else create $Price { amount: amount }
+    p.set(amount)
+}
+
+@Billing.setLimit(String payer, String code, Duration period) {
+    payerKind(payer)
+    String key = f"{payer}/{code}"
+    $Limit l = $Limit[key: key] else create $Limit { period: period }
+    l.set(period)
+}
+
+@Billing.cover(String patient, String payer) {
+    payerKind(payer)
+    $Cover c = $Cover[patient: patient] else create $Cover { payer: payer }
+    c.set(payer)
+}
+
+// A private clinic's contract for histology, with its own price list of the
+// items CASE, BLOCK, SLIDE, and STAIN.
+@Billing.setContract(String clinic, String number) {
+    $Contract c = $Contract[clinic: clinic] else create $Contract { number: number }
+    c.set(number)
+}
+
+@Billing.contractPrice(String clinic, String item, Decimal amount) {
+    @Billing.setPrice(f"contract/{clinic}", item, amount)
+}
+
+payerKind(String name) -> PayerKind {
+    if name == PATIENT { return PayerKind.PATIENT }
+    $Payer p = $Payer[name: name] handle NotFound! => return UnknownPayer! { name: name }
+    return p.kind()
+}
+
+price(String list, String item) -> Decimal? {
+    String key = f"{list}/{item}"
+    if not has($Price, key: key) { return none }
+    return $Price[key: key].amount()
+}
+
+// Whether the insurer pays this charge under its limit for the test; the
+// claim is recorded when it does.
+allowed(Payer payer, Patient patient, TestCode code, ChargeKey charge, DateTime served) -> Bool {
+    String lk = f"{payer}/{code}"
+    if not has($Limit, key: lk) { return true }
+    Duration period = $Limit[key: lk].period()
+    LimitKey k = LimitKey { payer: payer, patient: patient, code: code }
+    $Allowance a = $Allowance[key: k] else create $Allowance {}
+    return a.claim(charge, served, period)
+}
+
+unclaim(Bill bill, Patient patient, TestCode code, ChargeKey charge) {
+    LimitKey k = LimitKey { payer: bill.payer, patient: patient, code: code }
+    if has($Allowance, key: k) { $Allowance[key: k].release(charge) }
+}
+
+limitText(Payer payer, TestCode code) -> String {
+    Duration d = $Limit[key: f"{payer}/{code}"].period()
+    return f"{d}"
+}
+
+patientBill(TestCode code, String note) -> Bill {
+    Decimal? own = price(PATIENT, code)
+    if own == none { return NoPrice! { list: PATIENT, item: code } }
+    return Bill { payer: PATIENT, kind: PayerKind.PATIENT, amount: own, note: note }
+}
+
+// The patient's insurer pays if the test is on its price list and within its
+// limit; otherwise the patient pays the self-pay price.
+decide(ChargeKey charge, Patient patient, TestCode code, DateTime served) -> Bill {
+    if not has($Cover, patient: patient) { return patientBill(code, "no insurer") }
+    Payer ins = $Cover[patient: patient].payer()
+    Decimal? p = price(ins, code)
+    if p == none { return patientBill(code, f"{ins} does not pay for {code}") }
+    if not allowed(ins, patient, code, charge, served) {
+        String per = limitText(ins, code)
+        return patientBill(code, f"{ins} pays {code} once per {per}")
+    }
+    return Bill { payer: ins, kind: payerKind(ins), amount: p }
+}
+
+// Sends a charge to the book. A charge that is already saved is ignored.
+arrive(Posting p) {
+    if has($Charge, key: p.key) { return }
+    Accounts~>Arrived { book: BOOK, posting: p }
+}
+
+// Numbers and saves one charge at a time, so a charge is saved before the
+// next number is given out.
+@Billing.save(Arrived e) <~ Accounts {
+    if has($Charge, key: e.posting.key) { return }
+    $Counter c = $Counter[key: BOOK] else create $Counter {}
+    Int n = c.increment()
+    $Charge[key: e.posting.key] else create $Charge { number: n, posting: e.posting }
+}
+
+// Bills a final test once.
+@Billing.bill(String charge, String patient, String site, String code, DateTime served) {
+    if has($Charge, key: charge) { return }
+    Bill b = decide(charge, patient, code, served)
+    arrive(Posting { key: charge, patient: patient, code: code, site: site, served: served, bill: b })
+}
+
+// Bills a private clinic's histology case under the clinic's contract.
+@Billing.billCase(String ref, String clinic, String patient, Int blocks, Int slides, Int stains,
+                  DateTime served) {
+    if has($Charge, key: ref) { return }
+    $Contract c = $Contract[clinic: clinic] handle NotFound! => return NoContract! { clinic: clinic }
+    String list = f"contract/{clinic}"
+    Decimal total = 0.00
+    String[] items = ["CASE", "BLOCK", "SLIDE", "STAIN"]
+    Int[] qty = [1, blocks, slides, stains]
+    for i in range(count(items)) {
+        Decimal? p = price(list, items[i])
+        if p == none { return NoPrice! { list: list, item: items[i] } }
+        total += Decimal.fromInt(qty[i]) * p
+    }
+    String number = c.number()
+    Bill b = Bill { payer: clinic, kind: PayerKind.CLINIC, amount: total,
+                    note: f"contract {number}: {blocks} blocks, {slides} slides, {stains} stains" }
+    arrive(Posting { key: ref, patient: patient, code: "HISTOLOGY", site: clinic, served: served, bill: b })
+}
+
+correctionKey(ChargeKey charge, Int n) -> String { return f"{charge}#{n}" }
+
+// A correction of a charge's payer: a credit of the current charge and a new
+// charge. Returns the new charge when it is saved.
+@Billing.correct(String charge, String payer, String why) -> String {
+    if not has($Charge, key: charge) { return UnknownCharge! { key: charge } }
+    Int v = 1
+    String current = charge
+    for has($Charge, key: correctionKey(charge, v)) {
+        current = correctionKey(charge, v)
+        v += 1
+    }
+    Posting old = $Charge[key: current].posting()
+    if old.bill.payer == payer { return $Charge[key: current].text() }
+    Bill b = Bill { payer: PATIENT, kind: PayerKind.PATIENT, amount: 0.00 }
+    if payer == PATIENT {
+        b = patientBill(old.code, why)
+    } else {
+        PayerKind kind = payerKind(payer)
+        Decimal? p = price(payer, old.code)
+        if p == none { return NotCovered! { payer: payer, code: old.code } }
+        if not allowed(payer, old.patient, old.code, charge, old.served) {
+            String per = limitText(payer, old.code)
+            return LimitReached! { payer: payer, code: old.code, period: per }
+        }
+        b = Bill { payer: payer, kind: kind, amount: p, note: why }
+    }
+    if old.bill.kind != PayerKind.PATIENT { unclaim(old.bill, old.patient, old.code, charge) }
+    String key = correctionKey(charge, v)
+    Posting credit = old
+    credit.key = f"{key}-credit"
+    credit.bill = Bill { payer: old.bill.payer, kind: old.bill.kind, amount: -old.bill.amount, note: f"credit of {current}" }
+    Posting fresh = old
+    fresh.key = key
+    fresh.bill = b
+    arrive(credit)
+    arrive(fresh)
+    for i in range(400) {
+        if has($Charge, key: key) { break }
+        r::Clock.sleep(5ms)
+    }
+    $Charge c = $Charge[key: key] handle NotFound! => return NotSaved! { key: key }
+    if c.posting().bill.payer != payer { return AlreadyCorrected! { key: charge } }
+    return c.text()
+}
+
+// The last invoice number covered by a summary, with the next free cycle.
+watermark() -> Int[] {
+    Int cycle = 1
+    Int last = 0
+    for has($Summary, cycle: cycle) {
+        last = $Summary[cycle: cycle].upTo()
+        cycle += 1
+    }
+    return [last, cycle]
+}
+
+// Finance runs this at the end of each month. It can be run again until the
+// summary is saved, because it always starts after the previous summary.
+@Billing.monthEnd(String month) {
+    for not has($Summary, month: month) {
+        Int[] from = watermark()
+        Int last = from[0]
+        [Payer: Decimal] totals = [:]
+        for c in %chargesAfter(from[0]) {
+            last = c.number
+            Payer payer = c.posting.bill.payer
+            totals[payer] = (totals.get(payer) ?? 0.00) + c.posting.bill.amount
+        }
+        $Summary[cycle: from[1]] else create $Summary { month: month, after: from[0], upTo: last, totals: totals }
+    }
+}
+
+// The charges and totals of a month that has a summary.
+@Billing.statement(String month) -> String[] {
+    $Summary s = $Summary[month: month] handle NotFound! => return [f"ACCOUNTS {month} (open)"]
+    Int last = s.upTo()
+    String[] out = [f"ACCOUNTS {month} (up to invoice {last})"]
+    for c in %chargesBetween(s.after(), last) {
+        String text = c.posting.text()
+        out = append(out, f"  {c.number}. {text}")
+    }
+    [Payer: Decimal] totals = s.totals()
+    String[] payers = []
+    for p in keys(totals) { payers = append(payers, f"{p}") }
+    for k in sort(payers) { out = append(out, f"  total {k}: {totals[k]}") }
+    return out
+}
+
+@Billing.billed(String charge) -> Bool { return has($Charge, key: charge) }
+
+@Billing.charge(String charge) -> String {
+    $Charge c = $Charge[key: charge] handle NotFound! => return UnknownCharge! { key: charge }
+    return c.text()
+}

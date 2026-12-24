@@ -20,8 +20,8 @@ Struct and entity construction establishes every field.
 
 A variable's type is fixed for its scope. Once `Int n` is introduced,
 `n` stays an `Int` there and may be reassigned only to `Int` values. A
-nested scope may #emph[shadow] the name with a fresh variable of any
-type; that is a new, separate name, not a mutation of the original.
+nested scope may #emph[shadow] the variable with a fresh variable of any
+type; that is a new, separate variable, not a mutation of the original.
 
 #horizontalrule
 
@@ -169,8 +169,9 @@ parts nominally -- `Point[]` and `Coord[]` differ because `Point` and
 #strong[Value equality] follows each archetype's identity axis: values,
 structs, enums, and errors compare structurally (field by field);
 entities compare by id (see #link(<chap-entities>)[Entities]). Equality
-is defined within a single type after any permitted implicit conversion;
-there is no other cross-type comparison.
+is defined within a single type after any permitted implicit conversion,
+and two array types that differ only in form or length count as one type
+here; there is no other cross-type comparison.
 
 #strong[Refinement.] The language's one subtype relation: every error
 type refines `Error!`, the base error type, one level deep. An `E!`
@@ -225,22 +226,54 @@ structural equality.
   )
 
 === Numeric literals and conversion
-An #strong[integer literal] takes the integer type required by its
-context and defaults to `Int`. It does not take `Float` type from
-context. Each literal operand and each constant integer operation is
-evaluated exactly. Its result must be representable by the required
-integer type; otherwise compilation fails. The context distributes
-through arithmetic operators, unary minus, and the constant numeric
-built-ins, and a typed operand of a comparison supplies the context of
-an untyped literal operand beside it.
+The form of a literal determines an ordered list of the types that are
+possible for it:
+
+- an #strong[integer literal] (`42`) can be `Int`, `Int8`, `Int16`,
+  `Int32`, `Byte`, `BitSet`, or `Decimal`;
+- a #strong[fractional literal] (`3.14`, `6e2`) can be `Float` or
+  `Decimal`; and
+- every other literal has one possible type, except `none`, `[]`, and
+  `[:]`, which take a type from their context alone.
+
+The complete expression that holds a literal fixes one type of its list.
+The type that the position of the expression requires fixes it, and so does
+every typed value that an operator, a built-in, a collection literal, a
+conditional, or `??` requires to have one type with the literal. This
+applies through arithmetic operators, unary minus, the arguments and results
+of built-ins, the entries of collection literals, indexing, and slicing, and
+the order of the operands does not affect it. Literals that must have one
+type keep the types that are possible for all of them. A literal for which
+several types remain takes the first of them, and an expression that leaves
+no type for a literal is rejected. The literals of this program have the types
+that its comments state:
+
+```ritchie
+main() {
+    Int32[] xs = [1]
+    Decimal price = 10              // Decimal
+    print(concat(xs, [2]))          // [2] is an Int32[]
+    print([2, price])               // 2 is a Decimal
+    print(7)                        // Int, the first of the list
+}
+```
+
+An integer literal is not a `Float`: `Float f = 1` is rejected, and
+`Float f = 1.0` is accepted. A literal does not change the type of a typed
+value beside it.
+
+Each integer literal operand and each constant integer operation is
+evaluated exactly. Its result must be representable by the type that is
+fixed for it; otherwise compilation fails. An integer literal that is a
+`Decimal` must have at most 34 significant digits, where trailing zeros are
+not significant.
 
 A unary minus directly on an integer literal participates in literal
 range checking, so `Int8 m = -128` is admitted. Runtime integer
 arithmetic uses the signed two's-complement operation of its type and
 wraps modulo that type's width. `Int` is identical to `Int64`.
 
-A #strong[fractional literal] (`3.14`, `6e2`) takes `Float` type unless
-its context requires `Decimal`. A `Float` literal and each constant
+A `Float` literal and each constant
 `Float` operation is rounded to IEEE binary64 using round-to-nearest,
 ties-to-even. A `Float` constant is finite and does not represent
 negative zero. A result that is NaN or infinity is a compile error;
@@ -279,9 +312,8 @@ exists for a pair, conversion is a compile error. (Leading-dot form:
 #link(<chap-errors>)[Errors]\.)
 
 === Byte
-A non-negative integer literal takes `Byte` type when an explicit
-`Byte` context requires it, including a `Byte` operand of a comparison
-or of `min` and `max`. Its exact value must be from 0 through 255; an
+An integer literal for which `Byte` is fixed must have an exact value
+from 0 through 255; an
 out-of-range literal is a compile error.
 
 `Byte` values have structural equality and unsigned ordering. A `Byte`
@@ -294,8 +326,8 @@ outside 0 through 255. `Int.fromByte(b)` returns the corresponding
 A `BitSet` is a built-in nominal 64-bit bit-pattern value, distinct from every
 integer type and from `Byte`.
 
-A nonnegative integer literal takes `BitSet` type when an explicit `BitSet`
-context requires it. Its exact value must be from `0` through `2^64 - 1`; an
+An integer literal for which `BitSet` is fixed must have an exact value from
+`0` through `2^64 - 1`; an
 out-of-range or negative literal is a compile error.
 
 Equality compares all 64 bits exactly. `BitSet` is dictionary-key-capable. It
@@ -1134,7 +1166,7 @@ parameter rather than demanding the type carry it:
 
 ```ritchie
 sort(T[] xs, (T, T) -> Bool less) -> T[] { ... less(xs[i], xs[j]) ... }
-sort(widgets, (Widget a, Widget b) -> Bool { return a.priority < b.priority })
+sort(widgets, (Widget a, Widget b) => a.priority < b.priority)
 ```
 
 #horizontalrule
@@ -1229,7 +1261,7 @@ String s = ok ? "y" : "n"
 ```
 
 A call result, field access, operator result, or ternary supplies the
-value while the written type declares the name. Literals and constructors
+value while the written type declares the variable. Literals and constructors
 also use the type-first form.
 
 === Locally inferred introductions

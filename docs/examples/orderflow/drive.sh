@@ -7,9 +7,9 @@
 #
 # The program runs its own scenario first, so the script waits until order 5,
 # whose customer has no account, has failed its payment. It then
-# deposits with one idempotency key twice and once without a key,
-# places an order twice with one key, places an order that is not valid and an order
-# for more stock than exists, waits for the final states, and reads the queries.
+# sends one deposit twice, which executes twice, places an order, places an order
+# that is not valid and an order for more stock than exists, waits for the final
+# states, and reads the queries.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 if [ -z "${BASE:-}" ]; then
@@ -21,13 +21,9 @@ if [ -z "${BASE:-}" ]; then
     BASE=http://127.0.0.1:$port
 fi
 
-# send PATH BODY [KEY] prints the status and the body of the response.
+# send PATH BODY prints the status and the body of the response.
 send() {
-    if [ -n "${3:-}" ]; then
-        got=$(curl -s -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -H "Idempotency-Key: $3" -d "$2" "$BASE$1")
-    else
-        got=$(curl -s -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -d "$2" "$BASE$1")
-    fi
+    got=$(curl -s -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -d "$2" "$BASE$1")
     status=$(printf '%s' "$got" | tail -n 1)
     text=$(printf '%s' "$got" | sed '$d')
     printf '%s %s\n' "$status" "$text"
@@ -48,12 +44,10 @@ await() {
 }
 
 await 5 REJECTED_PAYMENT
-echo "deposit bob 20.00, key d1: $(send /billing/Billing/deposit '{"customer":"bob","amount":20.00}' d1)"
-echo "the same deposit, key d1: $(send /billing/Billing/deposit '{"customer":"bob","amount":20.00}' d1)"
-echo "the same deposit, no key: $(send /billing/Billing/deposit '{"customer":"bob","amount":20.00}')"
+echo "deposit bob 20.00: $(send /billing/Billing/deposit '{"customer":"bob","amount":20.00}')"
+echo "the same deposit again: $(send /billing/Billing/deposit '{"customer":"bob","amount":20.00}')"
 echo "deposit for eve: $(send /billing/Billing/deposit '{"customer":"eve","amount":1.00}')"
-echo "place order 7, key p7: $(send /orders/Orders/place '{"number":7,"customer":"bob","item":"widget","quantity":1,"total":15.00}' p7)"
-echo "the same order, key p7: $(send /orders/Orders/place '{"number":7,"customer":"bob","item":"widget","quantity":1,"total":15.00}' p7)"
+echo "place order 7: $(send /orders/Orders/place '{"number":7,"customer":"bob","item":"widget","quantity":1,"total":15.00}')"
 echo "place order 8 without a quantity: $(send /orders/Orders/place '{"number":8,"customer":"ada","item":"widget","quantity":0,"total":15.00}')"
 echo "place order 9 for five gadgets: $(send /orders/Orders/place '{"number":9,"customer":"ada","item":"gadget","quantity":5,"total":25.00}')"
 echo "place order 10 with a malformed body: $(send /orders/Orders/place '{"number":"ten"}')"

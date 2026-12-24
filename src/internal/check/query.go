@@ -5,6 +5,7 @@ package check
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,7 +15,7 @@ import (
 	"ritchie.dev/internal/syntax"
 )
 
-// QuerySource is one source variable of a query or of a view with a source, which ranges over the instances of an entity or over the rows of a view.
+// QuerySource is one source variable of a query or of a view with a source.
 type QuerySource struct {
 	Name     string
 	Entity   *resolve.Entry
@@ -22,22 +23,22 @@ type QuerySource struct {
 	Optional bool
 }
 
-// QueryRoot is what the first name of a path denotes in a clause, where a nil Source states that the name is the column of the result at the index Column.
+// QueryRoot is what the first name of a path denotes in a clause.
 type QueryRoot struct {
 	Source *QuerySource
 	Column int
 }
 
-// Columns returns the columns of the rows of a view in order, where the table holds the type of each column under the type node that the column carries.
+// Columns returns the columns of the rows of a view in order.
 func (p *Program) Columns(view *resolve.Entry) []*syntax.Field { return p.columns[view] }
 
 // QueryRows returns the view whose rows a query returns, or nil for a query that the check rejected.
 func (p *Program) QueryRows(q *syntax.Query) *resolve.Entry { return p.queryRows[q] }
 
-// QuerySourceOf returns the source variable that a source of a from clause, or the name that the test exists declares, introduces.
+// QuerySourceOf returns the source variable that a source of a from clause or an exists test introduces.
 func (p *Program) QuerySourceOf(n syntax.Node) *QuerySource { return p.querySources[n] }
 
-// QueryRootOf returns what the first name of a path of a clause denotes, and reports whether the name is the root of a path.
+// QueryRootOf returns what the first name of a path of a clause denotes, and whether it is the root of a path.
 func (p *Program) QueryRootOf(x *syntax.Name) (QueryRoot, bool) {
 	r, ok := p.queryRoots[x]
 	return r, ok
@@ -58,7 +59,7 @@ var TextTests = map[string]bool{"startsWith": true, "endsWith": true, "contains"
 
 var CaseFolds = map[string]bool{"toLower": true, "toUpper": true}
 
-// clauses is the state of the typing of the clauses of one query or of one view with a source, which reports its first fault at the declaration and types the having clause against the columns of the result while outer is set.
+// clauses is the state of the typing of the clauses of one query or of one view with a source.
 type clauses struct {
 	c          *checker
 	decl       syntax.Node
@@ -119,7 +120,7 @@ func (c *checker) views() {
 	})
 }
 
-// viewColumns returns the columns of a view, or nil for a view that the check rejects, where the select clause of a view with a source is typed at the first demand.
+// viewColumns returns the columns of a view, or nil for a view that the check rejects.
 func (c *checker) viewColumns(e *resolve.Entry) []*syntax.Field {
 	if cols, done := c.p.columns[e]; done {
 		return cols
@@ -127,12 +128,9 @@ func (c *checker) viewColumns(e *resolve.Entry) []*syntax.Field {
 	t := c.p.Table
 	switch d := e.Decl.(type) {
 	case *syntax.Entity:
-		var cols []*syntax.Field
-		if !slices.ContainsFunc(d.Fields, func(f *syntax.Field) bool { return f.Name == "id" }) {
-			id := &syntax.Named{Origin: d.Origin, Module: e.Module, Name: d.Name + "#"}
-			t.Fix(id, id)
-			cols = append(cols, &syntax.Field{Origin: d.Origin, Type: id, Name: "id"})
-		}
+		id := &syntax.Named{Origin: d.Origin, Module: e.Module, Name: d.Name + "#"}
+		t.Fix(id, id)
+		cols := []*syntax.Field{{Origin: d.Origin, Type: id, Name: "id"}}
 		c.p.columns[e] = append(cols, d.Fields...)
 	case *syntax.View:
 		if d.Select == nil {
@@ -151,7 +149,7 @@ func (c *checker) viewColumns(e *resolve.Entry) []*syntax.Field {
 	return c.p.columns[e]
 }
 
-// sourced types the select clause of a view with a source and returns its columns, where an entry that is a path takes the last name of the path as the name of its column.
+// sourced types the select clause of a view with a source and returns its columns.
 func (c *checker) sourced(d *syntax.View) []*syntax.Field {
 	owning := c.owning
 	defer func() { c.owning = owning }()
@@ -177,7 +175,7 @@ func (c *checker) sourced(d *syntax.View) []*syntax.Field {
 		case name == "":
 			q.fail("a select entry of the projection %s that is not a field has a name", diagnostics.Code(d.Name))
 		case t != nil && c.reference(t):
-			q.fail("the column %s of the projection %s is an entity; select its %s", diagnostics.Code(name), diagnostics.Code(d.Name), diagnostics.Code("id"))
+			q.fail("the column %s of the projection %s is an entity. Select its %s", diagnostics.Code(name), diagnostics.Code(d.Name), diagnostics.Code("id"))
 		case slices.ContainsFunc(cols, func(f *syntax.Field) bool { return f.Name == name }):
 			q.fail("the projection %s has two columns with the name %s", diagnostics.Code(d.Name), diagnostics.Code(name))
 		}
@@ -194,7 +192,7 @@ func (c *checker) sourced(d *syntax.View) []*syntax.Field {
 	return cols
 }
 
-// open returns the source variable of a source of a clause from its written type and the canonical form of that type, and records it under the node that declares it, or returns nil for a source that the check rejects.
+// open returns the source variable of a source of a clause, or nil for a source that the check rejects.
 func (q *clauses) open(written, canonical syntax.Type, name string, decl syntax.Node) *QuerySource {
 	c := q.c
 	named, ok := canonical.(*syntax.Named)
@@ -215,7 +213,7 @@ func (q *clauses) open(written, canonical syntax.Type, name string, decl syntax.
 	case e.Kind == resolve.ViewKind:
 		d := e.Decl.(*syntax.View)
 		if d.Select == nil {
-			q.fail("the projection %s declares columns and has no rows of its own; a query builds its rows with a select clause", diagnostics.Code(d.Name))
+			q.fail("the projection %s declares columns and has no rows of its own. Build its rows with the select clause of a query", diagnostics.Code(d.Name))
 			return nil
 		}
 		if c.viewColumns(e) == nil {
@@ -224,7 +222,7 @@ func (q *clauses) open(written, canonical syntax.Type, name string, decl syntax.
 		}
 		v.View = e
 	default:
-		q.fail("the source of a query is an entity or a projection, and %s is neither; a query does not read a stream", diagnostics.Code(syntax.Print(written)))
+		q.fail("a query cannot read %s. Use an entity type or a projection as the source", diagnostics.Code(syntax.Print(written)))
 		return nil
 	}
 	c.p.querySources[decl] = v
@@ -263,7 +261,7 @@ func (c *checker) reference(t syntax.Type) bool {
 	return e != nil && e.Kind == resolve.EntityKind && !e.Identity
 }
 
-// split returns the field names and the first name of a variable with field selectors, and reports whether an expression is one.
+// split returns the field names and the first name of a variable with field selectors, and whether it is one.
 func split(x syntax.Expr) (names []string, root *syntax.Name, ok bool) {
 	for {
 		switch n := x.(type) {
@@ -293,7 +291,7 @@ func (q *clauses) source(name string) *QuerySource {
 	return v
 }
 
-// path types a field path of a source variable, a source variable alone, which is an entity, or a column of the result, and reports whether an expression is one, where the type is nil for a path that the check rejects.
+// path types a field path of a source variable, a source variable alone.
 func (q *clauses) path(x syntax.Expr) (syntax.Type, bool) {
 	c := q.c
 	names, root, ok := split(x)
@@ -348,6 +346,9 @@ func (q *clauses) path(x syntax.Expr) (syntax.Type, bool) {
 			t = &syntax.Named{Module: e.Module, Name: e.Name + "#"}
 		case e.Kind == resolve.EntityKind && !e.Identity:
 			link := root.Name + "." + strings.Join(names[:i+1], ".")
+			if _, view := q.decl.(*syntax.View); view {
+				return q.fail("a view reads only the fields of its source. Select %s and join on it in a query", diagnostics.Code(link+".id")), true
+			}
 			return q.fail("reading the field %s of the entity type %s through the entity %s requires a join",
 				diagnostics.Code(name), diagnostics.Code(e.Name), diagnostics.Code(link)), true
 		case e.Kind == resolve.StructKind:
@@ -367,7 +368,7 @@ func (q *clauses) path(x syntax.Expr) (syntax.Type, bool) {
 	return c.attach(x, t), true
 }
 
-// anchor returns the type of the first field path or column in an expression, which the other operands of its comparison or arithmetic share, or nil when the expression has none.
+// anchor returns the type of the first field path or column in an expression.
 func (q *clauses) anchor(x syntax.Expr) syntax.Type {
 	if t, ok := q.path(x); ok {
 		return t
@@ -432,7 +433,7 @@ func Absence(x syntax.Expr) bool {
 	return slices.ContainsFunc(prim.Args, isNoneLiteral)
 }
 
-// matched returns the last optional source that a conjunct of a where clause reads, whose match the conjunct then states, or nil for a conjunct that reads none or that compares with none, which tests the row after the match.
+// matched returns the last optional source that a conjunct of a where clause reads.
 func (q *clauses) matched(x syntax.Expr) *QuerySource {
 	if Absence(x) {
 		return nil
@@ -448,7 +449,7 @@ func (q *clauses) matched(x syntax.Expr) *QuerySource {
 	return last
 }
 
-// QueryKind returns the numeric class of an operand of a query by the type under its distinct types, or the empty text for a type that is not numeric.
+// QueryKind returns the numeric class of an operand of a query, or the empty text for a type that is not numeric.
 func (p *Program) QueryKind(t syntax.Type) string {
 	switch name := builtinName(p.Plain(unwrap(t))); {
 	case name == "Decimal":
@@ -461,7 +462,7 @@ func (p *Program) QueryKind(t syntax.Type) string {
 	return ""
 }
 
-// Plain returns a type with the distinct types at its top replaced by the type under them that is not distinct, keeping its nullability.
+// Plain returns a type with the distinct types at its top replaced by the type under them that is not distinct.
 func (p *Program) Plain(t syntax.Type) syntax.Type {
 	if t == nil {
 		return nil
@@ -470,7 +471,7 @@ func (p *Program) Plain(t syntax.Type) syntax.Type {
 	return c.plain(t)
 }
 
-// plainName returns the name of the built-in type under the distinct types and the nullability of a type, or the empty text.
+// plainName returns the name of the built-in type under the distinct types of a type, or the empty text.
 func (q *clauses) plainName(t syntax.Type) string {
 	if t == nil {
 		return ""
@@ -478,7 +479,7 @@ func (q *clauses) plainName(t syntax.Type) string {
 	return builtinName(q.c.plain(unwrap(t)))
 }
 
-// agree reports a typed operand whose type does not stand beside the type that its position gives it, where nullability does not count, because an absent value fails every comparison.
+// agree reports a typed operand whose type does not stand beside the type that its position gives it.
 func (q *clauses) agree(x syntax.Expr, got, want syntax.Type) {
 	if got == nil || want == nil {
 		return
@@ -491,14 +492,35 @@ func (q *clauses) agree(x syntax.Expr, got, want syntax.Type) {
 	q.failed = true
 }
 
-// slot types an operand that is neither a path nor a computation: a parameter, a constant, a literal, or an enum member, which enters the statement of the query as a bound value.
+func isArray(t syntax.Type) bool {
+	_, ok := t.(*syntax.Array)
+	return ok
+}
+
+// integral reports whether a type is an integer type or an array of one, which a comparison of a query widens.
+func (q *clauses) integral(t syntax.Type) bool {
+	if a, ok := t.(*syntax.Array); ok {
+		t = a.Elem
+	}
+	if _, absent := t.(*syntax.Nullable); absent || t == nil {
+		return false
+	}
+	return q.c.p.QueryKind(t) == "int"
+}
+
+// slot types an operand that is neither a path nor a computation.
 func (q *clauses) slot(x syntax.Expr, want syntax.Type) syntax.Type {
 	c := q.c
 	if _, root, ok := split(x); ok && q.outer && q.source(root.Name) != nil {
 		return q.fail("the having clause and a sort key after a select clause read the columns that the select clause built, and %s is a source variable", diagnostics.Code(root.Name))
 	}
 	var t syntax.Type
-	if want != nil {
+	if _, variable := x.(*syntax.Name); variable && want != nil && q.integral(unwrap(want)) {
+		if t = c.TypeOf(x, q.sc, q.r, nil); t != nil && (!q.integral(t) || isArray(t) != isArray(unwrap(want))) {
+			c.mismatch(x, t, unwrap(want))
+			t = nil
+		}
+	} else if want != nil {
 		t = c.assign(x, q.sc, q.r, unwrap(want))
 	} else {
 		t = c.TypeOf(x, q.sc, q.r, nil)
@@ -513,7 +535,7 @@ func (q *clauses) slot(x syntax.Expr, want syntax.Type) syntax.Type {
 	return t
 }
 
-// operand types a value of a clause under the type that its context gives it, where an operand that is neither a path nor a computation over paths is a slot.
+// operand types a value of a clause under the type that its context gives it.
 func (q *clauses) operand(x syntax.Expr, want syntax.Type) syntax.Type {
 	c := q.c
 	if t, ok := q.path(x); ok {
@@ -573,9 +595,55 @@ func (q *clauses) operand(x syntax.Expr, want syntax.Type) syntax.Type {
 		}
 		q.agree(prim.Args[0], left, hint)
 		q.agree(prim.Args[1], right, hint)
+		_, leftAbsent := left.(*syntax.Nullable)
+		_, rightAbsent := right.(*syntax.Nullable)
+		if leftAbsent || rightAbsent {
+			return c.attach(x, nullable(hint))
+		}
 		return c.attach(x, hint)
 	}
 	return q.slot(x, want)
+}
+
+// queryFaults returns the catalog errors that the arithmetic of a query, and of the views that it reads, can raise.
+func (c *checker) queryFaults(d *syntax.Query) []string {
+	set := map[string]bool{}
+	seen := map[syntax.Node]bool{}
+	var walk func(n syntax.Node)
+	walk = func(n syntax.Node) {
+		if seen[n] {
+			return
+		}
+		seen[n] = true
+		syntax.Inspect(n, func(n syntax.Node) bool {
+			if src := c.p.querySources[n]; src != nil && src.View != nil {
+				if v, ok := src.View.Decl.(*syntax.View); ok {
+					walk(v)
+				}
+			}
+			prim, ok := n.(*syntax.Prim)
+			if !ok {
+				return true
+			}
+			switch {
+			case len(prim.Args) == 2 && len(prim.Op) == 1 && strings.Contains("+-*/%", prim.Op):
+				kind := c.p.QueryKind(c.p.types[prim])
+				if kind == "decimal" || kind == "int" && prim.Op != "%" {
+					set["OutOfRange!"] = true
+				}
+				if (kind == "decimal" || kind == "int") && (prim.Op == "/" || prim.Op == "%") {
+					set["DivisionByZero!"] = true
+				}
+			case (prim.Op == "sum" || prim.Op == "avg") && len(prim.Args) == 1:
+				if kind := c.p.QueryKind(c.p.types[prim.Args[0]]); kind == "decimal" || kind == "int" {
+					set["OutOfRange!"] = true
+				}
+			}
+			return true
+		})
+	}
+	walk(d.Clauses)
+	return slices.Sorted(maps.Keys(set))
 }
 
 // zeroLiteral reports whether an expression is a numeric literal of the value zero.
@@ -588,7 +656,7 @@ func zeroLiteral(x syntax.Expr) bool {
 	return err == nil && v == 0
 }
 
-// aggregate types one aggregate of a select clause, where the avg, min, or max of a nullable field is nullable, because a group may hold no present value.
+// aggregate types one aggregate of a select clause.
 func (q *clauses) aggregate(prim *syntax.Prim) syntax.Type {
 	c := q.c
 	if !q.selecting || q.outer {
@@ -600,6 +668,13 @@ func (q *clauses) aggregate(prim *syntax.Prim) syntax.Type {
 			return nil
 		}
 		return intType
+	}
+	if name, ok := prim.Args[0].(*syntax.Name); ok && prim.Op == "count" {
+		if v := q.source(name.Name); v != nil && v.View != nil {
+			c.p.queryRoots[name] = QueryRoot{Source: v}
+			c.attach(name, &syntax.Named{Module: v.View.Module, Name: v.View.Name})
+			return intType
+		}
 	}
 	arg := q.operand(prim.Args[0], nil)
 	if arg == nil {
@@ -617,7 +692,7 @@ func (q *clauses) aggregate(prim *syntax.Prim) syntax.Type {
 		return typ
 	case "avg":
 		if kind != "float" && kind != "decimal" {
-			return q.fail("the argument of %s is a Decimal or Float field; an integer average is %s divided by %s in the consuming code", diagnostics.Code("avg"), diagnostics.Code("sum"), diagnostics.Code("count"))
+			return q.fail("the argument of %s is a Decimal or Float field. Divide %s by %s in the consuming code for the average of integers", diagnostics.Code("avg"), diagnostics.Code("sum"), diagnostics.Code("count"))
 		}
 		return arg
 	}
@@ -629,7 +704,7 @@ func (q *clauses) aggregate(prim *syntax.Prim) syntax.Type {
 	return arg
 }
 
-// compare types one comparison, where a comparison with none tests for an absent value, every operand shares the type of the first path among the operands, and an equality between values of two source variables links those variables.
+// compare types one comparison, where every operand shares the type of the first path among the operands.
 func (q *clauses) compare(op string, left, right syntax.Expr) {
 	if isNoneLiteral(left) {
 		left, right = right, left
@@ -650,10 +725,6 @@ func (q *clauses) compare(op string, left, right syntax.Expr) {
 		if !q.failed {
 			q.fail("a comparison has a field of a source or a column of the result among its operands")
 		}
-		return
-	}
-	if q.plainName(typ) == "Duration" && op != "==" && op != "!=" {
-		q.fail("an ordering comparison of a Duration field is not supported")
 		return
 	}
 	hint := unwrap(typ)
@@ -738,7 +809,7 @@ func (q *clauses) predicate(x syntax.Expr) {
 	q.fail("the predicate %s is not supported", diagnostics.Code(syntax.Print(x)))
 }
 
-// exists types the test for a row of another source, whose predicate reads the sources of the query and links its own source to one of them with an equality.
+// exists types the test for a row of another source.
 func (q *clauses) exists(x *syntax.Prim) {
 	c := q.c
 	source, ok := x.Args[0].(*syntax.Name)
@@ -913,7 +984,7 @@ func (c *checker) query(d *syntax.Query) {
 	}
 }
 
-// selected types the select clause of a query against the columns of its rows, or checks that a query without one returns the rows of its one source, and reports whether the query stands.
+// selected types the select clause of a query against the columns of its rows, and reports whether it stands.
 func (c *checker) selected(q *clauses, d *syntax.Query, rows *resolve.Entry, target []*syntax.Field, groupText map[string]bool) bool {
 	t := c.p.Table
 	b := d.Clauses
@@ -976,11 +1047,11 @@ func (c *checker) selected(q *clauses, d *syntax.Query, rows *resolve.Entry, tar
 		aggregate := prim != nil && Aggregates[prim.Op] && len(prim.Args) == 1
 		switch {
 		case c.reference(got):
-			q.fail("the select entry %s is an entity; select its %s", diagnostics.Code(text), diagnostics.Code("id"))
+			q.fail("the select entry %s is an entity. Select its %s", diagnostics.Code(text), diagnostics.Code("id"))
 		case unmatched && !folded && !admits:
-			q.fail("the select entry %s is absent for a row without a match of its optional source, and the column %s is not nullable; declare the column as %s", diagnostics.Code(text), diagnostics.Code(target[at].Name), diagnostics.Code(show(want)+"?"))
+			q.fail("the select entry %s is absent for a row without a match of its optional source, and the column %s is not nullable. Declare the column as %s", diagnostics.Code(text), diagnostics.Code(target[at].Name), diagnostics.Code(show(want)+"?"))
 		case absent && !admits && aggregate:
-			q.fail("the select entry %s is absent for a group without a present value, and the column %s is not nullable; declare the column as %s", diagnostics.Code(text), diagnostics.Code(target[at].Name), diagnostics.Code(show(want)+"?"))
+			q.fail("the select entry %s is absent for a group without a present value, and the column %s is not nullable. Declare the column as %s", diagnostics.Code(text), diagnostics.Code(target[at].Name), diagnostics.Code(show(want)+"?"))
 		case len(b.Group) > 0 && !folded && !keyed && len(set) > 0:
 			q.fail("the select entry %s of a grouped query is a group key or an aggregate", diagnostics.Code(text))
 		case !Assignable(got, want) && !c.represents(got, want, q.r):
@@ -994,7 +1065,7 @@ func (c *checker) selected(q *clauses, d *syntax.Query, rows *resolve.Entry, tar
 	return true
 }
 
-// queryCall types a call of a query or one of its cursor steps, where a call yields the rows as an array and the step that opens a cursor yields its handle.
+// queryCall types a call of a query or one of its cursor steps.
 func (c *checker) queryCall(x *syntax.QueryCall, sc *scope, r *routine) ([]syntax.Type, bool) {
 	t := c.p.Table
 	var e *resolve.Entry
@@ -1040,8 +1111,11 @@ func (c *checker) queryCall(x *syntax.QueryCall, sc *scope, r *routine) ([]synta
 			return nil, false
 		}
 		ok = c.assign(x.Args[0].Value, sc, r, intType) != nil
-		if x.Step == syntax.CursorNext {
-			results = []syntax.Type{batch}
+		switch x.Step {
+		case syntax.CursorMore:
+			results = []syntax.Type{boolType}
+		case syntax.CursorRow:
+			results = []syntax.Type{batch.Elem}
 		}
 	}
 	c.p.results[x] = results

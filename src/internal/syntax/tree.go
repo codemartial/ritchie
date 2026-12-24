@@ -205,7 +205,7 @@ type File struct {
 	Decls []Decl
 }
 
-// Func is a free function or a method, with its receiver, parameters, results, declared raise set, and body, where Consumes is the stream of a reactor, whose one parameter has the type of a value of the stream when the header states no event and the type of a value of the stated event otherwise.
+// Func is a free function or a method, with its receiver, parameters, results, declared raise set, and body.
 type Func struct {
 	Origin
 	Receiver   Type
@@ -241,7 +241,7 @@ type Struct struct {
 	Fields []*Field
 }
 
-// Field is a field of a struct, entity, error, or event, or a column of a view, where Key marks the field of an event that holds its ordering key.
+// Field is a field of a struct, entity, error, or event, or a column of a view.
 type Field struct {
 	Origin
 	Embed   bool
@@ -331,7 +331,7 @@ type QueryBlock struct {
 	Limit  Expr
 }
 
-// Source is one source variable of a from clause, where Optional marks a source whose type has the nullable mark, so that a row of the other sources without a match keeps its place in the result.
+// Source is one source variable of a from clause, where Optional marks a source whose type has the nullable mark.
 type Source struct {
 	Origin
 	Type     Type
@@ -339,7 +339,7 @@ type Source struct {
 	Optional bool
 }
 
-// Select is a select clause, where Distinct marks a clause that keeps one of the rows with equal values in every column.
+// Select is a select clause, where Distinct keeps one of the rows with equal values in every column.
 type Select struct {
 	Origin
 	Entries  []*SelectEntry
@@ -403,7 +403,7 @@ type Conformance struct {
 	Contract Type
 }
 
-// VarDecl declares one or more variables with an optional value list, or several local constants when its targets have constant names.
+// VarDecl declares one or more variables with an optional value list, or several local constants.
 type VarDecl struct {
 	Origin
 	Targets []*VarTarget
@@ -412,7 +412,7 @@ type VarDecl struct {
 
 const Discarded = "_"
 
-// VarTarget is one declared variable with its type, where Implied marks a variable that the parser names, such as the flag of a get-or-create with a then block or a variable that the program writes as _, and that no statement has to read.
+// VarTarget is one declared variable with its type.
 type VarTarget struct {
 	Origin
 	Type    Type
@@ -501,7 +501,7 @@ type Resume struct {
 // Join waits for every read that the routine created and has not waited for, which is a statement of the kernel alone.
 type Join struct{ Origin }
 
-// Block is a brace-delimited statement list, where Region marks a block that a handler rewrite introduces for one recovered statement of the source, which a handler recovers as one statement whose results are those of its last statement and which reaches no kernel program.
+// Block is a brace-delimited statement list.
 type Block struct {
 	Origin
 	Stmts  []Stmt
@@ -529,6 +529,7 @@ type Handled struct {
 	Stmt       Stmt
 	Exhaustive bool
 	Arms       []*Arm
+	Loop       Stmt
 }
 
 // ArmKind is the form of an arm pattern.
@@ -622,7 +623,7 @@ type Call struct {
 	Kind   CalleeKind
 }
 
-// MethodCall calls a method on a receiver value, where Message marks the form with the message arrow, which sends a message to the method of an entity and has no value.
+// MethodCall calls a method on a receiver value, where Message marks the form with the message arrow.
 type MethodCall struct {
 	Origin
 	Receiver Expr
@@ -718,7 +719,7 @@ type Lookup struct {
 	Value Expr
 }
 
-// ServiceCall calls a service method, where Message marks the form with the message arrow, which sends a message to the method and has no value.
+// ServiceCall calls a service method, where Message marks the form with the message arrow.
 type ServiceCall struct {
 	Origin
 	Service Type
@@ -727,7 +728,7 @@ type ServiceCall struct {
 	Message bool
 }
 
-// Publish publishes a value of a stream, or of one event of the stream, to the stream, where Delay is nil for a publication that the log accepts at once, and is otherwise the duration after which the log accepts the event, or the period of a recurring event when Recurs is set.
+// Publish publishes a value of a stream, or of one event of the stream, to the stream.
 type Publish struct {
 	Origin
 	Stream *Named
@@ -742,7 +743,7 @@ const (
 	CancelCall = "cancel"
 )
 
-// Later returns the word that precedes the delay or the period of a publication, which is empty for a publication that the log accepts at once.
+// Later returns the word that precedes the delay or the period of a publication.
 func (n *Publish) Later() string {
 	switch {
 	case n.Delay == nil:
@@ -753,14 +754,14 @@ func (n *Publish) Later() string {
 	return AfterWord
 }
 
-// Endpoint refers to a service method without calling it, as the argument of a registration with the Gateway of the standard module.
+// Endpoint refers to a service method without calling it.
 type Endpoint struct {
 	Origin
 	Service Type
 	Name    string
 }
 
-// QueryCall calls a free query by name or a query method on a view, where Step is empty for a call that yields every row and is the name of a cursor step for a call that a loop over the rows makes.
+// QueryCall calls a free query by name or a query method on a view.
 type QueryCall struct {
 	Origin
 	View Type
@@ -770,12 +771,12 @@ type QueryCall struct {
 }
 
 const (
-	CursorOpen  = "open_"
-	CursorNext  = "next_"
-	CursorClose = "close_"
+	CursorOpen = "open_"
+	CursorMore = "more_"
+	CursorRow  = "row_"
 )
 
-var cursorSteps = map[string]bool{CursorOpen: true, CursorNext: true, CursorClose: true}
+var cursorSteps = map[string]bool{CursorOpen: true, CursorMore: true, CursorRow: true}
 
 // Ternary chooses between two values by a condition.
 type Ternary struct {
@@ -817,7 +818,7 @@ type DotMember struct {
 	Args []*Arg
 }
 
-// GetOrCreate looks an entity up by key and creates it when absent, where Created marks the form that yields a second result, which is true when the expression created the instance, Flag marks the form that yields that result alone, and Then is the block of a get-or-create that stands where the parser does not expand it.
+// GetOrCreate looks an entity up by key and creates it when absent.
 type GetOrCreate struct {
 	Origin
 	Lookup  *Lookup
@@ -827,14 +828,14 @@ type GetOrCreate struct {
 	Flag    bool
 }
 
-// Send hands a remote read, or a call of a reader, to the runtime and yields its futures, with the arms that resolve a failure of the read, which is an expression of the kernel alone.
+// Send hands a remote read or a call of a reader to the runtime and yields its futures.
 type Send struct {
 	Origin
 	X    Expr
 	Arms []*SendArm
 }
 
-// SendArm is one arm of a send: the error type that it selects, or none for every failure, and the known values that it supplies to the futures of the read, or that the routine returns when Return is set.
+// SendArm is one arm of a send, which selects an error type and supplies known values.
 type SendArm struct {
 	Origin
 	Type   Type
@@ -842,7 +843,7 @@ type SendArm struct {
 	Return bool
 }
 
-// Wait waits for the read of a future, or of each element of a collection of futures, and yields the value, which is an expression of the kernel alone.
+// Wait waits for the read of a future, or of each element of a collection of futures, and yields the value.
 type Wait struct {
 	Origin
 	X Expr
@@ -883,7 +884,7 @@ type FuncType struct {
 	Results []Type
 }
 
-// Future is the type of a local that can hold a read in flight whose result has the element type, which is a type of the kernel alone.
+// Future is the type of a local that can hold a read in flight whose result has the element type.
 type Future struct {
 	Origin
 	Elem Type
@@ -1010,7 +1011,7 @@ func (*Handled) Kernel() bool       { return false }
 func (n *Arm) Kernel() bool         { return n.Values == nil }
 func (*Join) Kernel() bool          { return true }
 
-// collectionType reports whether a written type is an array or a dictionary, or the nullable of one, which is the declared type of a constant that the kernel keeps, because the declaration of a constant with a scalar value is removed.
+// collectionType reports whether a written type is an array or a dictionary, or the nullable of one.
 func collectionType(t Type) bool {
 	switch t := t.(type) {
 	case *Array, *Dict:
@@ -1021,7 +1022,7 @@ func collectionType(t Type) bool {
 	return false
 }
 
-// Kernel reports whether a match is a kernel form, where a member arm and a none arm select an outcome of a fallible subject, because the kernel has no match over a nullable value and tests presence by a comparison with none, and where an arm that selects one event of a stream is a kernel form on any subject.
+// Kernel reports whether a match is a kernel form.
 func (n *Match) Kernel() bool {
 	switch n.Subject.(type) {
 	case nil, *Prim, *Format, *IndexRead, *Slice, *Call, *MethodCall, *ServiceCall, *QueryCall, *DotMember, *Wait:
@@ -1035,7 +1036,7 @@ func (n *Match) Kernel() bool {
 	return true
 }
 
-// EventType reports whether a written type is the type of a value of one event of a stream, which the name of the stream, the stream suffix, and the name of the event state.
+// EventType reports whether a written type is the type of a value of one event of a stream.
 func EventType(t Type) bool {
 	n, ok := t.(*Named)
 	return ok && strings.Contains(n.Name, Emits.String()) && !strings.HasSuffix(n.Name, Emits.String())
