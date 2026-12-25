@@ -64,6 +64,7 @@ type quiet struct{}
 func (quiet) Consumed(string) bool                               { return false }
 func (quiet) Append(*store.Tx, store.Publication) (int64, error) { return 0, nil }
 func (quiet) Accepted(int64, ...string)                          {}
+func (quiet) Unknown()                                           {}
 
 // counters returns the entity type of counters, whose name is unique, over a store in memory.
 func counters(t *testing.T) *Type {
@@ -73,6 +74,12 @@ func counters(t *testing.T) *Type {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	return countersOver(t, st)
+}
+
+// countersOver returns the entity type of counters over a store.
+func countersOver(t *testing.T, st *store.Store) *Type {
+	t.Helper()
 	typ := New(Spec{
 		Table:     "Counter",
 		Unique:    []string{"name"},

@@ -583,3 +583,38 @@ func TestPublishedCopyDecidesConflictBeforeLoop(t *testing.T) {
 		t.Fatalf("the store holds version %d state %s after the conflicts", version, state)
 	}
 }
+
+func TestExpiredRequestStoresNothing(t *testing.T) {
+	l := held(t, "points")
+	loaded := `{"points":0}`
+	id := l.insert(loaded)
+	expired, accepted := errors.New("the budget has ended"), 0
+	r := l.request(l.set(), l.set(), l.set(), &accepted, l.changed(id, 1, loaded, `{"points":1}`, 1))
+	r.expired = func() error { return expired }
+	if err := l.in.commit(context.Background(), r); !errors.Is(err, expired) {
+		t.Fatalf("got %v, want the end of the budget", err)
+	}
+	if version, text, _ := l.stored(id); version != 1 || text != loaded || accepted != 0 {
+		t.Fatalf("got version %d %s with %d events, want version 1 of the first state and no event", version, text, accepted)
+	}
+}
+
+func TestArchivedCreationDoesNotDecideUnknownOutcome(t *testing.T) {
+	typ := counters(t)
+	var fresh []*change
+	for _, life := range []int64{archived, 0} {
+		state := &counter{Name: "fresh"}
+		state.Life = life
+		final, err := typ.encode(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh = append(fresh, &change{id: rlr.NewUUId(), final: final})
+	}
+	if typ.unstored(context.Background(), typ.st, typ.table, fresh[:1]) {
+		t.Error("an instance that the method created and archived shows that the transaction is not durable")
+	}
+	if !typ.unstored(context.Background(), typ.st, typ.table, fresh) {
+		t.Error("the absence of a created instance does not show that the transaction is not durable")
+	}
+}

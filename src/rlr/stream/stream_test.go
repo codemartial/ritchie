@@ -671,3 +671,34 @@ func TestClosedPeriodsProduceOneEvent(t *testing.T) {
 		t.Fatalf("events after the sixth period ended: %v, want two events", got)
 	}
 }
+
+func TestUnknownOutcomeLosesNoEvent(t *testing.T) {
+	st, l := open(t, filepath.Join(t.TempDir(), "unknown.db"))
+	got := make(chan string, 4)
+	if err := l.Consume("all", "orders", "", func(e store.Event) (string, bool) { got <- e.Payload; return "", false }); err != nil {
+		t.Fatal(err)
+	}
+	next := func(want string) {
+		t.Helper()
+		select {
+		case payload := <-got:
+			if payload != want {
+				t.Fatalf("got the event %s, want %s", payload, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the event %s did not reach the consumer", want)
+		}
+	}
+	l.Unknown()
+	publish(t, l, "orders", "Placed", 1)
+	next("1")
+	err := st.Commit(context.Background(), func(tx *store.Tx) error {
+		_, err := l.Append(tx, store.Publication{Stream: "orders", Event: "Placed", Payload: []byte("2")})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Unknown()
+	next("2")
+}

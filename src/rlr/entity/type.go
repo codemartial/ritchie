@@ -215,6 +215,10 @@ func (t *Type) Establish(inv rlr.Invocation, x *Transaction, ids []rlr.UUId, rea
 		committed := false
 		if err == nil {
 			committed, err = t.commit(inv, x, &reads, &deltas)
+		} else if len(x.absent) > 0 && !errors.Is(err, store.ErrConflict) {
+			if fault := t.confirm(inv, x, &reads); fault != nil {
+				err = fault
+			}
 		}
 		switch {
 		case errors.Is(err, store.ErrConflict):
@@ -333,20 +337,23 @@ func (t *Type) insert(tx *store.Tx, id rlr.UUId, state record, position *int64) 
 	return err
 }
 
-// accepted tells the log that the transaction of an appended creation event has committed.
+// accepted tells the log the outcome of the transaction of an appended creation event.
 func (t *Type) accepted(position int64, err error) {
-	if err == nil && position > 0 {
+	switch {
+	case errors.Is(err, store.ErrUnknown):
+		t.log.Unknown()
+	case err == nil && position > 0:
 		t.log.Accepted(position, t.changes)
 	}
 }
 
-// parsed returns the identifier that a search of the store found.
-func parsed(text string, found bool, err error) (rlr.UUId, bool, error) {
+// parsed returns the identifier and the version that a search of the store found.
+func parsed(text string, version int64, found bool, err error) (rlr.UUId, int64, bool, error) {
 	if err != nil || !found {
-		return rlr.UUId{}, false, err
+		return rlr.UUId{}, 0, false, err
 	}
 	id, err := uuid.Parse(text)
-	return id, err == nil, err
+	return id, version, err == nil, err
 }
 
 // writeFault returns the error of a write transaction.
@@ -370,6 +377,25 @@ func (t *Type) inserted(id rlr.UUId, err error) error {
 	}
 	os.Stderr.WriteString("ritchie runtime: the outcome of the commit is unknown: " + err.Error() + "\n")
 	return failure(rlr.Unverified.TypeID())
+}
+
+// confirm returns ErrConflict when a commit has changed what a method that ended with an error read or did not find.
+func (t *Type) confirm(inv rlr.Invocation, x *Transaction, reads *rlr.Fields) error {
+	var loaded []*change
+	for i, id := range x.loaded.ids {
+		rec := x.loaded.records[i]
+		c, err := t.lay.newChange(id, x.loaded.versions[i], rec, rec, rlr.Fields{}, nil)
+		if err != nil {
+			return unavailable(err)
+		}
+		loaded = append(loaded, c)
+	}
+	none := &rlr.Fields{}
+	err := t.held.commit(context.Background(), &request{changes: loaded, absent: x.absent, reads: reads, invariant: none, deltas: none, accept: func(*store.Tx, *change) error { return nil }, expired: func() error { return inv.Ended(true) }})
+	if _, raised := errors.AsType[rlr.RitchieError](err); err == nil || raised || errors.Is(err, store.ErrConflict) {
+		return err
+	}
+	return unavailable(err)
 }
 
 // commit stores the states that the body of a method left for the instances of its transaction.
@@ -448,11 +474,17 @@ func (t *Type) commit(inv rlr.Invocation, x *Transaction, reads, deltas *rlr.Fie
 		}
 		return nil
 	}
-	err = t.held.commit(ctx, &request{changes: changes, fresh: fresh, loose: loose, absent: x.absent, reads: reads, invariant: &t.invariant, deltas: deltas, establish: establish, accept: accept})
+	err = t.held.commit(ctx, &request{changes: changes, fresh: fresh, loose: loose, absent: x.absent, reads: reads, invariant: &t.invariant, deltas: deltas, establish: establish, accept: accept, expired: func() error { return inv.Ended(true) }})
+	if e, raised := errors.AsType[rlr.RitchieError](err); raised {
+		return false, e
+	}
 	if errors.Is(err, store.ErrConflict) {
 		return false, nil
 	}
-	if errors.Is(err, store.ErrUnknown) && !uncommitted(ctx, t.st, t.table, changes) && !unstored(ctx, t.st, t.table, fresh) {
+	if errors.Is(err, store.ErrUnknown) {
+		t.log.Unknown()
+	}
+	if errors.Is(err, store.ErrUnknown) && !uncommitted(ctx, t.st, t.table, changes) && !t.unstored(ctx, t.st, t.table, fresh) {
 		os.Stderr.WriteString("ritchie runtime: the outcome of the commit is unknown: " + err.Error() + "\n")
 		return false, failure(rlr.Unverified.TypeID())
 	}
@@ -498,18 +530,14 @@ func (t *Type) find(inv rlr.Invocation, field string, key any) (rlr.UUId, error)
 	if k == nil {
 		return rlr.UUId{}, failure(rlr.NotFound.TypeID())
 	}
-	id, found, err := parsed(t.st.Find(context.Background(), t.table, keyColumn(field), k))
+	id, s, found, err := t.held.locate(context.Background(), u, k)
 	switch {
 	case err != nil:
 		return rlr.UUId{}, unavailable(err)
 	case !found:
 		return rlr.UUId{}, failure(rlr.NotFound.TypeID())
 	}
-	if inv.Wants() {
-		if err := t.give(inv, id); err != nil {
-			return rlr.UUId{}, err
-		}
-	}
+	inv.Give(id, s.text)
 	return id, nil
 }
 
@@ -520,7 +548,8 @@ func (t *Type) obtain(inv rlr.Invocation, field string, state State) (rlr.UUId, 
 	if err != nil {
 		return rlr.UUId{}, false, unavailable(err)
 	}
-	k, err := t.lay.key(slices.Index(t.unique, field), text)
+	u := slices.Index(t.unique, field)
+	k, err := t.lay.key(u, text)
 	if err != nil {
 		return rlr.UUId{}, false, unavailable(err)
 	}
@@ -531,11 +560,12 @@ func (t *Type) obtain(inv rlr.Invocation, field string, state State) (rlr.UUId, 
 	var id rlr.UUId
 	created := false
 	var position int64
+	r := &request{in: t.held}
 	err = t.st.Submit(ctx, func(tx *store.Tx) error {
 		position = 0
 		found := false
 		if k != nil {
-			id, found, err = parsed(tx.Find(ctx, t.table, keyColumn(field), k))
+			id, r.got, found, err = r.search(tx, t.lay.columns[1+u], k)
 		}
 		if err != nil {
 			return err
@@ -545,15 +575,15 @@ func (t *Type) obtain(inv rlr.Invocation, field string, state State) (rlr.UUId, 
 			created = err == nil
 		}
 		return err
-	}, nil)
+	}, r.after)
 	t.accepted(position, err)
-	if err := t.inserted(fresh, err); err != nil || !inv.Wants() {
+	if err := t.inserted(fresh, err); err != nil {
 		return id, created, err
 	}
 	if created {
 		inv.Give(id, text.text)
 	} else {
-		_ = t.give(inv, id)
+		inv.Give(id, r.got.text)
 	}
 	return id, created, nil
 }

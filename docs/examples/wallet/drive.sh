@@ -7,8 +7,9 @@
 #
 # The program runs its own scenario first, so the script waits until the fees of cy
 # have accrued three times. It then pays once, pays more
-# than a balance holds, deposits for a member without a wallet, and reads the
-# statement that a consumer wrote from the events of the payments.
+# than a balance holds, pays and deposits a negative amount, deposits for a member
+# without a wallet, and reads the statement that a consumer wrote from the events of
+# the payments.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 if [ -z "${BASE:-}" ]; then
@@ -45,6 +46,8 @@ await() {
 await /wallet/Bank/line '{"owner":"cy"}' '200 "cy: balance 5.00, fees owed 4.50 after 3 periods"'
 echo "ada pays cy 20.00: $(send /wallet/Bank/pay '{"from":"ada","to":"cy","amount":20.00}')"
 echo "cy pays bob 99.00: $(send /wallet/Bank/pay '{"from":"cy","to":"bob","amount":99.00}')"
+echo "cy pays ada -20.00: $(send /wallet/Bank/pay '{"from":"cy","to":"ada","amount":-20.00}')"
+echo "deposit of -5.00 for cy: $(send /wallet/Bank/deposit '{"owner":"cy","amount":-5.00}')"
 echo "deposit for eve: $(send /wallet/Bank/deposit '{"owner":"eve","amount":1.00}')"
 echo "deposit for cy: $(send /wallet/Bank/deposit '{"owner":"cy","amount":0.50}')"
 await /wallet/Bank/statement '{"owner":"cy"}' '200 ["opened","+5.00 leaves 5.00","+20.00 leaves 25.00","+0.50 leaves 25.50"]'

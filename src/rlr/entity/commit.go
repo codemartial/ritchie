@@ -223,8 +223,11 @@ func (l *layout) write(tx *store.Tx, table string, id rlr.UUId, version int64, s
 }
 
 // unstored reports whether the store shows that a transaction whose commit statement failed is not durable.
-func unstored(ctx context.Context, st *store.Store, table string, fresh []*change) bool {
+func (t *Type) unstored(ctx context.Context, st *store.Store, table string, fresh []*change) bool {
 	for _, c := range fresh {
+		if t.lay.stage(c.final) == archived {
+			continue
+		}
 		if _, _, found, err := st.Load(ctx, table, c.id.String(), nil); err == nil && !found {
 			return true
 		}

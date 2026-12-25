@@ -1,5 +1,6 @@
 deposit bob 20.00: 200 "25.00"
 the same deposit again: 200 "45.00"
+deposit bob -20.00: 422 {"type":"urn:ritchie:error:NotPositive","title":"NotPositive!","status":422,"detail":"NotPositive! { amount: -20.00 }","ritchieFields":{"amount":"-20.00"}}
 deposit for eve: 404 {"type":"urn:ritchie:error:NotFound","title":"NotFound!","status":404,"detail":"NotFound!"}
 place order 7: 204 
 place order 8 without a quantity: 422 {"type":"urn:ritchie:error:Invalid","title":"Invalid!","status":422,"detail":"Invalid! { order: 8 }","ritchieFields":{"order":8}}

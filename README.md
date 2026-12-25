@@ -80,7 +80,6 @@ $User.name() -> String {
 |`@Greeter`	|A stateless networked application boundary.|
 |`@Greeter.sayHello()`|	An API endpoint of the Greeter service.|
 
-```
 
 ## Building and running
 

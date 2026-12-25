@@ -12,6 +12,8 @@ Int PERIODS = 3
 
 Short! { Decimal balance, Decimal amount }
 
+NotPositive! { Decimal amount }
+
 $Wallet {
     unique Owner owner
     Tier tier
@@ -62,7 +64,12 @@ $Wallet.open(Owner owner, Tier tier) {
     Fees~>Due { wallet: w.id } every 100ms
 }
 
-$Wallet.credit(Decimal amount) -> Decimal {
+$Wallet.credit(
+    Decimal amount
+) -> Decimal | NotPositive! {
+    if amount <= 0.00 {
+        return NotPositive! { amount: amount }
+    }
     self.balance += amount
     Ledger~>Credited {
         wallet: self.id
@@ -75,7 +82,10 @@ $Wallet.credit(Decimal amount) -> Decimal {
 // Both wallets and all events commit together.
 $Wallet.pay(
     $Wallet to, Decimal amount
-) -> Decimal | Short! {
+) -> Decimal | Short! | NotPositive! {
+    if amount <= 0.00 {
+        return NotPositive! { amount: amount }
+    }
     if amount > self.balance {
         return Short! {
             balance: self.balance

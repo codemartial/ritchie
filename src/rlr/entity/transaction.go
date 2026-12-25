@@ -233,7 +233,7 @@ func (x *Transaction) holder(u int, k any) (rlr.UUId, bool) {
 			return id, true
 		}
 	}
-	id, found, err := parsed(x.t.st.Find(context.Background(), x.t.table, keyColumn(x.t.unique[u]), k))
+	id, _, found, err := x.t.held.locate(context.Background(), u, k)
 	if err != nil {
 		abandon(unavailable(err))
 	}

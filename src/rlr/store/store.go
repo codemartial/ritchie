@@ -333,26 +333,26 @@ func (t *Tx) Load(ctx context.Context, table string, id any, names []string) (ve
 	return load(ctx, t.tx, table, id, names)
 }
 
-// find returns the identifier of the record that holds a value in a field.
-func find(ctx context.Context, q row, table, field string, value any) (id string, found bool, err error) {
+// find returns the identifier and the version of the record that holds a value in a field.
+func find(ctx context.Context, q row, table, field string, value any) (id string, version int64, found bool, err error) {
 	if err := checked(table, field); err != nil {
-		return "", false, err
+		return "", 0, false, err
 	}
-	query := `SELECT "id" FROM ` + relation(table) + " WHERE " + quote("f_", field) + " = ?"
-	err = q.QueryRowContext(ctx, query, value).Scan(&id)
+	query := `SELECT "id", "version" FROM ` + relation(table) + " WHERE " + quote("f_", field) + " = ?"
+	err = q.QueryRowContext(ctx, query, value).Scan(&id, &version)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return "", 0, false, nil
 	}
-	return id, err == nil, err
+	return id, version, err == nil, err
 }
 
-// Find returns the identifier of the record that holds a value in a field.
-func (s *Store) Find(ctx context.Context, table, field string, value any) (id string, found bool, err error) {
+// Find returns the identifier and the version of the record that holds a value in a field.
+func (s *Store) Find(ctx context.Context, table, field string, value any) (id string, version int64, found bool, err error) {
 	return find(ctx, s.read, table, field, value)
 }
 
-// Find returns the identifier of such a record inside the transaction.
-func (t *Tx) Find(ctx context.Context, table, field string, value any) (id string, found bool, err error) {
+// Find returns the identifier and the version of such a record inside the transaction.
+func (t *Tx) Find(ctx context.Context, table, field string, value any) (id string, version int64, found bool, err error) {
 	return find(ctx, t.tx, table, field, value)
 }
 

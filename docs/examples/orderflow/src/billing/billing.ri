@@ -3,6 +3,8 @@ Billing~> {
     PaymentFailed { Int order }
 }
 
+NotPositive! { Decimal amount }
+
 $Account {
     unique String customer
     Decimal balance
@@ -18,7 +20,12 @@ $Account.charge(Int order, Decimal total) {
     Billing~>Paid { order: order }
 }
 
-$Account.deposit(Decimal amount) -> Decimal {
+$Account.deposit(
+    Decimal amount
+) -> Decimal | NotPositive! {
+    if amount <= 0.00 {
+        return NotPositive! { amount: amount }
+    }
     self.balance += amount
     return self.balance
 }
@@ -54,7 +61,7 @@ $Account.balance() -> Decimal {
 @Billing.deposit(
     String customer,
     Decimal amount
-) -> Decimal {
+) -> Decimal | NotPositive! {
     return $Account[customer: customer] \
         .deposit(amount)
 }

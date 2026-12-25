@@ -9,13 +9,13 @@
 
 @Bank.deposit(
     Owner owner, Decimal amount
-) -> Decimal {
+) -> Decimal | NotPositive! {
     return $Wallet[owner: owner].credit(amount)
 }
 
 @Bank.pay(
     Owner from, Owner to, Decimal amount
-) -> Decimal | Short! {
+) -> Decimal | Short! | NotPositive! {
     $Wallet payer = $Wallet[owner: from]
     $Wallet payee = $Wallet[owner: to]
     return payer.pay(payee, amount)

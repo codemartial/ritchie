@@ -2,8 +2,9 @@
 // memory and describes the request that a transaction submits to the commit loop
 // of the store. The loop is the only writer of the table and of the copies: it
 // publishes the copies of one request between an odd and an even value of epoch,
-// and pending holds the states of the batch that it is executing, so a lookup
-// and the conflict check of a commit read the copies without a lock.
+// it replaces a copy that a search for a key finds to be older than the stored
+// instance, and pending holds the states of the batch that it is executing, so a
+// lookup and the conflict check of a commit read the copies without a lock.
 package entity
 
 import (
@@ -50,6 +51,23 @@ func (in *instances) get(ctx context.Context, id rlr.UUId) (snapshot, bool, erro
 	return r.got, r.got.version != 0, nil
 }
 
+// locate returns the instance that holds a key in unique field u with its snapshot, and brings an older copy up to date.
+func (in *instances) locate(ctx context.Context, u int, key any) (rlr.UUId, snapshot, bool, error) {
+	column := in.lay.columns[1+u]
+	id, version, found, err := parsed(in.st.Find(ctx, in.table, column, key))
+	if err != nil {
+		return rlr.UUId{}, snapshot{}, false, err
+	}
+	if held, ok := in.held.Load(id); found && ok && held.(snapshot).version == version {
+		return id, held.(snapshot), true, nil
+	}
+	r := &request{in: in, column: column, key: key, wants: true}
+	if err := in.st.Submit(ctx, r.do, r.after); err != nil {
+		return rlr.UUId{}, snapshot{}, false, err
+	}
+	return r.wanted, r.got, r.got.version != 0, nil
+}
+
 // all returns the snapshots of several instances at one epoch between two commits, and whether all exist.
 func (in *instances) all(ctx context.Context, ids []rlr.UUId) ([]snapshot, uint64, bool, error) {
 	out := make([]snapshot, len(ids))
@@ -81,9 +99,11 @@ type fetched struct {
 	s  snapshot
 }
 
-// request is the work of one transaction, or of one lookup of an instance without a copy, on the commit loop.
+// request is the work of one transaction, or of one lookup by an identifier or by a key, on the commit loop.
 type request struct {
 	in        *instances
+	column    string
+	key       any
 	wanted    rlr.UUId
 	wants     bool
 	got       snapshot
@@ -98,6 +118,7 @@ type request struct {
 	accept    func(*store.Tx, *change) error
 	fetches   []fetched
 	planned   bool
+	expired   func() error
 }
 
 // current returns the snapshot of an instance as the batch has left it.
@@ -109,6 +130,12 @@ func (r *request) current(tx *store.Tx, id rlr.UUId) (snapshot, bool, error) {
 	if s, ok := in.held.Load(id); ok {
 		return s.(snapshot), true, nil
 	}
+	return r.fetch(tx, id)
+}
+
+// fetch returns the snapshot of an instance from the store and keeps it as the copy of the instance.
+func (r *request) fetch(tx *store.Tx, id rlr.UUId) (snapshot, bool, error) {
+	in := r.in
 	version, values, found, err := tx.Load(context.Background(), in.table, id.String(), []string{store.State})
 	if err != nil || !found {
 		return snapshot{}, false, err
@@ -120,11 +147,24 @@ func (r *request) current(tx *store.Tx, id rlr.UUId) (snapshot, bool, error) {
 	return s, true, nil
 }
 
+// search returns the instance that holds a key in a column with its snapshot, and replaces an older copy.
+func (r *request) search(tx *store.Tx, column string, key any) (rlr.UUId, snapshot, bool, error) {
+	id, version, found, err := parsed(tx.Find(context.Background(), r.in.table, column, key))
+	if err != nil || !found {
+		return rlr.UUId{}, snapshot{}, false, err
+	}
+	s, found, err := r.current(tx, id)
+	if err == nil && s.version < version {
+		s, found, err = r.fetch(tx, id)
+	}
+	return id, s, found, err
+}
+
 // plan decides the version and the state that each change writes, after no key that the method missed has a holder.
 func (r *request) plan(tx *store.Tx) error {
 	lay := r.in.lay
 	for _, a := range r.absent {
-		_, taken, err := tx.Find(context.Background(), r.in.table, lay.columns[1+a.field], a.key)
+		_, _, taken, err := tx.Find(context.Background(), r.in.table, lay.columns[1+a.field], a.key)
 		if err != nil {
 			return err
 		}
@@ -165,12 +205,21 @@ func (r *request) plan(tx *store.Tx) error {
 func (r *request) do(tx *store.Tx) error {
 	in := r.in
 	if r.wants {
-		s, _, err := r.current(tx, r.wanted)
-		r.got = s
+		var err error
+		if r.column != "" {
+			r.wanted, r.got, _, err = r.search(tx, r.column, r.key)
+		} else {
+			r.got, _, err = r.current(tx, r.wanted)
+		}
 		return err
 	}
 	if err := r.plan(tx); err != nil {
 		return err
+	}
+	if r.expired != nil {
+		if err := r.expired(); err != nil {
+			return err
+		}
 	}
 	r.planned = true
 	if err := r.write(tx); err != nil {
@@ -264,7 +313,7 @@ func (r *request) after(err error) {
 
 // commit stores the changes of one transaction and passes each new instance to establish.
 func (in *instances) commit(ctx context.Context, r *request) error {
-	if !written(r.changes) && len(r.fresh) == 0 && len(r.loose) == 0 && !publishes(r.changes) && !publishes(r.fresh) {
+	if !written(r.changes) && len(r.absent) == 0 && len(r.fresh) == 0 && len(r.loose) == 0 && !publishes(r.changes) && !publishes(r.fresh) {
 		return nil
 	}
 	r.in = in

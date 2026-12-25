@@ -7,9 +7,9 @@
 #
 # The program runs its own scenario first, so the script waits until order 5,
 # whose customer has no account, has failed its payment. It then
-# sends one deposit twice, which executes twice, places an order, places an order
-# that is not valid and an order for more stock than exists, waits for the final
-# states, and reads the queries.
+# sends one deposit twice, which executes twice, sends a negative deposit, places an
+# order, places an order that is not valid and an order for more stock than exists,
+# waits for the final states, and reads the queries.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 if [ -z "${BASE:-}" ]; then
@@ -46,6 +46,7 @@ await() {
 await 5 REJECTED_PAYMENT
 echo "deposit bob 20.00: $(send /billing/Billing/deposit '{"customer":"bob","amount":20.00}')"
 echo "the same deposit again: $(send /billing/Billing/deposit '{"customer":"bob","amount":20.00}')"
+echo "deposit bob -20.00: $(send /billing/Billing/deposit '{"customer":"bob","amount":-20.00}')"
 echo "deposit for eve: $(send /billing/Billing/deposit '{"customer":"eve","amount":1.00}')"
 echo "place order 7: $(send /orders/Orders/place '{"number":7,"customer":"bob","item":"widget","quantity":1,"total":15.00}')"
 echo "place order 8 without a quantity: $(send /orders/Orders/place '{"number":8,"customer":"ada","item":"widget","quantity":0,"total":15.00}')"

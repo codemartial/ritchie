@@ -5,6 +5,7 @@
 A club holds a wallet for each member. A member uses the wallet to deposit
 money, pay the club fees and pay other members. A payment that exceeds the
 balance in the wallet is refused, and wallet balance must never be negative.
+The amount of a deposit or a payment must be greater than zero.
 Each member receives a statement that lists every mutation of the wallet in the
 order in which it happened, a receipt for each payment, and a note in a mailbox
 when another member pays them. Each member owes a membership fee per period,
@@ -38,8 +39,9 @@ three streams, and services react to the streams.
 - **A payment is one transaction over two wallets.** `$Wallet.pay` takes
   the payee as a participant, debits the payer, credits the payee through
   `$Wallet.credit`, and publishes `Debited`, `Credited`, and `Paid` in the
-  same commit. The domain error `Short!` stores nothing, and a commit that
-  would break the invariant stores nothing and raises `Rejected!`.
+  same commit. The domain errors `Short!` and `NotPositive!` store nothing,
+  and a commit that would break the invariant stores nothing and raises
+  `Rejected!`.
 - **Statements follow from events.** `@Statements.post` consumes every
   event of `Ledger~>` and matches on its kind. Each event is keyed by the
   identity of its wallet, so the events of one wallet reach the consumer
@@ -83,5 +85,6 @@ notes, and committed version, then the report. A second run on the stored
 state finds the wallets, makes no payment, and prints the same state.
 
 `drive.sh` starts the program with `--serve`, pays and deposits, pays
-more than a balance holds, and reads a statement. `RITCHIE` gives the command when it is not
+more than a balance holds, pays and deposits a negative amount, and reads
+a statement. `RITCHIE` gives the command when it is not
 on the path, and `PORT` a port other than 7824.

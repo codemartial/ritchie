@@ -12,4 +12,5 @@ publishes `Paid` or `PaymentFailed`.
 - `@Billing.open` creates the account on its first call and finds it on
   a later one.
 - `@Billing.deposit` and `@Billing.balance` change and read one account.
-  A deposit over HTTP that is sent again credits the account again.
+  A deposit of zero or less raises `NotPositive!` and changes nothing. A
+  deposit over HTTP that is sent again credits the account again.

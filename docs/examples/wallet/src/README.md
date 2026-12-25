@@ -14,7 +14,8 @@ holds every rule that changes a balance or a fee.
   and an enum with a method can be a parameter of a service method, as
   `@Bank.open` requires. `c ? a : b` selects one of two values.
 - `PERIODS` is a module constant, and `Short!` is an error type whose
-  fields describe a refused payment.
+  fields describe a refused payment. `NotPositive!` refuses an amount of
+  zero or less, which would otherwise move money in the wrong direction.
 - `$Wallet` is an entity: a stored record with an identity. `unique`
   makes the owner identify one wallet, and `= 0.00` gives a field a
   default. Only the methods of the wallet read and write its fields, and
@@ -86,8 +87,8 @@ serves four of its methods over HTTP.
 - `@Bank.open` calls `$Wallet.open`, and its `handle` arm receives the
   `Duplicate!` of a second opening and returns, so the second opening
   changes nothing.
-- `-> Decimal | Short!` lists the error that the method can raise. A
-  lookup of an unknown owner raises `NotFound!`, which HTTP returns with
+- `-> Decimal | Short! | NotPositive!` lists the errors that the method
+  can raise. A lookup of an unknown owner raises `NotFound!`, which HTTP returns with
   status 404.
 
 ## `report.ri`

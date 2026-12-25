@@ -1,5 +1,7 @@
 ada pays cy 20.00: 200 "55.00"
 cy pays bob 99.00: 422 {"type":"urn:ritchie:error:Short","title":"Short!","status":422,"detail":"Short! { balance: 25.00, amount: 99.00 }","ritchieFields":{"balance":"25.00","amount":"99.00"}}
+cy pays ada -20.00: 422 {"type":"urn:ritchie:error:NotPositive","title":"NotPositive!","status":422,"detail":"NotPositive! { amount: -20.00 }","ritchieFields":{"amount":"-20.00"}}
+deposit of -5.00 for cy: 422 {"type":"urn:ritchie:error:NotPositive","title":"NotPositive!","status":422,"detail":"NotPositive! { amount: -5.00 }","ritchieFields":{"amount":"-5.00"}}
 deposit for eve: 404 {"type":"urn:ritchie:error:NotFound","title":"NotFound!","status":404,"detail":"NotFound!"}
 deposit for cy: 200 "25.50"
 statement of cy: 200 ["opened","+5.00 leaves 5.00","+20.00 leaves 25.00","+0.50 leaves 25.50"]

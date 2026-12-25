@@ -58,6 +58,7 @@ type Log struct {
 	consumed  map[string]bool
 	firing    sync.Mutex
 	settling  atomic.Bool
+	unsure    atomic.Bool
 }
 
 // Consumed reports whether a consumer of the program consumes a stream, which Bind records before the program starts.
@@ -193,6 +194,22 @@ func (l *Log) Accepted(position int64, streams ...string) {
 	l.mu.Unlock()
 }
 
+// Unknown reports a transaction with an unknown outcome, after which the log reads its end from the store.
+func (l *Log) Unknown() { l.unsure.Store(true) }
+
+// learn reads the end of the log from the store after an unknown outcome, because a refused position is assigned again.
+func (l *Log) learn() {
+	if !l.unsure.Swap(false) {
+		return
+	}
+	end, err := l.st.End(context.Background())
+	if err != nil {
+		l.unsure.Store(true)
+		return
+	}
+	l.Accepted(end)
+}
+
 // Publish accepts one event in its own transaction and returns when the event is durable.
 func (l *Log) Publish(ctx context.Context, e store.Publication) error {
 	var position int64
@@ -200,7 +217,10 @@ func (l *Log) Publish(ctx context.Context, e store.Publication) error {
 		position, err = l.Append(tx, e)
 		return err
 	})
-	if err == nil && position > 0 {
+	switch {
+	case errors.Is(err, store.ErrUnknown):
+		l.Unknown()
+	case err == nil && position > 0:
 		l.Accepted(position, e.Stream)
 	}
 	return err
@@ -215,6 +235,7 @@ const Tick = 25 * time.Millisecond
 func (l *Log) dispatch() {
 	for {
 		time.Sleep(Tick)
+		l.learn()
 		if l.settling.Load() {
 			continue
 		}
@@ -255,6 +276,9 @@ func (l *Log) fire(now int64) (int, error) {
 				return err
 			})
 			if err != nil {
+				if errors.Is(err, store.ErrUnknown) {
+					l.Unknown()
+				}
 				return fired, err
 			}
 			if position > 0 {

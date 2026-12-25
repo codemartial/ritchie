@@ -51,6 +51,7 @@ type Log interface {
 	Consumed(stream string) bool
 	Append(tx *store.Tx, e store.Publication) (int64, error)
 	Accepted(position int64, streams ...string)
+	Unknown()
 }
 
 const changedEvent = "Changed"
