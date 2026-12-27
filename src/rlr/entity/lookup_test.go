@@ -10,7 +10,7 @@ import (
 	"ritchie.dev/rlr/store"
 )
 
-// rename changes the name of a stored counter without its copy, as a commit does that the entity unit has not learned of.
+// rename changes the name of a stored counter without its copy, as a commit unknown to the entity unit does.
 func rename(t *testing.T, typ *Type, id rlr.UUId, name string) {
 	t.Helper()
 	rec, err := typ.encode(&counter{Name: name, Count: 9})

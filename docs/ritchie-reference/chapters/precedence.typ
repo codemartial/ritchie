@@ -52,8 +52,8 @@ a tighter operator: `a == not b` is rejected. Write `a == (not b)`.
 #strong[Coalescing] (`??`) sits below comparison and above additive, so
 `score ?? 0 < limit` is `(score ?? 0) < limit` and `m ?? n + 1` is
 `m ?? (n + 1)`. It associates right (`a ?? b ?? c` is `a ?? (b ?? c)`)
-and its left must be nullable. `??` and the ternary may not be direct operands
-of one another after parentheses are removed
+and its left must be nullable. A `??` expression and a ternary can be
+operands of one another only in parentheses
 (#link(<chap-expressions>)[Expressions]).
 
 #strong[Ternary] is non-associative. A ternary may not be the condition or an

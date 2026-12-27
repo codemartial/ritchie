@@ -607,18 +607,15 @@ label = a ?? b ?? "x"       // first present of a, b, then "x"
 `(score ?? 0) < limit`, and `m ?? n + 1` is `m ?? (n + 1)`. It is allowed
 in f-string slots and as a nested operand generally.
 
-`??` and the ternary may not be direct operands of one another after removing
-parentheses -- both contend for `?`. Combine by assigning the intermediate to a
-name, put one behind another expression such as a call, or use `if`/`else`
-(a statement, which mixes with `??` freely). As siblings -- separate
-arguments, fields, or elements -- they are fine; they just do not
-compose.
+A `??` expression that is an operand of a ternary, and a ternary that is an
+operand of `??`, must stand in parentheses, because both operators contain `?`.
+When a ternary is the right operand, the type of `b` is the type of the ternary.
 
 ```ritchie
-Bool f = a ?? b
-... f ? x : y                       // ok: intermediate named
+T r = a ?? (cond ? d : e)           // ok
+T s = (flag ?? false) ? d : e       // ok
+T t = flag ?? false ? d : e         // rejected: no parentheses
 if flag ?? false { ... }            // ok: ?? in an if condition
-T r = a ?? (cond ? d : e)           // rejected: a ternary as a ?? operand
 ```
 
 `x ??= b` is the matching coalescing assignment (#secref(<expressions-assignment>, cap: true)).

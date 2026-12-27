@@ -113,7 +113,6 @@ const (
 	TypeInvalidKey             = "type.invalid-key"
 	TypeInvalidField           = "type.invalid-field"
 	AssignmentInvalidTarget    = "assignment.invalid-target"
-	AssignmentFallibleOperand  = "assignment.fallible-operand"
 	NullableRepeated           = "nullable.repeated"
 	NullableUnresolved         = "nullable.unresolved"
 

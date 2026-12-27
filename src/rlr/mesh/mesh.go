@@ -2,8 +2,11 @@
 package mesh
 
 import (
+	"context"
 	"errors"
+	"hash/fnv"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"runtime/debug"
@@ -19,9 +22,35 @@ type Locator struct {
 	Publication, Module, Unit string
 }
 
+// UnitID identifies a unit by a hash of its names, which is the same in every process.
+type UnitID [16]byte
+
+// ID returns the identity of the unit.
+func (l Locator) ID() UnitID {
+	h := fnv.New128a()
+	for _, name := range []string{l.Publication, l.Module, l.Unit} {
+		io.WriteString(h, name)
+		h.Write([]byte{0})
+	}
+	return UnitID(h.Sum(nil))
+}
+
+// Link is what every invocation from one unit to another has in common, which their envelopes share and no one changes.
+type Link struct {
+	Source, Destination     Locator
+	SourceID, DestinationID UnitID
+
+	entity bool
+}
+
+// NewLink returns the link between two units.
+func NewLink(src, dst Locator) *Link {
+	return &Link{Source: src, Destination: dst, SourceID: src.ID(), DestinationID: dst.ID()}
+}
+
 // Envelope identifies one invocation with its budget as a remaining duration.
 type Envelope struct {
-	Source, Destination  Locator
+	*Link
 	Origin, RID, Attempt uint64
 	Budget               time.Duration
 }
@@ -32,23 +61,32 @@ type Instance struct {
 	State string
 }
 
-// Request is one invocation as a unit receives it, with the copies that its caller asks for.
+// CopyRequest is what a caller asks of an entity: copies of the instances, or of those that it may read later.
+type CopyRequest struct {
+	Wants bool
+	Later []uuid.UUID
+}
+
+// CopyReply is what an entity gives back: the copies asked for, and the instances whose copies are out of date.
+type CopyReply struct {
+	Held  []Instance
+	Stale []uuid.UUID
+}
+
+// Request is one invocation as a unit receives it, where Copies is nil when the caller asks for none.
 type Request struct {
 	Envelope Envelope
 	Method   string
 	Args     []any
-	Wants    bool
-	Later    []uuid.UUID
-	Stop     <-chan struct{}
+	Copies   *CopyRequest
 }
 
-// AppResponse is the final response that the handler of a completed invocation returns.
+// AppResponse is the final response of a completed handler, where Copies is nil when it gives none.
 type AppResponse struct {
 	Rejected bool
 	Err      error
 	Results  []any
-	Held     []Instance
-	Stale    []uuid.UUID
+	Copies   *CopyReply
 }
 
 // Response is the one response of a started invocation.
@@ -134,7 +172,7 @@ type UnitSpec struct {
 // Hosted is one unit as a target receives it.
 type Hosted struct {
 	Locator Locator
-	Serve   func(Request) Response
+	Serve   func(context.Context, Request) Response
 }
 
 // RecordKind classifies a telemetry record.
@@ -182,7 +220,51 @@ type Runtime struct {
 	defects     io.Writer
 	contains    bool
 	ids         atomic.Uint64
-	lanes       sync.Map
+	entry       *Link
+	outside     *caller
+
+	mu      sync.Mutex
+	callers map[Locator]*caller
+}
+
+// caller holds the outgoing invocations of one unit and its links to the units that it has called.
+type caller struct {
+	rt    *Runtime
+	unit  Locator
+	lane  lane
+	links atomic.Pointer[map[Locator]*Link]
+}
+
+// caller returns the outgoing side of a unit.
+func (rt *Runtime) caller(unit Locator) *caller {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	c := rt.callers[unit]
+	if c == nil {
+		c = &caller{rt: rt, unit: unit}
+		c.links.Store(&map[Locator]*Link{})
+		rt.callers[unit] = c
+	}
+	return c
+}
+
+// to returns the link to a unit, which it makes on the first call.
+func (c *caller) to(dst Locator) *Link {
+	if l := (*c.links.Load())[dst]; l != nil {
+		return l
+	}
+	c.rt.mu.Lock()
+	defer c.rt.mu.Unlock()
+	links := *c.links.Load()
+	if l := links[dst]; l != nil {
+		return l
+	}
+	l := NewLink(c.unit, dst)
+	l.entity = c.rt.entities[dst]
+	links = maps.Clone(links)
+	links[dst] = l
+	c.links.Store(&links)
+	return l
 }
 
 // lane holds the outgoing invocations of one unit.
@@ -194,10 +276,11 @@ type lane struct {
 
 // New is the caller runtime of a process whose units the realization built by host serves.
 func New(units []UnitSpec, host func([]Hosted) Realization, defects io.Writer) *Runtime {
-	rt := &Runtime{defects: defects, contains: Contains(), entities: map[Locator]bool{}}
+	rt := &Runtime{defects: defects, contains: Contains(), entities: map[Locator]bool{}, callers: map[Locator]*caller{}}
+	rt.entry, rt.outside = NewLink(Locator{}, Locator{}), rt.caller(Locator{})
 	hosted := make([]Hosted, len(units))
 	for i, u := range units {
-		hosted[i] = Hosted{Locator: u.Locator, Serve: rt.contained(u.Handler)}
+		hosted[i] = Hosted{Locator: u.Locator, Serve: rt.contained(rt.caller(u.Locator), u.Handler)}
 		if u.Entity {
 			rt.entities[u.Locator] = true
 		}
@@ -263,12 +346,13 @@ func (rt *Runtime) limit() int {
 type Invocation struct {
 	Envelope Envelope
 	rt       *Runtime
+	from     *caller
 	unclean  atomic.Bool
 	altered  atomic.Bool
 	deadline time.Time
 	hop      time.Duration
 	each     time.Duration
-	stop     <-chan struct{}
+	ctx      context.Context
 
 	mu     sync.Mutex
 	placed int
@@ -322,8 +406,8 @@ func (inv *Invocation) vacate(c *Call) {
 	}
 }
 
-// Stopped is closed when the cancel signal of the caller has arrived.
-func (inv *Invocation) Stopped() <-chan struct{} { return inv.stop }
+// Context is done when the budget of the invocation has ended or its caller has cancelled it.
+func (inv *Invocation) Context() context.Context { return inv.ctx }
 
 // Altered reports whether the invocation may have altered relevant state.
 func (inv *Invocation) Altered() bool { return inv.altered.Load() || inv.unclean.Load() }
@@ -331,8 +415,8 @@ func (inv *Invocation) Altered() bool { return inv.altered.Load() || inv.unclean
 // Client is the record of a caller outside every unit, each of whose invocations is an entry under the budget.
 func (rt *Runtime) Client(budget time.Duration) *Invocation {
 	origin := rt.ids.Add(1)
-	env := Envelope{Origin: origin, RID: origin, Budget: budget}
-	return &Invocation{Envelope: env, rt: rt, deadline: time.Now().Add(budget), hop: rt.realization.Allocate(env).HopLoss}
+	env := Envelope{Link: rt.entry, Origin: origin, RID: origin, Budget: budget}
+	return &Invocation{Envelope: env, rt: rt, from: rt.outside, deadline: time.Now().Add(budget), hop: rt.realization.Allocate(env).HopLoss, ctx: context.Background()}
 }
 
 // EntryBudget is the budget that the realization allocates to an entry without one of its own.
@@ -372,7 +456,6 @@ type Call struct {
 	began   time.Time
 	unit    Unit
 	mutates bool
-	entity  bool
 	placed  bool
 	lane    *lane
 	state   atomic.Uint32
@@ -406,7 +489,7 @@ func (inv *Invocation) StartAhead(dst Locator, method string, args []any, watch 
 
 // start dispatches one invocation as Start does, with a caller deadline when bounded.
 func (inv *Invocation) start(dst Locator, req Request, mutates bool, bounded, ahead bool, watch func(Response)) *Call {
-	c := &Call{inv: inv, began: time.Now(), mutates: mutates, entity: inv.rt.entities[dst], reply: make(chan Response, 1), watch: watch}
+	c := &Call{inv: inv, began: time.Now(), mutates: mutates, reply: make(chan Response, 1), watch: watch}
 	unit, found := inv.rt.realization.Locate(dst)
 	if !found {
 		c.state.Store(callEnded)
@@ -424,8 +507,9 @@ func (inv *Invocation) start(dst Locator, req Request, mutates bool, bounded, ah
 	}
 	c.unit = unit
 	c.req = req
+	c.lane = &inv.from.lane
 	c.req.Envelope = Envelope{
-		Source: inv.Envelope.Destination, Destination: dst,
+		Link:   inv.from.to(dst),
 		Origin: inv.Envelope.Origin, RID: inv.rt.ids.Add(1), Attempt: inv.rt.ids.Add(1),
 	}
 	if o, ok := unit.(Observer); ok {
@@ -437,11 +521,6 @@ func (inv *Invocation) start(dst Locator, req Request, mutates bool, bounded, ah
 		c.expiry = time.AfterFunc(c.wait(), c.expire)
 		c.mu.Unlock()
 	}
-	l, found := inv.rt.lanes.Load(inv.Envelope.Destination)
-	if !found {
-		l, _ = inv.rt.lanes.LoadOrStore(inv.Envelope.Destination, &lane{})
-	}
-	c.lane = l.(*lane)
 	if !mutates && !ahead {
 		inv.mu.Lock()
 		if inv.placed >= inv.rt.limit() {
@@ -489,7 +568,7 @@ func (c *Call) end(r Response) {
 		c.expiry.Stop()
 	}
 	c.mu.Unlock()
-	if c.mutates && c.inv.rt.alters(r, c.entity) {
+	if c.mutates && c.inv.rt.alters(r, c.req.Envelope.entity) {
 		c.inv.altered.Store(true)
 	}
 	var outcome string
@@ -594,34 +673,25 @@ func (c *Call) cancel() {
 	c.release()
 }
 
-// Settle is the demand point of an invocation, at which the caller waits for its local settlement.
-func (c *Call) Settle(stops ...<-chan struct{}) (Response, bool) {
-	var first, second <-chan struct{}
-	if len(stops) > 0 {
-		first = stops[0]
-	}
-	if len(stops) > 1 {
-		second = stops[1]
-	}
+// Settle is the demand point of an invocation, at which the caller waits for its local settlement or the end of ctx.
+func (c *Call) Settle(ctx context.Context) (Response, bool) {
 	select {
 	case r := <-c.reply:
-		return c.inv.Obtain(Settled(r)), true
-	case <-first:
-	case <-second:
+		return c.inv.received(r), true
+	case <-ctx.Done():
 	}
 	c.Abandon()
 	return <-c.reply, false
 }
 
 // Await is the demand point of an invocation as Settle is.
-func (c *Call) Await(wake, first, second <-chan struct{}) (Response, bool) {
+func (c *Call) Await(ctx context.Context, wake <-chan struct{}) (Response, bool) {
 	select {
 	case r := <-c.reply:
-		return c.inv.Obtain(Settled(r)), true
+		return c.inv.received(r), true
 	case <-wake:
 		return Response{}, false
-	case <-first:
-	case <-second:
+	case <-ctx.Done():
 	}
 	c.Abandon()
 	return <-c.reply, true
@@ -632,13 +702,17 @@ func (inv *Invocation) Dispatch(dst Locator, method string, mutates bool, args [
 	return inv.start(dst, Request{Method: method, Args: args}, mutates, false, false, nil).reply
 }
 
-// Obtain is the demand point of a dispatched invocation without a caller deadline.
-func (inv *Invocation) Obtain(p Pending) Response {
-	r := <-p
+// received notes a response without a verdict and returns the response.
+func (inv *Invocation) received(r Response) Response {
 	if !r.Clean {
 		inv.unclean.Store(true)
 	}
 	return r
+}
+
+// Obtain is the demand point of a dispatched invocation without a caller deadline.
+func (inv *Invocation) Obtain(p Pending) Response {
+	return inv.received(<-p)
 }
 
 const PanicEnv = "RITCHIE_PANIC"
@@ -649,10 +723,14 @@ func Contains() bool { return os.Getenv(PanicEnv) != "1" }
 // Contains reports whether the runtime of the invocation contains host faults.
 func (inv *Invocation) Contains() bool { return inv.rt.contains }
 
-// contained wraps a handler so that a recoverable host fault ends only its own invocation.
-func (rt *Runtime) contained(h Handler) func(Request) Response {
-	return func(req Request) (resp Response) {
-		inv := &Invocation{Envelope: req.Envelope, rt: rt, deadline: time.Now().Add(req.Envelope.Budget), hop: rt.realization.Allocate(req.Envelope).HopLoss, stop: req.Stop}
+// contained wraps a handler, whose unit calls through from, so that a host fault ends only its own invocation.
+func (rt *Runtime) contained(from *caller, h Handler) func(context.Context, Request) Response {
+	return func(ctx context.Context, req Request) (resp Response) {
+		deadline, limited := ctx.Deadline()
+		if !limited {
+			deadline = time.Now().Add(req.Envelope.Budget)
+		}
+		inv := &Invocation{Envelope: req.Envelope, rt: rt, from: from, deadline: deadline, hop: rt.realization.Allocate(req.Envelope).HopLoss, ctx: ctx}
 		defer func() {
 			if !rt.contains {
 				return

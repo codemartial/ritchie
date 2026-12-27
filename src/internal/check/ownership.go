@@ -23,10 +23,10 @@ const (
 
 // Modes is the table of operand modes beside a kernel program.
 type Modes struct {
-	operands  map[syntax.Expr]Mode
-	refers    map[*syntax.IterFor]bool
-	snapshots map[*syntax.IterFor]bool
-	fresh     map[*syntax.Closure]map[root]bool
+	operands map[syntax.Expr]Mode
+	refers   map[*syntax.IterFor]bool
+	holds    map[*syntax.IterFor]bool
+	fresh    map[*syntax.Closure]map[root]bool
 }
 
 // Of returns the mode of an operand, which is Copy for an operand that the table does not hold.
@@ -40,8 +40,8 @@ func (m *Modes) Of(x syntax.Expr) Mode {
 // Refers reports whether the copied variable of an iterator loop refers to its element.
 func (m *Modes) Refers(s *syntax.IterFor) bool { return m != nil && m.refers[s] }
 
-// Snapshot reports whether an iterator loop walks an independent copy of its source.
-func (m *Modes) Snapshot(s *syntax.IterFor) bool { return m != nil && m.snapshots[s] }
+// Holds reports whether the body of an iterator loop consumes the source of the loop.
+func (m *Modes) Holds(s *syntax.IterFor) bool { return m != nil && m.holds[s] }
 
 // Fresh reports whether each call of a closure takes an independent copy of a captured local.
 func (m *Modes) Fresh(p *Program, c *syntax.Closure, x syntax.Expr) bool {
@@ -54,12 +54,10 @@ func (m *Modes) Fresh(p *Program, c *syntax.Closure, x syntax.Expr) bool {
 
 // owner is the state of the ownership analysis of one kernel program.
 type owner struct {
-	p       *Program
-	modes   *Modes
-	lent    map[*syntax.Func][]bool
-	units   []*unit
-	routine map[*syntax.Func]*unit
-	loops   []*hold
+	p     *Program
+	modes *Modes
+	lent  map[*syntax.Func][]bool
+	units []*unit
 }
 
 // unit is one routine or closure under analysis.
@@ -109,14 +107,12 @@ type hold struct {
 	s       *syntax.IterFor
 	at      place
 	futures bool
-	settled bool
-	early   bool
 }
 
 // Ownership returns the table of operand modes of a kernel program.
 func (p *Program) Ownership() *Modes {
-	o := &owner{p: p, lent: map[*syntax.Func][]bool{}, routine: map[*syntax.Func]*unit{},
-		modes: &Modes{operands: map[syntax.Expr]Mode{}, refers: map[*syntax.IterFor]bool{}, snapshots: map[*syntax.IterFor]bool{},
+	o := &owner{p: p, lent: map[*syntax.Func][]bool{},
+		modes: &Modes{operands: map[syntax.Expr]Mode{}, refers: map[*syntax.IterFor]bool{}, holds: map[*syntax.IterFor]bool{},
 			fresh: map[*syntax.Closure]map[root]bool{}}}
 	for _, f := range p.Files {
 		for _, d := range f.Decls {
@@ -132,11 +128,10 @@ func (p *Program) Ownership() *Modes {
 		for i, s := range u.sites {
 			s.failing = lv.failed[s.in.node].Bit(i) == 1
 			live := lv.after[s.in.node].Bit(i) == 1 || s.failing && !(s.inPlace && (s.whole || s.keeps))
-			s.taken = !live && !s.bound && u.clean(s) && !slices.ContainsFunc(s.held, o.early)
+			s.taken = !live && !s.bound && u.clean(s) && (s.inPlace || len(s.held) == 0)
 		}
 		u.share()
 	}
-	o.conflicts()
 	for _, u := range o.units {
 		for _, s := range u.sites {
 			if !s.taken {
@@ -144,7 +139,7 @@ func (p *Program) Ownership() *Modes {
 			}
 			o.modes.operands[s.x] = Consume
 			for _, l := range s.held {
-				o.modes.snapshots[l.s] = true
+				o.modes.holds[l.s] = true
 			}
 		}
 		for _, r := range slices.Backward(u.results) {
@@ -192,7 +187,6 @@ func (o *owner) add(fn *syntax.Func, closure *syntax.Closure, body []syntax.Stmt
 	u.self = en.Owner != nil && en.Owner.Kind == resolve.StructKind && en.Level != resolve.TypeLevel
 	o.units = append(o.units, u)
 	if closure == nil {
-		o.routine[fn] = u
 		return
 	}
 	u.declared = map[syntax.Node]bool{}
@@ -231,9 +225,7 @@ func (o *owner) alterable(body syntax.Node, r root, met map[*syntax.Func]bool) b
 			}
 			k := o.p.callees[n]
 			switch {
-			case k != nil && k.op != nil:
-				found = found || k.op.Row.Ref
-			case !o.mutates(n):
+			case !o.p.mutates(n):
 			case k == nil || k.fn == nil || k.fn.Body == nil || o.rewrites(n.Receiver):
 				found = true
 			case !met[k.fn]:
@@ -337,15 +329,15 @@ func (p *Program) deep(t syntax.Type) bool {
 }
 
 // mutates reports whether a method call runs a method that can change the place of its receiver.
-func (o *owner) mutates(x *syntax.MethodCall) bool {
-	k := o.p.callees[x]
+func (p *Program) mutates(x *syntax.MethodCall) bool {
+	k := p.callees[x]
 	switch {
 	case k == nil:
 		return true
 	case k.op != nil:
-		return false
+		return k.op.Row.Ref
 	}
-	return k.fn == nil || o.p.Table.Of(k.fn).Level != resolve.TypeLevel
+	return k.fn == nil || p.Table.Of(k.fn).Level != resolve.TypeLevel
 }
 
 // start returns the root of a path of field and index selections.
@@ -366,7 +358,7 @@ func (o *owner) writes(n syntax.Node, r root) bool {
 				}
 			}
 		case *syntax.MethodCall:
-			if tr, ok := o.start(n.Receiver); ok && tr == r && o.mutates(n) {
+			if tr, ok := o.start(n.Receiver); ok && tr == r && o.p.mutates(n) {
 				found = true
 			}
 		}
@@ -477,7 +469,6 @@ func (u *unit) stmt(s syntax.Stmt) {
 		}
 		if ok {
 			l := &hold{s: s, at: at, futures: Futures(p.types[s.Source])}
-			u.o.loops = append(u.o.loops, l)
 			u.held = append(u.held, l)
 		}
 		u.stmts(s.Body.Stmts)
@@ -563,6 +554,8 @@ func (u *unit) call(x, recv syntax.Expr, args []syntax.Expr, in *statement, whol
 				if i == 0 && in != nil && u.first(x) != nil && u.first(a) != nil {
 					u.results = append(u.results, result{a, whole && u.sole(x) != nil})
 				}
+			case i > 0 && k.op.Stores(i) && u.apart(args[0], a):
+				u.transfer(a, in, x)
 			case i > 0 || row.InPlace == nil || !u.site(&site{x: a, in: in, call: x, inPlace: true, whole: whole, keeps: row.Keeps && !holdsFuture(p.types[a])}):
 				u.o.modes.operands[a] = Borrow
 			}
@@ -585,6 +578,13 @@ func (u *unit) call(x, recv syntax.Expr, args []syntax.Expr, in *statement, whol
 			}
 		}
 	}
+}
+
+// apart reports whether an operand reads another root than the collection of its call.
+func (u *unit) apart(collection, x syntax.Expr) bool {
+	from, ok := u.o.start(collection)
+	at, _ := u.o.start(x)
+	return !ok || from != at
 }
 
 // transfer records an operand that its receiver keeps as a site when a transfer of its type copies storage.
@@ -667,7 +667,7 @@ func (u *unit) clean(s *site) bool {
 			ok = ok && (inside || !slices.Contains(p.captures(x), s.at.root))
 			return
 		case *syntax.MethodCall:
-			if at, reads := p.placeOf(x.Receiver); reads && (at.overlaps(s.at) || slices.Contains(s.at.reads, at.root)) && u.o.mutates(x) {
+			if at, reads := p.placeOf(x.Receiver); reads && (at.overlaps(s.at) || slices.Contains(s.at.reads, at.root)) && p.mutates(x) {
 				ok = false
 			}
 		}
@@ -718,142 +718,39 @@ func (u *unit) share() {
 	}
 }
 
-// receiver is a call in a body of an instance method of a struct on a receiver that is a place.
-type receiver struct {
-	fn *syntax.Func
-	at place
-}
-
-// reach returns the calls of instance methods of structs on a receiver at a root, outside the closures of a body.
-func (o *owner) reach(body syntax.Node, r root) []receiver {
-	var calls []receiver
-	syntax.Inspect(body, func(n syntax.Node) bool {
-		switch n := n.(type) {
-		case *syntax.Closure:
-			return false
-		case *syntax.MethodCall:
-			at, ok := o.p.placeOf(n.Receiver)
-			if !ok || at.root != r || !o.mutates(n) {
-				break
-			}
-			if k := o.p.callees[n]; k != nil && k.fn != nil && o.routine[k.fn] != nil && o.routine[k.fn].self {
-				calls = append(calls, receiver{k.fn, at})
-			}
-		}
-		return true
-	})
-	return calls
-}
-
-// early reports whether an iterator loop walks a collection of futures.
-func (o *owner) early(l *hold) bool {
-	if !l.settled {
-		l.settled = true
-		l.early = l.futures
-		if !l.early {
-			l.early, _ = o.alters(l.s.Body.Stmts, l.at, map[*syntax.Func]bool{})
-		}
+// Alters reports whether the body of an iterator loop can change the place that the loop reads its source from.
+func (p *Program) Alters(s *syntax.IterFor) bool {
+	at, ok := p.placeOf(s.Source)
+	if !ok {
+		return false
 	}
-	return l.early
-}
-
-// alters reports whether a statement list can change a part of a place before a statement replaces it as a whole.
-func (o *owner) alters(stmts []syntax.Stmt, at place, open map[*syntax.Func]bool) (altered, replaced bool) {
-	stable := !slices.ContainsFunc(at.steps, func(s step) bool { return s.field == "" && s.literal == "" })
-	for _, s := range stmts {
-		if b, ok := s.(*syntax.Block); ok {
-			if altered, replaced = o.alters(b.Stmts, at, open); altered || replaced {
-				return altered, replaced
-			}
-			continue
-		}
-		if o.changes(s, at, open) {
-			return true, false
-		}
-		st, ok := s.(*syntax.Store)
-		if ok && stable && slices.ContainsFunc(st.Targets, func(t syntax.Expr) bool {
-			to, ok := o.p.placeOf(t)
-			return ok && to.covers(at)
-		}) {
-			return false, true
-		}
-	}
-	return false, false
-}
-
-// changes reports whether a statement, outside its closures, can change a part of the value of a place.
-func (o *owner) changes(s syntax.Stmt, at place, open map[*syntax.Func]bool) bool {
-	part := func(to place) bool { return len(to.steps) > len(at.steps) && to.within(at) }
 	found := false
-	syntax.Inspect(s, func(n syntax.Node) bool {
+	syntax.Inspect(s.Body, func(n syntax.Node) bool {
 		switch n := n.(type) {
 		case *syntax.Closure:
 			return false
 		case *syntax.Store:
-			for _, t := range n.Targets {
-				to, ok := o.p.placeOf(t)
-				found = found || ok && part(to)
-			}
+			found = found || slices.ContainsFunc(n.Targets, func(t syntax.Expr) bool {
+				to, ok := p.placeOf(t)
+				return ok && (to.overlaps(at) || to.shared && at.shared)
+			})
+		case *syntax.Call:
+			k := p.callees[n]
+			found = found || at.shared && (k == nil || k.op == nil)
 		case *syntax.MethodCall:
-			recv, ok := o.p.placeOf(n.Receiver)
-			switch {
-			case !ok || recv.root != at.root || !o.mutates(n):
-			case part(recv):
-				found = true
-			case at.within(recv):
-				k := o.p.callees[n]
-				switch {
-				case k == nil || k.fn == nil || open[k.fn]:
-					found = true
-				case o.routine[k.fn] != nil && o.routine[k.fn].self:
-					open[k.fn] = true
-					found, _ = o.alters(k.fn.Body.Stmts, place{root: root{self: true}, steps: at.steps[len(recv.steps):]}, open)
-					delete(open, k.fn)
-				}
-			}
+			recv, ok := p.placeOf(n.Receiver)
+			k := p.callees[n]
+			found = found || at.shared && (k == nil || k.op == nil) || ok && recv.overlaps(at) && p.changes(n)
 		}
 		return !found
 	})
 	return found
 }
 
-// taking returns the consumed sites whose storage can hold a place of the receiver of a method.
-func (o *owner) taking(fn *syntax.Func, at place, open map[*syntax.Func]int) []*site {
-	if n, ok := open[fn]; ok && n == len(at.steps) {
-		return nil
+// changes reports whether a method call can change its receiver, where the body of a struct method decides.
+func (p *Program) changes(x *syntax.MethodCall) bool {
+	if k := p.callees[x]; k != nil && k.fn != nil && p.Table.Of(k.fn).Routine == resolve.StructMethod {
+		return p.mutators[k.fn]
 	}
-	open[fn] = len(at.steps)
-	var out []*site
-	for _, s := range o.routine[fn].sites {
-		if s.taken && at.within(s.at) {
-			out = append(out, s)
-		}
-	}
-	for _, c := range o.reach(fn.Body, root{self: true}) {
-		if at.within(c.at) {
-			out = append(out, o.taking(c.fn, place{root: root{self: true}, steps: at.steps[len(c.at.steps):]}, open)...)
-		}
-	}
-	return out
-}
-
-// conflicts settles each iterator loop whose body calls.
-func (o *owner) conflicts() {
-	for _, l := range o.loops {
-		var sites []*site
-		for _, c := range o.reach(l.s.Body, l.at.root) {
-			if l.at.within(c.at) {
-				sites = append(sites, o.taking(c.fn, place{root: root{self: true}, steps: l.at.steps[len(c.at.steps):]}, map[*syntax.Func]int{})...)
-			}
-		}
-		switch {
-		case len(sites) == 0:
-		case !o.early(l):
-			o.modes.snapshots[l.s] = true
-		default:
-			for _, s := range sites {
-				s.taken = false
-			}
-		}
-	}
+	return p.mutates(x)
 }

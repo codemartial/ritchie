@@ -42,14 +42,11 @@ func TestKeyedDictionaryRetainsFirstKey(t *testing.T) {
 	if _, fault := ZipKeyed([]Decimal{one("5.0")}, []string{}, KeyOfDecimal, Same[string]); fault != LengthMismatch {
 		t.Errorf("ZipKeyed over unequal lengths = %v, want LengthMismatch", fault)
 	}
-	c := CloneKeyed(m, Same[string])
-	StoreKeyed(c, KeyOfDecimal(one("2")), one("2"), "z")
-	if v, _ := LookupKeyed(m, KeyOfDecimal(one("2"))); v != "z" {
-		if v != "c" {
-			t.Errorf("clone shares storage: original holds %q", v)
-		}
-	} else {
-		t.Error("CloneKeyed shares storage with its source")
+	d := NewDict(m)
+	c := d.Dup(nil)
+	StoreKeyed(c.Own(nil), KeyOfDecimal(one("2")), one("2"), "z")
+	if v, _ := LookupKeyed(d.Items(), KeyOfDecimal(one("2"))); v != "c" {
+		t.Errorf("a write to a copy changes the original, which holds %q, want c", v)
 	}
 	pairs := PairsKeyed(m)
 	if len(pairs) != 2 {

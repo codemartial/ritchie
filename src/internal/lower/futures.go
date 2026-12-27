@@ -524,7 +524,7 @@ func (w *pass) stmt(s syntax.Stmt) {
 	case *syntax.IterFor:
 		w.block(s.Source)
 		v := local{s, s.Vars[len(s.Vars)-1]}
-		if l, ok := w.local(s.Source); ok && w.held[l] == elements && !w.fixed[v] {
+		if l, ok := w.local(s.Source); ok && w.held[l] == elements && !w.fixed[v] && !w.indexed[v] {
 			w.kept[s.Source] = true
 			if w.held[v] != whole {
 				w.held[v], w.grew = whole, true

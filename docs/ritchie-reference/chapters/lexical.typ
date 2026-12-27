@@ -392,10 +392,12 @@ f`path is {root}/{leaf}`
 - `{{` and `}}` contribute literal braces outside a slot.
 - Interpolation slots nest braces: the slot ends at the brace that
   balances its opener, so `{ point{x: 1} }` is one slot.
-- Slot text is taken verbatim between its braces and no escape is
-  processed inside it. A double quote inside a slot ends a quoted
-  f-string, so a slot that needs a quoted String literal uses the raw
-  form, where only a backtick ends the literal.
+- A slot can hold any literal, including a String literal or another
+  f-string with the quote of the enclosing f-string, as in
+  `f"{totals["ada"]}"`. A quote or a brace inside such a literal does
+  not end the slot or the enclosing f-string.
+- Slot text is taken verbatim between its braces. An escape is processed
+  only inside a literal that the slot holds, by the rules of that literal.
 - Each slot is a restricted expression (no top-level assignment, no
   `handle` suffix); see `interpolation-expr` in
   #link(<chap-grammar>)[the grammar].

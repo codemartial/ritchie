@@ -70,6 +70,36 @@ func TestLexerYieldsStatedTokens(t *testing.T) {
 	}
 }
 
+func TestSlotHoldsStringLiterals(t *testing.T) {
+	for _, c := range []struct{ text, slot string }{
+		{`f"{names["ada"]}"`, `names["ada"]`},
+		{`f"{"}"}"`, `"}"`},
+		{`f"{"a\"b"}"`, `"a\"b"`},
+		{`f"{f"{n + 1}"}"`, `f"{n + 1}"`},
+		{"f\"{`}`}\"", "`}`"},
+	} {
+		f, _ := source.New("lex", 0, []byte(c.text))
+		toks, diags := Lex(f)
+		if len(diags) > 0 {
+			t.Errorf("%s: diagnostics %s", c.text, describe(diags))
+			continue
+		}
+		parts := toks[0].Parts
+		if len(parts) != 1 || !parts[0].Slot || f.Text[parts[0].Start:parts[0].End] != c.slot {
+			t.Errorf("%s: parts = %+v, want one slot %s", c.text, parts, c.slot)
+		}
+	}
+}
+
+func TestSlotEndsBeforeItsLiteralDoes(t *testing.T) {
+	for _, text := range []string{`f"{name"`, `f"{name", "b"`} {
+		f, _ := source.New("lex", 0, []byte(text))
+		if _, diags := Lex(f); len(diags) == 0 || diags[0].Reason != "interpolation.unterminated" {
+			t.Errorf("%s: diagnostics %s, want interpolation.unterminated first", text, describe(diags))
+		}
+	}
+}
+
 func TestFormattedStringTokenParts(t *testing.T) {
 	f, _ := source.New("lex", 0, []byte("f\"a{{b}} {x + 1} c\""))
 	toks, diags := Lex(f)

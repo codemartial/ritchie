@@ -146,10 +146,10 @@ func handler(u UnitSpec) mesh.Handler {
 			return mesh.AppResponse{Rejected: true}
 		}
 		scope := newScope(inv)
-		scope.wants, scope.later = req.Wants, req.Later
+		scope.asked = req.Copies
 		results, err := m.Invoke(scope, req.Args)
 		if err != nil {
-			if !stopped(inv) {
+			if inv.Context().Err() == nil {
 				report(serviceLevel, module, err.(RitchieError))
 			}
 			if inv.Altered() && CategoryOf(outcomeName(err)) == RequestFailure {
@@ -157,17 +157,7 @@ func handler(u UnitSpec) mesh.Handler {
 			}
 			return mesh.AppResponse{Err: err}
 		}
-		return mesh.AppResponse{Results: results, Held: scope.given, Stale: scope.stale}
-	}
-}
-
-// stopped reports whether the cancel signal of the caller of an invocation has arrived.
-func stopped(inv *mesh.Invocation) bool {
-	select {
-	case <-inv.Stopped():
-		return true
-	default:
-		return false
+		return mesh.AppResponse{Results: results, Copies: scope.reply}
 	}
 }
 

@@ -34,6 +34,20 @@ type Operation struct {
 	Arguments []Conversion
 }
 
+// Input returns the type that the signature of the row gives an argument, where the last parameter of a row can repeat.
+func (o *Operation) Input(i int) syntax.Type {
+	if len(o.Row.Inputs) == 0 {
+		return nil
+	}
+	return o.Row.Inputs[min(i, len(o.Row.Inputs)-1)]
+}
+
+// Stores reports whether the in-place function of the row puts an argument into the collection that it changes.
+func (o *Operation) Stores(i int) bool {
+	_, letter := builtin.Letter(o.Input(i))
+	return letter && o.Row.InPlace != nil && slices.Contains(o.Row.InPlaceExtra, builtin.Clone)
+}
+
 // Element returns the type of the values that the collection of the call holds.
 func (o *Operation) Element() syntax.Type {
 	if v := o.Bindings["V"]; v != nil {

@@ -3,6 +3,8 @@
 package check
 
 import (
+	"slices"
+
 	"ritchie.dev/internal/builtin"
 	"ritchie.dev/internal/resolve"
 	"ritchie.dev/internal/syntax"
@@ -80,6 +82,32 @@ func (p *Program) Copy(t syntax.Type) builtin.Copy {
 	return p.copy(t, map[*resolve.Entry]bool{})
 }
 
+// comparable reports whether == applies to values of a type.
+func (p *Program) comparable(t syntax.Type) bool { return p.compares(t, map[*resolve.Entry]bool{}) }
+
+// compares reports whether a type holds no function or runtime value, visiting each struct and error type once.
+func (p *Program) compares(t syntax.Type, seen map[*resolve.Entry]bool) bool {
+	switch t := t.(type) {
+	case *syntax.Named:
+		if t.Module == "r" {
+			return false
+		}
+		e := p.Table.Lookup(t.Module, t.Name)
+		if e == nil || e.Kind != resolve.StructKind && !isError(t) || seen[e] {
+			return true
+		}
+		seen[e] = true
+		return !slices.ContainsFunc(p.Fields(e), func(f *syntax.Field) bool { return !p.compares(p.Table.Type(f.Type), seen) })
+	case *syntax.Array:
+		return p.compares(t.Elem, seen)
+	case *syntax.Dict:
+		return p.compares(t.Value, seen)
+	case *syntax.Nullable:
+		return p.compares(t.Elem, seen)
+	}
+	return false
+}
+
 // copy returns the copy class of a type, visiting each struct once.
 func (p *Program) copy(t syntax.Type, seen map[*resolve.Entry]bool) builtin.Copy {
 	if c, ok := builtin.Of(t); ok {
@@ -90,7 +118,7 @@ func (p *Program) copy(t syntax.Type, seen map[*resolve.Entry]bool) builtin.Copy
 		return builtin.Deep
 	case *syntax.Nullable:
 		if p.Recursive(t.Elem) {
-			return builtin.Flat
+			return builtin.Deep
 		}
 		return p.copy(t.Elem, seen)
 	case *syntax.Named:

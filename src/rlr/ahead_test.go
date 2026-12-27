@@ -14,7 +14,7 @@ func TestLoopExitCancelsAheadBodies(t *testing.T) {
 		return l.Run(func(inv Invocation) ([]any, error) {
 			defer close(ended[i])
 			if i > 0 {
-				<-inv.cancelled()
+				<-inv.context().Done()
 			}
 			return []any{int64(i)}, nil
 		})

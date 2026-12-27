@@ -210,23 +210,6 @@ func join(a, b syntax.Type) (syntax.Type, bool) {
 	return nil, false
 }
 
-// comparable reports whether == applies to values of a type.
-func comparable(t syntax.Type) bool {
-	switch t := t.(type) {
-	case *syntax.FuncType:
-		return false
-	case *syntax.Named:
-		return t.Module != "r"
-	case *syntax.Array:
-		return comparable(t.Elem)
-	case *syntax.Dict:
-		return comparable(t.Value)
-	case *syntax.Nullable:
-		return comparable(t.Elem)
-	}
-	return false
-}
-
 // displayable reports whether a value of a type has a default display.
 func displayable(t syntax.Type) bool {
 	switch t := t.(type) {

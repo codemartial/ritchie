@@ -251,7 +251,7 @@ func (f *fn) serviceCall(x *syntax.ServiceCall, keep bool) attempt {
 	if keep && len(results) > 0 {
 		values = f.temp()
 	}
-	_, vs := f.argList(x.Args, callee)
+	_, vs := f.sentArgs(x.Args, callee)
 	owner := f.e.t.Of(callee).Owner
 	method, mutates := callee.Name, f.e.p.Marks.Mutates(callee)
 	if x.Message {
@@ -444,22 +444,27 @@ func (e *emitter) decoder(t syntax.Type) string {
 		}
 	case *syntax.Array:
 		if isBytes(t) && t.Length == nil {
-			return "rlr.DecodeBytes"
+			return e.decodeInto(t, "rlr.DecodeBytes(in)")
 		}
 		if t.Length == nil {
-			return fmt.Sprintf("func(in *rlr.Tokens) (%s, error) {\nreturn rlr.DecodeArray(in, %s)\n}", g, e.decoder(t.Elem))
+			return e.decodeInto(t, "rlr.DecodeArray(in, "+e.decoder(t.Elem)+")")
 		}
-		return fmt.Sprintf("func(in *rlr.Tokens) (%s, error) {\nreturn rlr.DecodeFixed(in, %s, %s)\n}", g, syntax.Print(t.Length), e.decoder(t.Elem))
+		return e.decodeInto(t, "rlr.DecodeFixed(in, "+syntax.Print(t.Length)+", "+e.decoder(t.Elem)+")")
 	case *syntax.Dict:
 		if e.projected(t.Key) {
-			return fmt.Sprintf("func(in *rlr.Tokens) (%s, error) {\nreturn rlr.DecodeKeyed(in, %s, %s, %s)\n}", g, e.projectFn(t.Key), e.decoder(t.Key), e.decoder(t.Value))
+			return e.decodeInto(t, "rlr.DecodeKeyed(in, "+e.projectFn(t.Key)+", "+e.decoder(t.Key)+", "+e.decoder(t.Value)+")")
 		}
-		return fmt.Sprintf("func(in *rlr.Tokens) (%s, error) {\nreturn rlr.DecodeDict(in, %s, %s)\n}", g, e.decoder(t.Key), e.decoder(t.Value))
+		return e.decodeInto(t, "rlr.DecodeDict(in, "+e.decoder(t.Key)+", "+e.decoder(t.Value)+")")
 	case *syntax.Nullable:
 		return fmt.Sprintf("func(in *rlr.Tokens) (%s, error) {\nreturn %s(in, %s)\n}", g, e.nullable(t).decode, e.decoder(t.Elem))
 	}
 	e.internal(e.at, fmt.Sprintf("a service method takes %s, which the boundary check accepts and which has no decoder", syntax.Print(t)))
 	return "nil"
+}
+
+// decodeInto returns the Go decoder of a collection type from the call that decodes its Go slice or Go map.
+func (e *emitter) decodeInto(t syntax.Type, call string) string {
+	return fmt.Sprintf("func(in *rlr.Tokens) (%s, error) {\nv, err := %s\nreturn %s(v), err\n}", e.goType(t), call, constructor(t))
 }
 
 // structDecoder returns the name of the Go function that decodes the JSON object of a struct value.

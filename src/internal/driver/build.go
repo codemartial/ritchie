@@ -146,7 +146,7 @@ func link(set *sourceSet, cache *cache, dir, exe string) error {
 	}
 	cmd := exec.Command(p.Tool("link"), append(append([]string{"-o", exe, "-importcfg", importcfg}, p.LinkFlags...), main.code)...)
 	cmd.Dir = p.Dir
-	cmd.Env = append(os.Environ(), "GOROOT=")
+	cmd.Env = append(os.Environ(), "GOROOT=", pack.Experiment)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return rejected(err, out)
 	}
@@ -226,7 +226,7 @@ func (o *object) compile(p *pack.Pack, config []byte, cache *cache, objects []*o
 		args := []string{"-o", export, "-linkobj", code, "-trimpath", filepath.Dir(base) + "=>ritchie.dev", "-p", o.Path, "-importcfg", importcfg, "-c=" + strconv.Itoa(width)}
 		cmd := exec.Command(p.Tool("compile"), append(append(args, p.CompileFlags...), source)...)
 		cmd.Dir = p.Dir
-		cmd.Env = append(os.Environ(), "GOGC=800")
+		cmd.Env = append(os.Environ(), "GOGC=800", pack.Experiment)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return rejected(err, out)
 		}

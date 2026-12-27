@@ -28,13 +28,13 @@ Line.text() -> String { return f"{self.qty} x {self.item}" }
     return sum
 }
 
-@Pantry.lines(Line[] lines, Int16 limit = 10) -> String[] {
+@Pantry.lines(Line[] lines, Int limit = 10) -> String[] {
     String[] out = []
     for l in lines { out = append(out, l.text()) }
     return out
 }
 
-@Pantry.price(Decimal unit, Int[3] qtys, Date day) -> Decimal {
+@Pantry.price(Decimal unit, Int[] qtys, Date day) -> Decimal {
     return unit * Decimal.fromInt(qtys[0] + qtys[1] + qtys[2])
 }
 
@@ -68,7 +68,6 @@ These are requests to `/pantry/Pantry/{method}`:
 | `total` | `{"items": ["kiwi"], "qtys": [1]}` | 422 | `UnknownItem!` problem, `"ritchieFields":{"item":"kiwi"}` |
 | `total` | `{"items": ["pear"]}` | 400 | `Malformed!: missing property "qtys"` |
 | `lines` | `{"lines": [{"item": "fig", "qty": 2}]}` | 200 | `["2 x fig"]` |
-| `lines` | `{"lines": [], "limit": 40000}` | 400 | `Malformed!: 40000 is outside the range of the integer type` |
 | `price` | `{"unit": "1.50", "qtys": [1, 2, 3], "day": "2026-03-02"}` | 200 | `"9.00"` |
 
 - A declared error, `OutOfRange!`, or `DivisionByZero!` that leaves the method

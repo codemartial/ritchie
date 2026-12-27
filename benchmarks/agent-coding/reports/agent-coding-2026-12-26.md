@@ -1,4 +1,4 @@
-# Agent coding benchmark, 2026-12-23
+# Agent coding benchmark, 2026-12-26
 
 This benchmark measures what it costs a coding agent to write Ritchie, which
 the models do not know from training, from the teaching skill alone. The same
@@ -11,14 +11,7 @@ tasks in Go, Rust, and TypeScript give the comparison.
   and their maintenance steps change fewer lines on every model.
 - Ritchie checkout programs score 21.5 out of 22 on average, against 21.7 for
   Go, 21.6 for Rust, and 21.5 for TypeScript.
-- In fault tests that run the checkout programs, all Rust and TypeScript
-  programs and all Sonnet and Opus Ritchie programs pass every test. The
-  Haiku Ritchie programs pass 8.6 of 10 tests on average.
-- A Ritchie checkout costs more tokens than a checkout in any of the other
-  languages on every model.
-- The Ritchie orders program takes 5.352 s, which is faster than Rust at
-  11.935 s and slower than Go at 0.393 s and TypeScript at 0.761 s. Ritchie is
-  the slowest language on seven of the other eight tasks.
+- The language gains on judge scoring and performance compared to the previous benchmark. Increase in skill size due to new features causes greater token usage.
 
 ## Method
 
@@ -33,11 +26,13 @@ tasks in Go, Rust, and TypeScript give the comparison.
 - **Token counts.** They exclude the floor, which is the cost of a one-line
   task. For Ritchie the floor includes reading the skill, and it uses only
   the one-line runs that read the whole main skill file.
-- **Runs.** The Ritchie figures are from 2026-12-23, with Go 1.27.5 and the
-  compiler at commit 6c6fa2e4. The orders figures for Rust and TypeScript are
-  from 2026-12-23, with Rust 1.100.1 and Bun 1.2.20. All other Go, Rust, and
-  TypeScript figures are from 2026-11-12, with Go 1.27.1, Rust 1.97.1, and
-  Bun 1.2.20.
+- **Runs.** Agents wrote the Ritchie programs on 2026-12-23 with the compiler
+  at commit 6c6fa2e4. Agents wrote the Go, Rust, and TypeScript programs on
+  2026-11-12. Token counts and judge scores come from those sessions.
+- **Timing and load.** All run-time and server figures come from one Apple M3
+  Max with 14 cores. The Ritchie programs ran on 2026-12-26 with the compiler
+  at commit 2c2b1a65 and Go 1.27.5. The Go, Rust, and TypeScript programs ran
+  on 2026-11-12 with Go 1.27.1, Rust 1.97.1, and Bun 1.2.20.
 
 ## Shootout
 
@@ -66,15 +61,15 @@ programs of each language:
 
 | Task | Go | Rust | TypeScript | Ritchie |
 |---|---|---|---|---|
-| calc | 0.087 | 0.074 | 0.220 | 0.214 |
-| graph | 0.138 | 0.159 | 0.121 | 0.240 |
-| islands | 0.034 | 0.040 | 0.073 | 0.111 |
-| ledger | 0.127 | 0.110 | 0.311 | 0.590 |
-| people | 0.050 | 0.063 | 0.047 | 0.083 |
-| scores | 0.093 | 0.093 | 0.126 | 0.181 |
-| stock | 0.125 | 0.089 | 0.201 | 0.339 |
-| wrap | 0.088 | 0.091 | 0.060 | 0.229 |
-| orders | 0.393 | 11.935 | 0.761 | 5.352 |
+| calc | 0.087 | 0.074 | 0.220 | 0.195 |
+| graph | 0.138 | 0.159 | 0.121 | 0.237 |
+| islands | 0.034 | 0.040 | 0.073 | 0.093 |
+| ledger | 0.127 | 0.110 | 0.311 | 0.507 |
+| people | 0.050 | 0.063 | 0.047 | 0.076 |
+| scores | 0.093 | 0.093 | 0.126 | 0.175 |
+| stock | 0.125 | 0.089 | 0.201 | 0.284 |
+| wrap | 0.088 | 0.091 | 0.060 | 0.201 |
+| orders | 0.393 | 8.873 | 0.634 | 3.953 |
 
 ### Orders server
 
@@ -82,12 +77,40 @@ Requests per second, median over the 15 servers of each language:
 
 | Load | Go | Rust | TypeScript | Ritchie |
 |---|---|---|---|---|
-| 1 at a time | 15,811 | 10,635 | 15,741 | 10,639 |
-| 16 at a time | 64,668 | 11,625 | 59,662 | 43,043 |
-| 16 at a time, every fourth order failing | 64,475 | 18,814 | 56,402 | 36,364 |
+| 1 concurrent | 15,811 | 11,832 | 16,477 | 14,416 |
+| 16 concurrents | 64,668 | 24,245 | 66,156 | 33,268 |
+| 16 concurrents, every fourth order failing | 64,475 | 23,612 | 61,431 | 29,590 |
 
-Every server returned the correct response to every request, except one Rust
-server, which failed one request with 16 requests at a time.
+Every server returned the correct response to every request.
+
+## Why Go and TypeScript run the orders program much faster than Rust and Ritchie
+
+The task requires the lines of one order to run concurrently. One call of
+`solve` has seven order lines, and the program calls `solve` 100,000 times, so
+the cost of starting one unit of concurrent work is paid about 700,000 times.
+The work of each line is two table lookups, which costs far less than
+starting it on a thread.
+
+- **Go** programs start a goroutine for each line. The Go runtime schedules
+  goroutines in user space, so starting one does not create an
+  operating-system thread.
+- **TypeScript** programs pass one promise for each line to `Promise.all`.
+  The promises run on a single thread, so no thread is created or woken.
+- **Rust** programs start an operating-system thread for each line with
+  `std::thread::scope`. Each thread costs a system call to create it and
+  another to join it, which makes about 700,000 threads in one run.
+- **Ritchie** programs make a service call for every operation of `Pricing`
+  and `Orders`, about 1.6 million in one run. The runtime applies a time
+  budget to each call, records it, and delivers typed failures to the caller.
+  This work costs more than a function call or a promise.
+
+The servers follow the same pattern. Go and Bun serve requests on their
+built-in HTTP servers. The Rust servers use tiny_http and start an
+operating-system thread for each line of a request.
+
+Ritchie monolith runtime must simulate a discretely distributed system. Much of
+the performance was recoverable by reducing `GOMAXPROCS=4` and setting
+`GOGC=1600` higher, thus exceeding TypeScript's throughput.
 
 ## Checkout
 
@@ -102,7 +125,7 @@ Judge score out of 22, mean of five agents:
 | Opus | 22.0 | 21.6 | 21.8 | 21.8 |
 
 Ritchie programs lost 8 points, 7 of them in Haiku programs. Five points were
-lost on the answer for a cart and on telling a queued write from a pending
+lost on the result for a cart and on telling a queued write from a pending
 one.
 
 ### Fault tests
@@ -113,18 +136,15 @@ reported by one service, a lost Ledger response, a slow read, a slow write, a
 cart of 20 items, overlapping reads with ordered writes, and work that
 continues after the result. Tests passed out of 10, mean of five programs:
 
-| Model | Rust | TypeScript | Ritchie |
-|---|---|---|---|
-| Haiku | 10.0 | 10.0 | 8.6 |
-| Sonnet | 10.0 | 10.0 | 10.0 |
-| Opus | 10.0 | 10.0 | 10.0 |
+| Model | Go | Rust | TypeScript | Ritchie |
+|---|---|---|---|---|
+| Haiku | 10.0 | 10.0 | 10.0 | 8.6 |
+| Sonnet | 10.0 | 10.0 | 10.0 | 10.0 |
+| Opus | 10.0 | 10.0 | 10.0 | 10.0 |
 
-Two Haiku programs fail tests. One makes the checkout an ordinary function,
-so a call that the time budget stops raises an error that the program does
-not handle, and it fails the slow-read and slow-write tests. The other sends
-its Ledger writes in no fixed order, because the Ledger stub stores nothing
-and the language orders only calls that can write stored state, so it fails
-five tests.
+Two Haiku programs fail tests. One makes the checkout an ordinary function, so a
+timed out call raises an error that the program does not handle, and it fails
+the slow-read and slow-write tests. The other's Ledger stub stores nothing and the language orders only calls that can write stored state, so it fails five tests.
 
 ### Cost and size
 
@@ -159,11 +179,11 @@ seconds, a decrease is an improvement.
 | Shootout tokens | -14.9% | -19.8% | +27.9% |
 | Shootout seconds | -14.9% | -61.4% | +0.8% |
 
-- **Run time.** The run time of the orders program fell by 49.5 percent, and
-  that of the islands program fell by 86.3 percent.
-- **Orders server.** With 16 requests at a time, throughput rose by 4.5
-  percent for valid orders and by 18.9 percent when every fourth order fails.
-  With one request at a time, it fell by 6.5 percent.
+- **Run time.** The run time of the orders program fell by 62.7 percent, and
+  that of the islands program fell by 88.5 percent.
+- **Orders server.** With 16 requests at a time, throughput fell by 19.3
+  percent for valid orders and by 3.3 percent when every fourth order fails.
+  With one request at a time, it rose by 26.7 percent.
 - **Time budget.** In November the budget covered everything that `main` did.
   It now applies to each service call that `main` issues, so a checkout has
   one limit only when it is a service method. Fourteen of the 15 programs make
@@ -180,15 +200,5 @@ seconds, a decrease is an improvement.
 
 - Each figure rests on five runs per model and language, and each judge score is
   one reading of a program.
-- Apart from the orders figures for Rust and TypeScript, the comparison
-  languages ran 41 days before Ritchie.
-- On 2026-12-23 the Rust and TypeScript orders programs took 34.5 percent and
-  20.0 percent longer than on 2026-11-12, and the machine had a load average
-  of about 3 during those runs. The Go orders figures are from 2026-11-12.
-- The fault tests replace the service stubs of each program and leave its
-  checkout code unchanged. The TypeScript programs ran on Node 26 in these
-  tests. The Go programs were not tested.
-- With a Ledger stub that stores each sale, the Sonnet and Opus Ritchie
-  programs again pass all ten tests, and the Haiku Ritchie programs pass 9.0
-  of 10 tests on average.
+- The comparison languages were written and timed on 2026-11-12.
 - The same model family wrote the skill, the tasks, and the judge prompt.

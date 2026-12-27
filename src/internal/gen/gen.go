@@ -212,7 +212,7 @@ func (e *emitter) constant(d *syntax.Const) {
 	f := &fn{e: e, module: d.Where().File.Module}
 	f.push()
 	var value string
-	body := f.capture(func() { value = f.values([]syntax.Expr{d.Value}, []syntax.Type{t})[0] })
+	body := f.capture(func() { value = e.share(t, f.values([]syntax.Expr{d.Value}, []syntax.Type{t})[0]) })
 	g := e.goType(t)
 	if body == "" {
 		fmt.Fprintf(&e.decls, "var %s %s = %s\n\n", constName(en.Module, en.Name), g, value)

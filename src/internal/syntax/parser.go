@@ -25,6 +25,7 @@ type parser struct {
 	marking     bool
 	marked      []string
 	implied     int
+	grouped     map[*Coalesce]bool
 }
 
 // bailout is the panic value that abandons the statement being parsed after its diagnostic.

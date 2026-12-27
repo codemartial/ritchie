@@ -540,7 +540,7 @@ func (c *checker) initializer(x syntax.Expr, want syntax.Type, module string, pa
 	r := &routine{module: module}
 	sc := newScope(nil)
 	for _, p := range params {
-		sc.names[p.Name] = &binding{name: p.Name, typ: c.p.Table.Type(p.Type), decl: p, param: true}
+		sc.names[p.Name] = &binding{name: p.Name, typ: c.p.Table.Type(p.Type), decl: p}
 	}
 	unselected := c.unselected
 	c.unselected = 0

@@ -448,16 +448,32 @@ such as `{ log("skipped") }`. After a no-op arm, the recovered statement
 counts as complete and the statements after it run
 (#secref(<effects-failures-in-written-order>)).
 
-After a no-op arm, each variable that the recovered statement can store has
-no value, even if it held one before. Reading it before a later store is a
-compile error.
+After a no-op arm, each variable that the recovered statement can store,
+whole or in a field, has no value, even if it held one before. Reading it
+before a later store to the whole variable is a compile error.
 
-The compiler rejects a no-op arm that can be selected when the recovered
-statement:
+The compiler does not track the value of an element, a dictionary entry, a
+field that is reached through one of them, a field of an entity, a field of
+`self`, or the receiver of a method. A later read of such a place would find
+the old value after a failed store. The compiler therefore rejects a no-op
+arm that can select:
 
-- can store a field, an element, or a dictionary entry, including a method
-  call that can change its receiver; or
-- is a `return` that supplies values.
+- a failure of the value that a statement stores in such a place, or of the
+  operator of a compound assignment to it;
+- a failure of an argument or of the body of a method that can change its
+  receiver;
+- a failure of an index, of a key, or of the validation of such a place,
+  unless the arms of its handler together select every such failure; or
+- a failure of a `return` that supplies values.
+
+When an index, a key, or the validation of the place fails, the statement
+has not selected a place, so a no-op arm leaves the collection as it was.
+
+```ritchie
+counts[slot(key)] = 0 handle any => { log("skipped") }     // ok
+counts[slot(key)] = 0 handle Full! => { log("skipped") }   // rejected: OutOfRange!
+counts[0] = quote(key) handle any => { log("skipped") }    // rejected: quote can fail
+```
 
 `break` and `continue` in an arm act on a loop. In an arm of a loop handler,
 `break` ends that loop and `continue` starts its next iteration. In an arm
@@ -760,5 +776,5 @@ compile error. System errors have no typed fields of their own.
 A statement that fails in a collection value read or `zip` call recovers
 like any other failed statement (#secref(<errors-inline-handle>)). A failed
 validation of a mutable place, whether an array element or a dictionary
-entry and including a method receiver path, permits only diversion or
-return. Recovery does not implicitly create an entry or retry the operation.
+entry and including a method receiver path, and a failure of an index or
+key operand of an assignment target permit only diversion or return. Recovery does not implicitly create an entry or retry the operation.

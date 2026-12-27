@@ -127,15 +127,6 @@ func UnzipKeyed[P comparable, K, V any](m map[P]Keyed[K, V], clone func(V) V) ([
 	return keys, values
 }
 
-// CloneKeyed is an independent copy of a projected dictionary.
-func CloneKeyed[P comparable, K, V any](m map[P]Keyed[K, V], clone func(V) V) map[P]Keyed[K, V] {
-	out := make(map[P]Keyed[K, V], len(m))
-	for key, entry := range m {
-		out[key] = Keyed[K, V]{Key: entry.Key, Val: clone(entry.Val)}
-	}
-	return out
-}
-
 // EntriesKeyed is the display form of a projected dictionary.
 func EntriesKeyed[P comparable, K, V any](m map[P]Keyed[K, V], embedKey func(K) any, embedValue func(V) any) DictValue {
 	out := DictValue{Keys: make([]any, 0, len(m)), Vals: make([]any, 0, len(m))}

@@ -163,8 +163,8 @@ Before writing a program that does one of the following, read its file.
 
 ### Program basics
 
-- Files end in `.ri`, comments are `//` and `/* ... */`, and an executable
-  has one `main()` with no parameters, result, or error list.
+- Files end in `.ri`, and an executable has one `main()` with no parameters,
+  result, or error list.
 - Newlines end statements, and semicolons separate statements on a line. A
   statement continues onto the next line after a trailing `\`, or inside
   parentheses, square brackets, or the braces of a construction.
@@ -182,13 +182,9 @@ Before writing a program that does one of the following, read its file.
   `String DIGITS = "0123"`, not `DIGITS = "0123"`. Module level declares
   constants of any type, such as `[String: Int] RANK`, but no variables
   (`name.unexpected-class`).
-- Boolean operators are `and`, `or`, and `not`, which skip the right operand
-  when the left decides, as in `i < n and xs[i] > 0`. Precedence, tightest
-  first: member access, call, index; unary `-`; `*` `/` `%`; `+` `-`; `??`;
-  `<` `<=` `>` `>=`; `==` `!=`; `not`; `and`; `or`; `c ? a : b`. Even inside
-  parentheses, a ternary holds no other ternary (`syntax.ternary-nesting`),
-  so use `match` or `if`, and no `??` (`syntax.ternary-coalescing-mix`), so
-  assign its value to a variable first.
+- Boolean operators are `and`, `or`, and `not`. Precedence is conventional,
+  with `??` between `+` and `<`. Even inside parentheses, a ternary holds no
+  other ternary (`syntax.ternary-nesting`), so use `match` or `if`.
 - `print(v)` writes `v` and a line break to standard output, and `log(v)` to
   standard error. A local variable that is not read gets `variable.unread`,
   so a call whose result is not needed stands as a statement, as `f(x)` or
@@ -206,7 +202,7 @@ Int LIMIT = 42
 double(Int value) -> Int { return value * 2 }
 pair() -> (Int, Bool) { return 1, true }
 greet(String name, String greeting = "hello") -> String {
-    return f"{greeting} {name}"  // slots hold names, not quotes: see Strings
+    return f"{greeting} {name}"
 }
 
 main() {
@@ -218,13 +214,10 @@ main() {
 }
 ```
 
-A call written as a statement discards its results. A declaration takes
-every result, so `Int n = pair()` is rejected with `variable.arity`, and
-each variable must be read, except `_`, which may repeat, as in
-`Int _, Bool ok = pair()`. `Int at, Bool hit = -1, false` initializes
-variables of mixed types, and `a, b = b, a` swaps two. A variable is
-assigned on every path before it is read. Arguments are all positional or
-all named.
+A declaration takes every result, so `Int n = pair()` is rejected with
+`variable.arity`, and each variable must be read, except `_`, which may repeat,
+as in `Int _, Bool ok = pair()`. `Int at, Bool hit = -1, false` initializes
+variables of mixed types. Arguments are all positional or all named.
 
 Function types are written `(Int, Int) -> Int`. A closure is written with
 `=>` and captures copies of the variables it uses. Each call starts from those
@@ -242,21 +235,16 @@ main() {
 
 `Name = Type` at module level gives a type a second name, and an array of a
 function type needs one, as in `Step = (Int) -> Int` and
-`Step[] steps = [x => x + 1]`. Functions go in variables, parameters,
-arrays, and dictionaries, not in struct fields.
+`Step[] steps = [x => x + 1]`.
 
 ### Numbers
 
-- `Int` is 64-bit. `Int8`, `Int16`, and `Int32` widen to wider integers.
-  Integer `/` truncates toward zero, `%` takes the dividend's sign, and
-  division by zero raises `DivisionByZero!`. Overflow wraps at every width
-  without an error, but a constant expression must fit its type, so
-  `Int16.fromInt(200) * 256` is rejected with `constant.out-of-range`.
-  Integers have no bit operators, so `n / 256 % 256` and `n * 256` stand
-  in for shifts of a non-negative `n`.
-- `abs`, `min`, and `max` are built in. `min` and `max` take two or more
-  values of one ordered type, such as strings or dates, so with
-  `Int? best = none`, `best = max(best ?? x, x)` keeps a running maximum.
+- `Int` is 64-bit. Integer `/` truncates toward zero, `%` takes the dividend's
+  sign, and division by zero raises `DivisionByZero!`. Overflow wraps without
+  an error. Integers have no bit operators, so `n / 256 % 256` and `n * 256`
+  stand in for shifts of a non-negative `n`.
+- `abs`, `min`, and `max` are built in, and `min` and `max` take two or more
+  values of one ordered type, such as strings or dates.
 - `Float` is binary64. `print` and an f-string slot write the shortest
   text that reads back as the same value, so `198.0` prints `198` and
   `0.1 + 0.2` prints `0.30000000000000004`, in exponent form from an
@@ -288,15 +276,12 @@ main() {
 }
 ```
 
-`if c { } else if d { } else { }` takes no parentheses, and `else` stands on
-the line of the closing brace before it. A `match` with a subject, such as
-an `Int`, a `String`, or an enum, compares it with each `case` value, and
-one without tries each `case` condition, in order. A `case` may list several
-values, as in `case "+", "-" => return 1`. The first selected arm runs, and
-`any` is the remainder. An arm is one statement, such as
-`case 0 => return 1`, or a block in braces. A `match` that lists every enum
-member does not count as returning on every path, so when its arms return,
-write the last member as `any`.
+`else` stands on the line of the closing brace before it. A `match` with a
+subject compares it with each `case` value, and one without tries each `case`
+condition, in order. A `case` may list several values, as in
+`case "+", "-" => return 1`, and `any` is the remainder. An arm is one
+statement or a block in braces. A `match` that lists every enum member does not count as returning on
+every path, so when its arms return, write the last member as `any`.
 
 ```ritchie
 main() {
@@ -314,9 +299,8 @@ main() {
 }
 ```
 
-`for { }` loops until `break`. `break` and `continue`, also in a `match`
-arm, act on the innermost loop, and `break name` or `continue name` act on
-the loop labelled `name:`.
+`for { }` loops until `break`. In a `match` arm, `break` and `continue` act on
+the enclosing loop.
 
 ### Structs and methods
 
@@ -357,16 +341,13 @@ main() {
 }
 ```
 
-This prints `4 Point { x: 4, y: 0 }` and `BOLD 3`. `Point {}` takes every
-field default. A default is a constant, so a call there gets
-`constant.nonconstant-expression`, and a computed value is supplied at
-construction. A method may change `self` and return a value, also on a field
-or an element, as in `counters[i].advance()`, and an assignment target may
-chain fields and elements, as in `root.kids[0].kids`. A method whose body
-does not use `self` is type-level, so `Point.at(1)` is called on its type
-and `p.at(1)` is rejected with `call.receiver-kind`. A loop variable is a
-copy, so `for p in ps { p.x += 1 }` changes nothing in `ps`: assign
-`ps[i].x` in a loop over `range(count(ps))`.
+This prints `4 Point { x: 4, y: 0 }` and `BOLD 3`. A field default is a
+constant, so a call there gets `constant.nonconstant-expression`. A method may
+change `self` and return a value, also on an element, as in
+`counters[i].advance()`. A method whose body does not use `self` is type-level,
+so `Point.at(1)` is called on its type and `p.at(1)` is rejected with
+`call.receiver-kind`. A loop variable is a copy, so `for p in ps { p.x += 1 }`
+changes nothing in `ps`: assign `ps[i].x` in a loop over `range(count(ps))`.
 
 ### Arrays
 
@@ -387,20 +368,13 @@ main() {
 
 Array operations are free functions: `count`, `contains`, `indexOf` (an
 `Int?`), `first` and `last` (nullable), `append`, `insert(xs, i, v)`,
-`removeAt(xs, i)`, `concat`, `reverse`, `sort`, `fill(v, n)`, and `zip`. No
-array function changes its argument, so write `xs = sort(xs)` and
-`xs = append(xs, v)`. An empty literal `[]` needs a declared type.
-`rows[r][c] = 0` assigns one element of an `Int[][]`. `Int[3]` holds exactly
-3 elements and is a type apart from `Int[]`, which its slice `k[0:3]` is.
-Slices `xs[lo:hi]` are half-open, either bound may be left out, and `==`
-compares arrays element by element. Indexing out of range raises
+`removeAt(xs, i)`, `concat`, `reverse`, `sort`, `fill(v, n)`, and `zip`. Each
+returns a new value, so write `xs = sort(xs)`. Indexing out of range raises
 `OutOfRange!`. `map`, `filter`, `reduce`, `sum`, `find`, and `sortBy` do not
 exist, and `+` and `+=` do not apply to arrays.
 
-`sort` takes no comparator and rejects structs. Structs have no `==`, so
-`contains` and `indexOf` reject them, and a program compares a key field. To
-visit structs in the order of a field, group them by that field and sort the
-keys:
+`sort` takes no comparator and rejects structs. To visit structs in the
+order of a field, group them by that field and sort the keys:
 
 ```ritchie
 Entry {
@@ -424,15 +398,9 @@ strings in an array for `join`.
 
 ### Strings
 
-A value whose expression holds a string literal, such as `join(xs, " ")` or
-`n > 1 ? "s" : ""`, is assigned to a variable first, and the f-string uses
-the variable, as `path` in the sample. A `"` inside a slot ends the f-string
-(`interpolation.unterminated`).
-
 ```ritchie
 main() {
-    String path = join(reverse(split("usr/local/bin", "/")), " < ")
-    print(f"path: {path}")
+    print(f"path: {join(reverse(split("usr/local/bin", "/")), " < ")}")
     String word = "hello"
     Int at = indexOf(word, "l") ?? -1
     print(f"{at} {count(word)} {word[1:3]}")
@@ -440,21 +408,18 @@ main() {
 ```
 
 - String operations are free functions that take the string first: `count`,
-  `isEmpty`, `contains`, `startsWith`, `endsWith`, `indexOf`, `toUpper` and
-  `toLower`, which also convert non-ASCII letters, `trim`,
-  `replace(s, old, new)`, `split(s, sep)`, and `join(parts, sep)`. `split`
-  keeps empty fields, so `split("", " ")` is `[""]`.
+  `isEmpty`, `contains`, `startsWith`, `endsWith`, `indexOf`, `toUpper`,
+  `toLower`, `trim`, `replace(s, old, new)`, `split(s, sep)`, and
+  `join(parts, sep)`. `split` keeps empty fields, so `split("", " ")` is `[""]`.
   `join(fill("-", n), "")` repeats a string.
-- `trim` removes leading and trailing Unicode white space.
-- `+` does not join strings, so write `f"{a}{b}"` or use `join`. `"..."`
-  and `f"..."` take escapes such as `\n` and `\"`, `{{` writes a brace,
-  and a backtick string is raw and may span lines.
+- `+` does not join strings, so write `f"{a}{b}"` or use `join`. `{{` writes a
+  brace, and a backtick string is raw and may span lines.
 - Positions, counts, and order are UTF-8 bytes, so `"Z" < "a"`. `s[i]` is
   rejected, and a slice whose start or end falls inside a character raises
   `InvalidStringBoundary!`: for `String s = "é!"`, `count(s)` is 3, `s[0:1]`
   raises it, and `s[2:3]` is `!`. `split(s, "")` gives the characters.
-- `Int.fromString(s)` accepts a sign and digits, so `"075"` gives `75`, and
-  raises `Malformed!` for other text, such as `" 5"`.
+- `Int.fromString(s)` and `Decimal.fromString(s)` raise `Malformed!` for text
+  that is not a number, such as `" 5"`.
 
 ### Dictionaries and nullable values
 
@@ -462,8 +427,7 @@ main() {
 main() {
     [String: Int] ages = ["ada": 36]
     String[] f = split("lin 41", " ")
-    String who = f[0]
-    ages[who] = Int.fromString(f[1])  // not ages[f[0]]
+    ages[f[0]] = Int.fromString(f[1])
     ages["ada"] = (ages.get("ada") ?? 0) + 1
     print(ages["ada"])
     if has(ages, "lin") { ages = remove(ages, "lin") }
@@ -472,20 +436,13 @@ main() {
 }
 ```
 
-The key of a store `d[k] = v` is a variable, its field, a literal, or `+`,
-`-`, or `*` of them. Any other key, such as `f[0]`, an f-string, or
-`toLower(w)`, gets `assignment.fallible-operand`, so it is assigned to a
-variable first, as `who` above. The same holds for an array index in a
-store, and a read takes any key.
-
-`[K: V]` is a dictionary and `[:]` is an empty one. `d[k]` raises
-`MissingKey!` for a missing key, `d.get(k)` returns `V?`, and `has`, `keys`,
-`values`, `remove`, and `count` are free functions. Iteration, `keys`, and
-`print(d)` have no fixed order, which can differ between runs, so a program
-prints in the order of `sort(keys(d))`. `T?` holds a `T` or `none`. A
-program tests it with `if x` or `x != none` before using it as `T`. A test
-that leaves the function, such as `if v == none { return -1 }`, narrows `v`
-to `T` for the rest of the function, so a later `v ?? 0` is rejected there.
+`[:]` is an empty dictionary. `d[k]` raises `MissingKey!` for a missing key,
+`d.get(k)` returns `V?`, and `has`, `keys`, `values`, `remove`, and `count` are
+free functions. Iteration, `keys`, and `print(d)` have no fixed order, so a
+program prints in the order of `sort(keys(d))`. `T?` holds a `T` or `none`, and
+`if x` or `x != none` narrows it to `T`. A test that leaves the function, such
+as `if v == none { return -1 }`, narrows `v` for the rest of the function, so a
+later `v ?? 0` is rejected there.
 
 ### Errors
 
@@ -530,8 +487,7 @@ declared errors that can leave the function, callees included
 (`contract.undeclared-error`, `contract.unraised-error`). A function that
 calls a function value, directly or through other functions, cannot have
 one and gets the first code, and a function without one may raise any
-error. A function that returns nothing ends with a bare `return` or at its
-end, and `return none` is rejected.
+error. `return none` is rejected.
 
 Built-in errors, such as `OutOfRange!`, `MissingKey!`, `Malformed!`, and
 the remote failures, cannot be declared, listed, or constructed, except
@@ -545,14 +501,13 @@ arm runs, also by a call in its `return`, is reported and does not leave the
 function, and the original error continues outward. An arm converts the error
 it handles into another with `return E!`, as `return High!` converts
 `Malformed!` in `num`. `any` and `any e` catch every error, and a block arm
-ends with `resume value` to give the value. An arm that only completes, such as
-`print("bad")`, cannot recover a statement that stores a field, an element, an
-entry, or a receiver (`handle.no-op-store`), so it ends with `continue`, `break`, or `return`, as
-in the worked program below. A handler with `handle` on the line of the
-closing brace of a block or a loop protects each statement inside, and after
-an arm that completes, the block continues with its next statement. A
-variable that a protected statement assigns has a value after it, even one
-it held before, only when every arm that completes assigns it too.
+ends with `resume value` to give the value. After an arm that only completes,
+such as `print("bad")`, the variable that the statement assigns has no value.
+When the statement stores an element, an entry, or a field of `self`, the arm
+ends with `continue`, `break`, or `return` (`handle.no-op-store`), as in the
+worked program below. A handler with `handle` on the line of the closing brace
+of a block or a loop protects each statement inside, and after an arm that
+completes, the block continues with its next statement.
 
 ### Enums and a worked program
 
@@ -666,11 +621,10 @@ finish at their statement, so writes take effect in written order without a
 data dependency or a sleep between them. A routine returns only after every
 call it made has finished.
 
-- Storing a result in a variable or an array element, or appending it to an
-  array, does not wait when the target has the result's type, but a `T?`
-  target for a `T` result waits. `count(xs)` of an array of results does
-  not wait either. Every other use waits, such as a dictionary entry, a
-  field, arithmetic, `if`, an argument of another call, and `print`.
+- Storing a result in a variable, an array element, or a dictionary entry, or
+  appending it to an array, does not wait, but a `T?` target for a `T` result
+  waits. Every other use waits, such as a field, arithmetic, `if`, an argument
+  of another call, and `print`.
 - `print`, `r::Clock.sleep`, and a call of a function value wait for every
   call sent so far. Inside a service method they do not order the calls of
   its caller. `log` does not wait, so a routine can write diagnostics with it.

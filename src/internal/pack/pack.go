@@ -95,9 +95,10 @@ func ReadSource(root string) (*Source, error) {
 	return s, errors.Join(add("go.mod"), add("go.sum"))
 }
 
-// Digest returns the SHA-256 digest of the paths and contents of the source.
+// Digest returns the SHA-256 digest of the paths and contents of the source and of the experiment that builds it.
 func (s *Source) Digest() string {
 	sum := sha256.New()
+	fmt.Fprintln(sum, Experiment)
 	for i, path := range s.paths {
 		fmt.Fprintf(sum, "%s %d\n", path, len(s.data[i]))
 		sum.Write(s.data[i])
@@ -134,11 +135,13 @@ func (s *Source) imports() []byte {
 	return b.Bytes()
 }
 
+const Experiment = "GOEXPERIMENT=simd"
+
 // Command returns a go command that runs in the tree of a generated program without the settings of the user.
 func Command(tree string, args ...string) *exec.Cmd {
 	cmd := exec.Command("go", args...)
 	cmd.Dir = tree
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOPROXY=off", "CGO_ENABLED=0")
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOPROXY=off", "CGO_ENABLED=0", Experiment)
 	return cmd
 }
 

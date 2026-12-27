@@ -356,6 +356,7 @@ var Rows = []*Row{
 	{Form: TypeMethod, Name: "Byte[].fromString", Signature: "Byte[].fromString(String) -> Byte[]", Impl: rlr.BytesFromString},
 	{Form: TypeMethod, Name: "Decimal.fromInt", Signature: "Decimal.fromInt(Int) -> Decimal", Impl: rlr.DecimalFromInt},
 	{Form: TypeMethod, Name: "Decimal.fromFloat", Signature: "Decimal.fromFloat(Float) -> Decimal", Faults: outOfRange, Impl: rlr.DecimalFromFloat},
+	{Form: TypeMethod, Name: "Decimal.fromString", Signature: "Decimal.fromString(String) -> Decimal", Faults: []string{"Malformed!", "OutOfRange!"}, Impl: rlr.ReadDecimal},
 	{Form: TypeMethod, Name: "UUId.fromString", Signature: "UUId.fromString(String) -> UUId", Faults: []string{"Malformed!"}, Impl: rlr.UUIdFromString},
 	{Form: TypeMethod, Name: "DateTime.fromUnix", Signature: "DateTime.fromUnix(Int seconds) -> DateTime", Faults: outOfRange, Impl: rlr.DateTimeFromSeconds},
 	{Form: TypeMethod, Name: "DateTime.fromUnix", Signature: "DateTime.fromUnix(Int seconds, Int nanoseconds) -> DateTime", Faults: outOfRange, Impl: rlr.DateTimeFromUnix},

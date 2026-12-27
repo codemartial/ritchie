@@ -3,7 +3,6 @@ package rlr
 import (
 	"bytes"
 	"io"
-	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -75,25 +74,25 @@ func TestFutureDictHoldsEntriesAndWaits(t *testing.T) {
 	defer g.Cancel()
 	task := g.Run(func(Invocation) ([]any, error) { return []any{int64(2)}, nil })
 	var d FutureMap[string, int64, int64]
-	d.Set("known", Ready(int64(1)), Same[int64])
-	d.Set("pending", Pending[int64](task, 0), Same[int64])
+	d.Set("known", Ready(int64(1)), Same[int64], nil)
+	d.Set("pending", Pending[int64](task, 0), Same[int64], nil)
 	if d.Len() != 2 {
 		t.Fatalf("count before the wait = %d, want 2", d.Len())
 	}
-	moved := d.At("pending", d.V["pending"], nil)
-	second := d.Copy(maps.Clone[map[string]int64])
-	if err := d.Wait(nil); err != nil || d.V["known"] != 1 || d.V["pending"] != 2 {
-		t.Fatalf("wait = %v, %v, want the values 1 and 2 and no failure", d.V, err)
+	moved := d.At("pending", d.V.Items()["pending"], nil)
+	second := d.Copy(Same[int64])
+	if err := d.Wait(nil, nil); err != nil || d.V.Items()["known"] != 1 || d.V.Items()["pending"] != 2 {
+		t.Fatalf("wait = %v, %v, want the values 1 and 2 and no failure", d.V.Items(), err)
 	}
 	if err := moved.Wait(nil); err != nil || moved.V != 2 {
 		t.Errorf("wait for the moved value = %d, %v, want 2 and no failure", moved.V, err)
 	}
-	if err := second.Wait(nil); err != nil || second.V["pending"] != 2 {
-		t.Errorf("wait for the copy = %v, %v, want the value 2 and no failure", second.V, err)
+	if err := second.Wait(nil, nil); err != nil || second.V.Items()["pending"] != 2 {
+		t.Errorf("wait for the copy = %v, %v, want the value 2 and no failure", second.V.Items(), err)
 	}
 	failing := g.Run(func(Invocation) ([]any, error) { return nil, NewError(OutOfRange.TypeID(), nil) })
-	d.Set("failed", Pending[int64](failing, 0), Same[int64])
-	if err := d.Wait(nil); err == nil || TypeIDOf(err.(RitchieError)) != OutOfRange.TypeID() {
+	d.Set("failed", Pending[int64](failing, 0), Same[int64], nil)
+	if err := d.Wait(nil, nil); err == nil || TypeIDOf(err.(RitchieError)) != OutOfRange.TypeID() {
 		t.Errorf("wait for a dictionary whose value fails = %v, want OutOfRange!", err)
 	}
 }
@@ -108,7 +107,7 @@ func TestCancelGroupEndsTaskBodies(t *testing.T) {
 		nested := own.Run(func(inv Invocation) ([]any, error) {
 			defer close(inner)
 			close(started)
-			<-inv.cancelled()
+			<-inv.context().Done()
 			return nil, nil
 		})
 		return nil, nested.Join()
@@ -216,5 +215,14 @@ func TestBodyHostFaultRejectsTask(t *testing.T) {
 	f := Pending[int64](sound, 0)
 	if err := f.Wait(nil); err != nil || f.V != 4 {
 		t.Errorf("wait for a later task after the fault = %d, %v, want 4 and no failure", f.V, err)
+	}
+}
+
+func TestScopeWithoutInvocationRuns(t *testing.T) {
+	for name, scope := range map[string]*Scope{"nil": nil, "zero": {}} {
+		results, err := Open(scope).RunAtOnce(func(Invocation) ([]any, error) { return []any{int64(7)}, nil }).Outcome()
+		if err != nil || len(results) != 1 || results[0] != int64(7) {
+			t.Errorf("a body under a %s scope = %v, %v, want 7", name, results, err)
+		}
 	}
 }

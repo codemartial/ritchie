@@ -100,6 +100,19 @@ func merged(a, b []syntax.Node) []syntax.Node {
 	return out
 }
 
+// meets reports whether a selection of failures can select a failure of another set.
+func (s RaiseSet) meets(o RaiseSet) bool {
+	if o.Opaque && !s.Empty() {
+		return true
+	}
+	for n := range o.Types {
+		if s.selectable(n) {
+			return true
+		}
+	}
+	return false
+}
+
 // selectable reports whether a failure of the set can have an error type.
 func (s RaiseSet) selectable(name string) bool { return s.Types[name] || s.Opaque }
 
@@ -576,23 +589,9 @@ func (rs *raiser) path(x syntax.Expr) RaiseSet {
 	case *syntax.FieldRead:
 		return rs.path(x.X).union(rs.read(x.X))
 	case *syntax.IndexRead:
-		set := rs.expr(x.Index)
-		if rs.report && !set.Empty() {
-			rs.fallibleOperand(x.Index, set)
-		}
-		return rs.path(x.X).union(rs.read(x.X)).union(set)
+		return rs.path(x.X).union(rs.read(x.X)).union(rs.expr(x.Index))
 	}
 	return setOf()
-}
-
-// fallibleOperand reports an index or key operand of an assignment target that can fail.
-func (rs *raiser) fallibleOperand(x syntax.Expr, set RaiseSet) {
-	o := x.Where()
-	raised := strings.Join(set.Names(), ", ")
-	if set.Opaque {
-		raised = "an error"
-	}
-	rs.c.reportAt(x, diagnostics.AssignmentFallibleOperand, fmt.Sprintf("an index or key operand of an assignment target cannot be an operation that can fail. Declare a variable with the value of %s first, because it can raise %s", diagnostics.Code(o.File.Text[o.Start:o.End]), raised))
 }
 
 // read returns the failures of reading an index selector inside a target path and records them as its site.
@@ -890,8 +889,11 @@ func (rs *raiser) handled(s *syntax.Handled, header RaiseSet) outcome {
 					rs.placeValue(recovered, res, selects)
 				}
 			}
-			if assigned, ok := c.p.noop[arm]; ok && compound {
-				rs.noopReads(protected, per, selects, assigned)
+			if assigned, ok := c.p.noop[arm]; ok {
+				rs.noopStore(b, arm, selects, s.Arms)
+				if compound {
+					rs.noopReads(protected, per, selects, assigned)
+				}
 			}
 		}
 		a := rs.stmt(arm.Body)
@@ -912,6 +914,135 @@ func (rs *raiser) handled(s *syntax.Handled, header RaiseSet) outcome {
 	out.fails = out.fails.union(inner.fails.without(selected))
 	out.rets = out.rets.union(inner.rets.without(selected))
 	return out
+}
+
+// noopStore reports a no-op arm that would leave the old content of a place where a store of a new value failed.
+func (rs *raiser) noopStore(s syntax.Stmt, arm *syntax.Arm, selects RaiseSet, arms []*syntax.Arm) {
+	c := rs.c
+	caught := rs.selectionOf(arms)
+	stores, failures := rs.placeStores(s)
+	for _, st := range stores {
+		target, value := setOf(), setOf()
+		for _, f := range failures {
+			switch {
+			case !inside(f.at, st.node):
+			case st.ofTarget(f.at):
+				target = target.union(f.set)
+			default:
+				value = value.union(f.set)
+			}
+		}
+		switch {
+		case selects.meets(value):
+			c.reportAt(arm, diagnostics.HandleNoOpStore, "a no-op arm cannot recover a failure of the value that a statement stores in an element, an entry, a receiver, or a field of an entity, because a later read would find the old value")
+			return
+		case selects.meets(target) && !caught.any && !target.without(caught.types).Empty():
+			c.reportAt(arm, diagnostics.HandleNoOpStore, "a no-op arm can recover a failure of an assignment target only when its handler catches every failure of the target")
+			return
+		}
+	}
+}
+
+// placeStore is a statement or a call that stores in a place, and whether an expression in it selects the place.
+type placeStore struct {
+	node     syntax.Node
+	ofTarget func(at syntax.Expr) bool
+}
+
+// siteFailure is the set of errors of one operation that no handler inside the statement selects.
+type siteFailure struct {
+	at  syntax.Expr
+	set RaiseSet
+}
+
+// placeStores returns the stores of places in a statement and the failures that leave it.
+func (rs *raiser) placeStores(s syntax.Stmt) ([]placeStore, []siteFailure) {
+	c := rs.c
+	var stores []placeStore
+	var failures []siteFailure
+	var visit func(root syntax.Node, inner map[string]bool, all bool)
+	visit = func(root syntax.Node, inner map[string]bool, all bool) {
+		syntax.Inspect(root, func(n syntax.Node) bool {
+			mutates := false
+			switch n := n.(type) {
+			case *syntax.Closure:
+				return false
+			case *syntax.Handled:
+				own := rs.selectionOf(n.Arms)
+				maps.Copy(own.types, inner)
+				visit(n.Stmt, own.types, all || own.any)
+				for _, a := range n.Arms {
+					if a.Body != nil {
+						visit(a.Body, inner, all)
+					}
+				}
+				return false
+			case *syntax.Store, *syntax.CompoundStore:
+				var places placeStores
+				for _, t := range targetsOf(n) {
+					c.placeOf(t, &places)
+				}
+				if places.place {
+					stores = append(stores, placeStore{n, ofTargets(targetsOf(n))})
+				}
+			case *syntax.MethodCall:
+				if k := c.p.callees[n]; k != nil && k.kind == syntax.StructMethod && c.isMutand(n.Receiver) {
+					mutates = true
+					stores = append(stores, placeStore{n, func(at syntax.Expr) bool { return inside(at, n.Receiver) }})
+				}
+			}
+			x, ok := n.(syntax.Expr)
+			if set, site := c.p.sites[x]; ok && site && !all {
+				if mutates {
+					set = rs.raised(c.p.callees[x].fn)
+				}
+				failures = append(failures, siteFailure{x, set.without(inner)})
+			}
+			return true
+		})
+	}
+	visit(s, map[string]bool{}, false)
+	return stores, failures
+}
+
+// inside reports whether the source of a node lies in the source of another.
+func inside(n, outer syntax.Node) bool {
+	return n.Where().File == outer.Where().File && within(n, outer)
+}
+
+// targetsOf returns the assignment targets of a statement.
+func targetsOf(n syntax.Node) []syntax.Expr {
+	switch n := n.(type) {
+	case *syntax.Store:
+		return n.Targets
+	case *syntax.CompoundStore:
+		return []syntax.Expr{n.Target}
+	}
+	return nil
+}
+
+// ofTargets returns the test of whether an operation selects the place of a target or belongs to one of its keys.
+func ofTargets(targets []syntax.Expr) func(at syntax.Expr) bool {
+	places := map[origin]bool{}
+	var keys []syntax.Node
+	for _, t := range targets {
+		for x := t; x != nil; {
+			switch y := x.(type) {
+			case *syntax.FieldRead:
+				x = y.X
+			case *syntax.IndexRead:
+				places[keyOf(y.Origin)] = true
+				keys = append(keys, y.Index)
+				x = y.X
+			default:
+				x = nil
+			}
+		}
+	}
+	return func(at syntax.Expr) bool {
+		_, selector := at.(*syntax.IndexRead)
+		return selector && places[keyOf(at.Where())] || slices.ContainsFunc(keys, func(k syntax.Node) bool { return inside(at, k) })
+	}
 }
 
 // noopReads reports a read of a variable that a protected statement stores and a no-op arm leaves unassigned.
@@ -984,45 +1115,33 @@ func resumes(body syntax.Stmt) []*syntax.Resume {
 	return out
 }
 
-// placeValue rejects a resume that supplies values where its arm selects a failure of the validation of a place.
-func (rs *raiser) placeValue(region *syntax.Block, at *syntax.Resume, selects RaiseSet) {
-	places := map[origin]bool{}
-	syntax.Inspect(region, func(n syntax.Node) bool {
+// placeFails reports whether an arm can select a failure of a key of a target or of the validation of its place.
+func (rs *raiser) placeFails(stmt syntax.Node, selects RaiseSet) bool {
+	var targets []syntax.Expr
+	var failures []siteFailure
+	syntax.Inspect(stmt, func(n syntax.Node) bool {
 		if st, ok := n.(*syntax.Store); ok {
-			for _, t := range st.Targets {
-				for x := t; x != nil; {
-					switch y := x.(type) {
-					case *syntax.FieldRead:
-						x = y.X
-					case *syntax.IndexRead:
-						places[keyOf(y.Origin)] = true
-						x = y.X
-					default:
-						x = nil
-					}
-				}
-			}
+			targets = append(targets, st.Targets...)
+		}
+		if x, ok := n.(syntax.Expr); ok {
+			failures = append(failures, siteFailure{x, rs.c.p.sites[x]})
 		}
 		_, closure := n.(*syntax.Closure)
 		return !closure
 	})
-	found := false
-	syntax.Inspect(region, func(n syntax.Node) bool {
-		if y, ok := n.(*syntax.IndexRead); ok && places[keyOf(y.Origin)] {
-			for e := range selects.Types {
-				found = found || rs.c.p.sites[y].Types[e]
-			}
-		}
-		_, closure := n.(*syntax.Closure)
-		return !found && !closure
-	})
-	if found {
-		rs.c.reportAt(at, diagnostics.HandleIncompatibleReplacement, "an arm that recovers the validation of a mutable place must divert or return and cannot supply values")
+	ofTarget := ofTargets(targets)
+	return slices.ContainsFunc(failures, func(f siteFailure) bool { return selects.meets(f.set) && ofTarget(f.at) })
+}
+
+// placeValue rejects a resume that supplies values where its arm selects a failure of a target of the store.
+func (rs *raiser) placeValue(stmt syntax.Node, at *syntax.Resume, selects RaiseSet) {
+	if rs.placeFails(stmt, selects) {
+		rs.c.reportAt(at, diagnostics.HandleIncompatibleReplacement, "an arm that recovers a failure of an assignment target must divert or return and cannot supply values")
 	}
 }
 
 // replacement checks the values a resume supplies against the results of every statement its arm can recover.
-func (rs *raiser) replacement(values []syntax.Expr, at syntax.Node, protected []syntax.Stmt, per []outcome, selects RaiseSet) {
+func (rs *raiser) replacement(values []syntax.Expr, at *syntax.Resume, protected []syntax.Stmt, per []outcome, selects RaiseSet) {
 	c := rs.c
 	for i, p := range protected {
 		o := per[i]
@@ -1045,6 +1164,7 @@ func (rs *raiser) replacement(values []syntax.Expr, at syntax.Node, protected []
 			c.reportAt(at, diagnostics.HandleIncompatibleReplacement, "the arm supplies values for a recovered statement without results")
 			continue
 		}
+		rs.placeValue(p, at, selects)
 		if supplied != len(results) {
 			c.reportAt(at, diagnostics.HandleIncompatibleReplacement, fmt.Sprintf("the recovered statement has %d results and the replacement supplies %d", len(results), supplied))
 			continue

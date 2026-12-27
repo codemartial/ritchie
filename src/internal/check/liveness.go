@@ -29,12 +29,13 @@ type step struct {
 	text    string
 }
 
-// place is a path of field and index selections from a root.
+// place is a path of selections from a root, which is shared in the state of an entity that other references reach.
 type place struct {
-	root  root
-	steps []step
-	fixed bool
-	reads []root
+	root   root
+	steps  []step
+	fixed  bool
+	reads  []root
+	shared bool
 }
 
 // rootOf returns the root of the local that a name reads or stores to.
@@ -78,6 +79,7 @@ func (p *Program) placeOf(x syntax.Expr) (place, bool) {
 			at.fixed = at.fixed && p.Copy(p.types[y.X]) == builtin.Deep
 			at.steps = append(at.steps, step{field: y.Name})
 			if p.instance(p.types[y.X]) {
+				at.shared = true
 				at.root = root{self: true}
 				slices.Reverse(at.steps)
 				return at, true
@@ -562,7 +564,7 @@ func (lv *liveness) expr(x syntax.Expr, e *effect) {
 		return
 	case *syntax.Lit, *syntax.Name, *syntax.Logical, *syntax.Construct, *syntax.ArrayLit, *syntax.DictLit, *syntax.FieldRead, *syntax.Endpoint:
 	case *syntax.MethodCall:
-		if r, ok := lv.u.o.start(x.Receiver); ok && lv.u.o.mutates(x) {
+		if r, ok := lv.u.o.start(x.Receiver); ok && lv.u.o.p.mutates(x) {
 			lv.change(r, e)
 		}
 		e.fails = true

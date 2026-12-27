@@ -42,8 +42,8 @@ func Sleep(d Duration, inv Invocation) {
 	case d.Payload() > 0:
 		span = math.MaxInt64
 	}
-	cancelled, stopped := inv.cancelled(), inv.stopped()
-	if (cancelled == nil && stopped == nil) || span <= 0 {
+	done := inv.context().Done()
+	if done == nil || span <= 0 {
 		time.Sleep(span)
 		return
 	}
@@ -52,8 +52,7 @@ func Sleep(d Duration, inv Invocation) {
 	select {
 	case <-timer.C:
 		return
-	case <-cancelled:
-	case <-stopped:
+	case <-done:
 	}
 	if inv.inv != nil && inv.inv.Contains() {
 		panic(mesh.Halt{})

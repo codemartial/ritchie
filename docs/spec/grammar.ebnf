@@ -380,11 +380,6 @@ multiplicative-expression
                    = unary-expression { ( "*" | "/" | "%" ) unary-expression } ;
 unary-expression   = "-" unary-expression | postfix-expression ;
 
-(* A ternary may not be the direct condition or arm of another ternary, and a
-   ternary and ?? may not be direct operands of one another. Redundant
-   parentheses do not change either restriction. Containment behind another
-   expression node is permitted. *)
-
 postfix-expression = primary-expression { postfix-suffix } ;
 postfix-suffix      = member-suffix | call-suffix | index-suffix
                    | slice-suffix ;

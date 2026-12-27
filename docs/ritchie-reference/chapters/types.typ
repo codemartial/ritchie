@@ -385,6 +385,11 @@ There is no implicit conversion between Decimal and any other numeric type.
 rounding to nearest with ties to even. An exact binary-to-decimal conversion
 prefers exponent zero. An inexact conversion uses the least possible exponent.
 A NaN or infinity raises `OutOfRange!` because Decimal has no such value.
+`Decimal.fromString(s)` converts an optional sign, decimal digits with an
+optional point, and an optional exponent, such as `-12.50` or `1.5E-2`. The
+result retains the quantum of the text and is rounded as a literal is. Any
+other text, including an empty text, a space, and `_`, raises `Malformed!`,
+and overflow after rounding raises `OutOfRange!`.
 
 `Float.fromDecimal(d)` converts the numerical value to IEEE binary64, rounding
 to nearest with ties to even. A magnitude above the largest finite Float raises
@@ -1040,7 +1045,8 @@ statically.
 === Comparability and identity
 Function values are not comparable: `==`, `!=`, the ordering
 operators, and use as a comparable key are all rejected on a function
-type. A named function is internally identified by its
+type and on a type that holds one, such as a struct with a function field.
+A named function is internally identified by its
 module-qualified name and signature, with the declaring type included
 for a method. A closure's identity is internally derived by the
 compiler.

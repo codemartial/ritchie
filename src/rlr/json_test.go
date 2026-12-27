@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -473,5 +474,19 @@ func TestJSONAboveThePooledLimit(t *testing.T) {
 		if data, err := JSON("short"); err != nil || string(data) != `"short"` {
 			t.Fatalf("JSON after a long value = %s, %v", data, err)
 		}
+	}
+}
+
+func TestDecodedValuesOutliveTheText(t *testing.T) {
+	text := []byte(`[["pen", "a\"b"], ["12.50"]]`)
+	got, err := Decode(text, func(in *Tokens) ([][]string, error) {
+		return DecodeArray(in, func(in *Tokens) ([]string, error) { return DecodeArray(in, DecodeString) })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(text)
+	if want := [][]string{{"pen", `a"b`}, {"12.50"}}; !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("after the text changed, values = %q, want %q", got, want)
 	}
 }

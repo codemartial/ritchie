@@ -614,8 +614,8 @@ func (c *checker) builtinCall(x syntax.Expr, rows []*builtin.Row, args []syntax.
 func (c *checker) builtinRow(x syntax.Expr, rows []*builtin.Row, args []syntax.Expr, types []syntax.Type, r *routine, one syntax.Type) ([]syntax.Type, bool) {
 	elems, filled := unwrap(one).(*syntax.Array)
 	row, bind, at := c.selectRowOf(rows, types)
-	if row != nil && slices.Contains(row.Extra, builtin.Equal) && c.laterEquality(x, types[0]) {
-		return nil, false
+	if row != nil && slices.Contains(row.Extra, builtin.Equal) && !c.p.comparable(types[0]) {
+		row, at = nil, 0
 	}
 	if row == nil {
 		if at >= 0 && at < len(args) {
@@ -837,6 +837,10 @@ func match(pattern, actual syntax.Type, bind map[string]syntax.Type, inside bool
 	if letter, ok := builtin.Letter(pattern); ok {
 		bound, seen := bind[letter]
 		_, held := bind["="+letter]
+		if f, ok := bound.(*syntax.Future); ok && held && !inside && isOpen(actual) {
+			_, ok := s.meet(f.Elem, actual, true)
+			return ok
+		}
 		if seen && !isNone(bound) && !isNone(actual) && (isOpen(bound) || isOpen(actual)) {
 			m, ok := s.meet(bound, actual, held && (inside || !isOpen(actual)))
 			if !ok {

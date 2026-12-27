@@ -213,6 +213,9 @@ func (e *emitter) connect(out *strings.Builder) {
 func (f *fn) publish(x *syntax.Publish) attempt {
 	pub := f.e.p.Publication(x)
 	v := f.operands([]syntax.Expr{x.Value})[0]
+	if !pub.Entity {
+		v = f.e.share(f.e.p.TypeOf(x.Value), v)
+	}
 	name := ""
 	if ev := f.e.entry(f.e.p.TypeOf(x.Value)); ev != nil && ev.Kind == resolve.EventKind {
 		name = strconv.Quote(eventName(ev))

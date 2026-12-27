@@ -401,7 +401,7 @@ func (c *checker) read(x *syntax.Name, b *binding, r *routine) syntax.Type {
 		c.record(x, b.value)
 		return b.typ
 	}
-	if !b.param && r.facts != nil && r.facts.live && !r.facts.assigned[b] {
+	if r.facts != nil && r.facts.live && r.facts.unassigned[b.variable()] {
 		c.reportAt(x, diagnostics.VariableUseBeforeAssign, diagnostics.Code(sourceName(x))+" cannot be read while unassigned")
 	}
 	return c.narrowed(x, b.typ, r)
@@ -534,11 +534,8 @@ func (c *checker) primRow(x *syntax.Prim, types []syntax.Type, test bool, r *rou
 	types = pruned(types)
 	if x.Op == "==" || x.Op == "!=" {
 		for i, t := range types {
-			if !test && !comparable(t) {
+			if !test && !c.p.comparable(t) {
 				c.operatorFault(x, x.Op, shown, r)
-				return nil
-			}
-			if i == 0 && !test && c.laterEquality(x, t) {
 				return nil
 			}
 			if i == 0 && isNone(t) && isNone(types[1]) {
@@ -572,31 +569,6 @@ func compared(op string, types []syntax.Type) []syntax.Type {
 		}
 	}
 	return []syntax.Type{loose(types[0]), loose(types[1])}
-}
-
-// laterEquality reports at a node, and returns true.
-func (c *checker) laterEquality(at syntax.Node, t syntax.Type) bool {
-	if !c.structural(t, false) {
-		return false
-	}
-	c.faultAt(at, diagnostics.UnsupportedSyntax, fmt.Sprintf("equality of %s is not supported", show(t)))
-	return true
-}
-
-// structural reports whether the equality of a type compares a struct or a collection inside a collection.
-func (c *checker) structural(t syntax.Type, nested bool) bool {
-	switch t := t.(type) {
-	case *syntax.Nullable:
-		return c.structural(t.Elem, nested)
-	case *syntax.Array:
-		return nested || c.structural(t.Elem, true)
-	case *syntax.Dict:
-		return nested || c.structural(t.Value, true)
-	case *syntax.Named:
-		e := c.p.Table.Lookup(t.Module, t.Name)
-		return e != nil && e.Kind == resolve.StructKind
-	}
-	return false
 }
 
 // operatorFault reports that no mapping of an operator accepts the operand types, at the operator.
@@ -767,7 +739,7 @@ func (c *checker) closure(x *syntax.Closure, sc *scope, r *routine, want syntax.
 		if body.declared(p.Name) {
 			c.faultName(p, p.Start, p.Name, diagnostics.NameDuplicateName, fmt.Sprintf("parameter %s is declared more than once", p.Name))
 		}
-		body.names[p.Name] = &binding{name: p.Name, typ: t, decl: p, param: true}
+		body.names[p.Name] = &binding{name: p.Name, typ: t, decl: p}
 		c.p.locals[p] = t
 		ft.Params = append(ft.Params, t)
 	}
@@ -1554,7 +1526,15 @@ func (c *checker) coalesce(x *syntax.Coalesce, sc *scope, r *routine, want synta
 	if isOpen(n) {
 		typed = c.inferOne
 	}
-	right := typed(x.Right, sc, r, n.Elem)
+	rightWant := n.Elem
+	if _, conditional := x.Right.(*syntax.Ternary); conditional {
+		if want == nil {
+			typed, rightWant = c.inferOne, nil
+		} else if _, chains := want.(*syntax.Nullable); chains {
+			rightWant = nullable(n.Elem)
+		}
+	}
+	right := typed(x.Right, sc, r, rightWant)
 	if right == nil {
 		return nil
 	}
@@ -1629,7 +1609,7 @@ func (c *checker) chain(x *syntax.Chain, sc *scope, r *routine) syntax.Type {
 		pair, _ := c.erased(shown, r)
 		pair = compared(op, pair)
 		row, bind, _ := c.selectRow(builtin.Operator, op, pair)
-		if row == nil || !comparable(pair[0]) {
+		if row == nil || !c.p.comparable(pair[0]) {
 			c.operatorFault(x, op, shown, r)
 			return nil
 		}

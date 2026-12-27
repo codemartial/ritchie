@@ -79,8 +79,6 @@ main() {
   existing variable.
 - Of several concurrent get-or-create calls, one creates the instance and the
   others find it.
-- An unread reference variable gets `variable.unread`, so write a get-or-create
-  whose reference is not needed as a statement.
 - Lookups follow the dictionary forms: `$Item[key]` raises `NotFound!` when no
   instance matches, `$Item.get(key)` returns `$Item?`, and `has($Item, key)`
   returns a `Bool`. The key is `sku: value` or an identifier. When only existence
@@ -91,9 +89,6 @@ main() {
 - Only the entity's own methods use its fields, as `self.field`. Elsewhere
   `pen.stock` gets `module.unpublished-member`, so write a method for each field
   that other code reads. It may share the field's name.
-- A method may call free functions and return a struct.
-- A method whose body does not use `self` is type-level, so a call on an
-  instance gets `call.receiver-kind`.
 - `self.freeze()` makes later changes raise `Frozen!`.
 - `self.archive()` deletes the instance, so a later lookup or call raises
   `NotFound!`.
@@ -201,10 +196,6 @@ main() {
 - An entity refers to an instance of another type with an identifier field,
   such as `$Owner# ownerId`, and not a field of type `$Owner`. Set it with
   `create $Crate { ownerId: o.id }`, and join with `where c.ownerId == o.id`.
-- `Decimal` has no conversion from text. Read an amount with two fraction
-  digits as `Decimal.fromInt(Int.fromString(join(split(s, "."), ""))) * 0.01`,
-  which gives `12.50` for `"12.50"`. An HTTP client sends a `Decimal` as a
-  string.
 
 ## Other modules
 

@@ -63,10 +63,8 @@ func futureOf(t syntax.Type) syntax.Type {
 // futureMap returns the Go type of a dictionary whose values are futures.
 func (e *emitter) futureMap(t *syntax.Dict) string {
 	value := futureOf(t.Value)
-	plain := &syntax.Dict{Key: t.Key, Value: value}
 	p, _ := e.projection(t.Key)
-	entry := strings.TrimPrefix(e.goType(plain), "map["+p+"]")
-	return "rlr.FutureMap[" + p + ", " + entry + ", " + e.goType(value) + "]"
+	return "rlr.FutureMap[" + p + ", " + e.entryType(t.Key, value) + ", " + e.goType(value) + "]"
 }
 
 // cloner returns the Go function that copies the value of a future of a type, or nil when it shares no storage.
@@ -75,6 +73,14 @@ func (e *emitter) cloner(t syntax.Type) string {
 		return "nil"
 	}
 	return e.cloneFn(t)
+}
+
+// futuresCopy returns the Go function that copies what a collection of futures stores after a wait, or nil.
+func (e *emitter) futuresCopy(t syntax.Type) string {
+	if d, ok := t.(*syntax.Dict); ok {
+		return e.elementCopy(&syntax.Dict{Key: d.Key, Value: futureOf(d.Value)})
+	}
+	return e.cloner(futureOf(t.(*syntax.Array).Elem))
 }
 
 // failed writes the test of a wait and the failure of a read that takes effect there.
@@ -130,7 +136,7 @@ func (f *fn) read(x syntax.Expr, atOnce bool) string {
 	if c, ok := x.(*syntax.Call); ok {
 		return f.start(c, callee, atOnce)
 	}
-	_, vs := f.argList(x.(*syntax.ServiceCall).Args, callee)
+	_, vs := f.sentArgs(x.(*syntax.ServiceCall).Args, callee)
 	t := f.temp()
 	f.line("%s := %s.Read(%s, %q, []any{%s})", t, f.sender(), locator(f.e.locatorOf(f.e.t.Of(callee).Owner)), callee.Name, strings.Join(vs, ", "))
 	f.line("_ = %s", t)
@@ -145,7 +151,7 @@ func (f *fn) start(x *syntax.Call, callee *syntax.Func, atOnce bool) string {
 	for i, a := range xs {
 		p := f.e.t.Type(callee.Params[i].Type)
 		v := f.temp()
-		f.line("var %s %s = %s", v, f.e.goType(p), f.e.convert(f.e.p.TypeOf(a), p, f.copy(a, vs[i])))
+		f.line("var %s %s = %s", v, f.e.goType(p), f.e.share(p, f.e.convert(f.e.p.TypeOf(a), p, f.copy(a, vs[i]))))
 		args = append(args, v)
 	}
 	results := make([]string, len(f.e.p.Results(x)))
@@ -269,7 +275,7 @@ func (f *fn) wait(x *syntax.Wait) string {
 	case *syntax.Array:
 		clone = f.e.cloner(futureOf(t.Elem))
 	case *syntax.Dict:
-		clone = f.e.cloner(futureOf(t.Value))
+		clone = f.e.cloner(futureOf(t.Value)) + ", " + f.e.futuresCopy(t)
 	}
 	f.failed(fmt.Sprintf("%s.Wait(%s)", v, clone))
 	return v + ".V"
@@ -283,11 +289,11 @@ func (f *fn) element(x *syntax.IndexRead) attempt {
 	switch t := f.e.p.TypeOf(x.X).(type) {
 	case *syntax.Dict:
 		p := f.e.project(t.Key, key)
-		f.line("%s := rlr.CheckKey(%s.V, %s)", fault, vals[0], p)
-		return attempt{results: []string{fmt.Sprintf("%s.At(%s, %s, %s)", vals[0], p, f.e.entryValue(t.Key, vals[0]+".V", p), f.e.cloner(futureOf(t.Value)))}, fault: fault}
+		f.line("%s := rlr.CheckKey(%s, %s)", fault, items(vals[0]+".V"), p)
+		return attempt{results: []string{fmt.Sprintf("%s.At(%s, %s, %s)", vals[0], p, f.e.entryValue(t.Key, items(vals[0]+".V"), p), f.e.cloner(futureOf(t.Value)))}, fault: fault}
 	case *syntax.Array:
 		key = f.indexKey(x.Index, key)
-		f.line("%s := rlr.CheckIndex(%s.V, %s)", fault, vals[0], key)
+		f.line("%s := rlr.CheckIndex(%s, %s)", fault, items(vals[0]+".V"), key)
 		return attempt{results: []string{fmt.Sprintf("%s.At(%s, %s)", vals[0], key, f.e.cloner(futureOf(t.Elem)))}, fault: fault}
 	}
 	panic(fmt.Sprintf("gen: unexpected collection of futures %T", f.e.p.TypeOf(x.X)))
@@ -295,23 +301,33 @@ func (f *fn) element(x *syntax.IndexRead) attempt {
 
 // setElement writes a store of a value into an element of a local collection of futures.
 func (f *fn) setElement(target *syntax.IndexRead, value syntax.Expr) {
+	set, elem, check := f.elementSetter(target)
+	v := f.spillText(f.values([]syntax.Expr{value}, []syntax.Type{elem})[0])
+	if check != "" {
+		f.check(check)
+	}
+	set(v)
+}
+
+// elementSetter evaluates the key of a store to an element of futures and returns its writer, its type, and its check.
+func (f *fn) elementSetter(target *syntax.IndexRead) (set func(v string), elem syntax.Type, check string) {
 	base := f.expr(target.X)
 	key := f.widened(target, f.stableExpr(target.Index))
-	switch t := f.e.p.TypeOf(target.X).(type) {
-	case *syntax.Dict:
+	if t, ok := f.e.p.TypeOf(target.X).(*syntax.Dict); ok {
 		p := f.spillText(f.e.project(t.Key, key))
-		v := f.spillText(f.values([]syntax.Expr{value}, []syntax.Type{t.Value})[0])
-		entry := "rlr.Same[" + f.e.goType(futureOf(t.Value)) + "]"
-		if f.e.projected(t.Key) {
-			entry = fmt.Sprintf("rlr.EntryOfKeyed(%s.V, %s, %s)", base, p, key)
-		}
-		f.line("%s.Set(%s, %s, %s)", base, p, v, entry)
-	case *syntax.Array:
-		key = f.indexKey(target.Index, key)
-		v := f.spillText(f.values([]syntax.Expr{value}, []syntax.Type{t.Elem})[0])
-		f.check(fmt.Sprintf("rlr.CheckIndex(%s.V, %s)", base, key))
-		f.line("%s.Set(%s, %s)", base, key, v)
+		return func(v string) {
+			entry := "rlr.Same[" + f.e.goType(futureOf(t.Value)) + "]"
+			if f.e.projected(t.Key) {
+				entry = fmt.Sprintf("rlr.EntryOfKeyed(%s, %s, %s)", items(base+".V"), p, key)
+			}
+			f.line("%s.Set(%s, %s, %s, %s)", base, p, v, entry, f.e.futuresCopy(t))
+		}, t.Value, ""
 	}
+	t := f.e.p.TypeOf(target.X).(*syntax.Array)
+	key = f.indexKey(target.Index, key)
+	return func(v string) {
+		f.line("%s.Set(%s, %s, %s)", base, key, v, f.e.cloner(futureOf(t.Elem)))
+	}, t.Elem, fmt.Sprintf("rlr.CheckIndex(%s, %s)", items(base+".V"), key)
 }
 
 // collected returns the Go value of an array literal whose elements are futures.
@@ -342,9 +358,9 @@ func (f *fn) futureDict(x *syntax.DictLit, t *syntax.Dict) string {
 		p := f.spillText(f.e.project(t.Key, vals[i]))
 		entry := "rlr.Same[" + f.e.goType(futureOf(t.Value)) + "]"
 		if f.e.projected(t.Key) {
-			entry = fmt.Sprintf("rlr.EntryOfKeyed(%s.V, %s, %s)", m, p, vals[i])
+			entry = fmt.Sprintf("rlr.EntryOfKeyed(%s, %s, %s)", items(m+".V"), p, vals[i])
 		}
-		f.line("%s.Set(%s, %s, %s)", m, p, vals[i+1], entry)
+		f.line("%s.Set(%s, %s, %s, nil)", m, p, vals[i+1], entry)
 	}
 	return m
 }
@@ -358,12 +374,24 @@ func (f *fn) appendFuture(x *syntax.Call, elem syntax.Type) attempt {
 		array = f.spillText(fmt.Sprintf("%s.Copy(%s)", vals[0], f.e.cloner(futureOf(elem))))
 	}
 	v := f.spillText(f.e.convert(f.e.p.TypeOf(args[1]), elem, f.copy(args[1], vals[1])))
-	f.line("%s.Append(%s)", array, v)
+	f.line("%s.Append(%s, %s)", array, v, f.e.cloner(futureOf(elem)))
 	return attempt{results: []string{array}}
 }
 
-// futureLoop writes an iterator loop over a local collection of futures.
+// futureLoop writes an iterator loop over a local collection of futures, under a hold when the body can change it.
 func (f *fn) futureLoop(s *syntax.IterFor) {
+	if !f.e.p.Alters(s) {
+		f.futureRange(s)
+		return
+	}
+	f.block(func() {
+		f.line("%s.Pin(&%s, %s)", f.expr(s.Source), f.openHold(f.temp()), f.e.futuresCopy(f.e.p.TypeOf(s.Source)))
+		f.futureRange(s)
+	})
+}
+
+// futureRange writes the Go range of an iterator loop over a local collection of futures.
+func (f *fn) futureRange(s *syntax.IterFor) {
 	types := f.e.p.LoopVarTypes(s)
 	src := f.spillText(f.expr(s.Source))
 	last := len(s.Vars) - 1
@@ -377,7 +405,7 @@ func (f *fn) futureLoop(s *syntax.IterFor) {
 		})
 	case *syntax.Dict:
 		p, entry := f.temp(), f.temp()
-		f.goLoop(fmt.Sprintf("for %s, %s := range %s.V {", p, entry, src), s.Label, s.Body, func() {
+		f.goLoop(fmt.Sprintf("for %s, %s := range %s {", p, entry, items(src+".V")), s.Label, s.Body, func() {
 			key, known := p, entry
 			if f.e.projected(t.Key) {
 				key, known = entry+".Key", entry+".Val"

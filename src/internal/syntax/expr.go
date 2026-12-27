@@ -110,8 +110,6 @@ func (p *parser) level(n int) Expr {
 		}
 		op := p.next()
 		y := p.nested(n)
-		p.noTernaryOperand(x)
-		p.noTernaryOperand(y)
 		return &Coalesce{Origin: p.org(start, CoalesceExpr), Op: op.Start, Left: x, Right: y}
 	case chainForm:
 		return p.chain(n)
@@ -143,7 +141,9 @@ func (p *parser) level(n int) Expr {
 					p.failAt(x.Op, x.Op+len("?"), diagnostics.TernaryNesting, "a ternary cannot be an arm of another ternary")
 				}
 			case *Coalesce:
-				p.failAt(x.Op, x.Op+len("??"), diagnostics.TernaryCoalescingMix, diagnostics.Code("??")+" cannot be an operand of a ternary, even inside parentheses. Assign its value to a variable first")
+				if !p.grouped[x] {
+					p.failAt(x.Op, x.Op+len("??"), diagnostics.TernaryCoalescingMix, diagnostics.Code("??")+" cannot be an operand of a ternary without parentheses. Put parentheses around it")
+				}
 			}
 		}
 		if p.atAny(lv.ops) {
@@ -247,12 +247,6 @@ func sameDirection(a, b Kind) bool {
 	ascending := func(k Kind) bool { return k == Less || k == LessEq }
 	descending := func(k Kind) bool { return k == Greater || k == GreaterEq }
 	return ascending(a) && ascending(b) || descending(a) && descending(b) || a == b
-}
-
-func (p *parser) noTernaryOperand(x Expr) {
-	if t, is := x.(*Ternary); is {
-		p.failAt(t.Op, t.Op+len("?"), diagnostics.TernaryCoalescingMix, "a ternary cannot be an operand of "+diagnostics.Code("??")+", even inside parentheses. Assign its value to a variable first")
-	}
 }
 
 func (p *parser) postfix() Expr {
@@ -372,6 +366,12 @@ func (p *parser) primary() Expr {
 		p.next()
 		x := p.expr()
 		p.expect(RParen)
+		if c, is := x.(*Coalesce); is {
+			if p.grouped == nil {
+				p.grouped = map[*Coalesce]bool{}
+			}
+			p.grouped[c] = true
+		}
 		return x
 	case LBracket:
 		return p.collection()

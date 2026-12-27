@@ -56,7 +56,7 @@ func (c *checker) routine(fn *syntax.Func, e *resolve.Entry, module string) {
 		if pt == nil {
 			return
 		}
-		sc.names[p.Name] = &binding{name: p.Name, typ: pt, decl: p, param: true}
+		sc.names[p.Name] = &binding{name: p.Name, typ: pt, decl: p}
 		c.p.locals[p] = pt
 		if e.Routine == resolve.EntityMethod {
 			c.participant(p, pt, e.Owner)
@@ -187,6 +187,9 @@ func (c *checker) varDecl(s *syntax.VarDecl, sc *scope, r *routine, f flow) flow
 	}
 	for i, t := range s.Targets {
 		f.drop(t.Name, "after the declaration of "+t.Name+" at "+where(t))
+		if types[i] == nil || len(s.Values) == 0 {
+			f.unassigned[variable{t, t.Name}] = true
+		}
 		if types[i] == nil {
 			c.declare(sc, t.Type.Where().End, &binding{name: t.Name, decl: t})
 			continue
@@ -194,9 +197,6 @@ func (c *checker) varDecl(s *syntax.VarDecl, sc *scope, r *routine, f flow) flow
 		b := c.mustRead(&binding{name: t.Name, typ: types[i], decl: t})
 		c.p.locals[t] = types[i]
 		c.declare(sc, t.Type.Where().End, b)
-		if len(s.Values) > 0 {
-			f.assigned[b] = true
-		}
 	}
 	return f
 }
@@ -212,7 +212,7 @@ func opensCursor(values []syntax.Expr) bool {
 
 // rowDecl types the declaration of the variable of a loop over a query.
 func (c *checker) rowDecl(t *syntax.VarTarget, q *syntax.QueryCall, sc *scope, r *routine, f flow) flow {
-	b := &binding{name: t.Name, decl: t, param: true}
+	b := &binding{name: t.Name, decl: t}
 	if results, ok := c.results(q, sc, r, nil); ok {
 		b.typ = results[0]
 		if row := b.typ.(*syntax.Named); t.Type == nil {
@@ -227,7 +227,6 @@ func (c *checker) rowDecl(t *syntax.VarTarget, q *syntax.QueryCall, sc *scope, r
 	}
 	f.drop(t.Name, "after the declaration of "+t.Name+" at "+where(t))
 	c.declare(sc, t.Start, b)
-	f.assigned[b] = true
 	return f
 }
 
@@ -431,7 +430,7 @@ func (c *checker) store(s *syntax.Store, sc *scope, r *routine, f flow) flow {
 			if ok && opensCursor(s.Values) {
 				c.p.cursors[roots[i].decl] = true
 			}
-			f.assigned[roots[i]] = true
+			delete(f.unassigned, roots[i].variable())
 			f.stores[roots[i]] = true
 		}
 	}
@@ -563,7 +562,7 @@ func (c *checker) compoundStore(s *syntax.CompoundStore, sc *scope, r *routine, 
 	if t == nil {
 		return f
 	}
-	if root != nil && !root.param && f.live && !f.assigned[root] {
+	if root != nil && f.live && f.unassigned[root.variable()] {
 		if n, ok := s.Target.(*syntax.Name); ok {
 			c.reportAt(n, diagnostics.VariableUseBeforeAssign, diagnostics.Code(sourceName(n))+" cannot be read while unassigned")
 		}
@@ -844,7 +843,7 @@ func (c *checker) iterFor(s *syntax.IterFor, l *loop, sc, inner *scope, r *routi
 			c.fault(o, from, end, diagnostics.VariableArity, fmt.Sprintf("the source yields %d values per step for %d loop variables", len(elems), len(s.Vars)))
 		} else {
 			for i, v := range s.Vars {
-				inner.names[v] = &binding{name: v, typ: elems[i], decl: s, param: true}
+				inner.names[v] = &binding{name: v, typ: elems[i], decl: s}
 			}
 		}
 	}
@@ -856,7 +855,7 @@ func (c *checker) iterFor(s *syntax.IterFor, l *loop, sc, inner *scope, r *routi
 			c.faultName(s, from, v, diagnostics.NameDuplicateName, fmt.Sprintf("the loop variable %s is declared more than once", diagnostics.Code(v)))
 		}
 		if inner.names[v] == nil {
-			inner.names[v] = &binding{name: v, decl: s, param: true}
+			inner.names[v] = &binding{name: v, decl: s}
 		}
 		c.p.loopVars[s] = append(c.p.loopVars[s], inner.names[v].typ)
 		f.drop(v, "after the declaration of "+v+" at "+where(s))
@@ -1102,9 +1101,6 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 			subject = c.attach(s.Subject, nullable(subject))
 		}
 	}
-	if s.Subject != nil && !isOutcome && subject != nil && slices.ContainsFunc(s.Arms, func(a *syntax.Arm) bool { return a.Kind == syntax.CaseArm }) && c.laterEquality(s.Subject, subject) {
-		return f
-	}
 	if c.kernel && s.Subject != nil && !isOutcome && slices.ContainsFunc(s.Arms, func(a *syntax.Arm) bool {
 		return a.Kind == syntax.TypedArm && !syntax.EventType(a.Type) || a.Kind == syntax.NoneArm
 	}) {
@@ -1166,7 +1162,7 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 					}
 				}
 				if arm.Binding != "" {
-					inner.names[arm.Binding] = &binding{name: arm.Binding, typ: t, decl: arm, param: true}
+					inner.names[arm.Binding] = &binding{name: arm.Binding, typ: t, decl: arm}
 					c.p.locals[arm] = t
 					g.drop(arm.Binding, "after the declaration of "+arm.Binding+" at "+where(arm))
 				}
@@ -1196,7 +1192,7 @@ func (c *checker) match(s *syntax.Match, sc *scope, r *routine, f flow) flow {
 				c.reportAt(arm, diagnostics.MatchInvalidArm, "any! requires a call subject")
 			}
 			if arm.Binding != "" {
-				inner.names[arm.Binding] = c.mustRead(&binding{name: arm.Binding, typ: errorType, decl: arm, param: true})
+				inner.names[arm.Binding] = c.mustRead(&binding{name: arm.Binding, typ: errorType, decl: arm})
 				c.p.locals[arm] = errorType
 			}
 		}
@@ -1342,7 +1338,7 @@ func (c *checker) resultsArm(arm *syntax.Arm, isOutcome bool, outcome []syntax.T
 		if isOutcome && len(outcome) == len(arm.Targets) && !Same(t, outcome[i]) {
 			c.reportAt(target.Type, diagnostics.MatchInvalidArm, fmt.Sprintf("result %d of the call is %s and not %s", i+1, show(outcome[i]), show(t)))
 		}
-		c.declare(inner, target.Type.Where().End, &binding{name: target.Name, typ: t, decl: target, param: true})
+		c.declare(inner, target.Type.Where().End, &binding{name: target.Name, typ: t, decl: target})
 		c.p.locals[target] = t
 	}
 }
@@ -1408,6 +1404,9 @@ func (c *checker) candidate(p syntax.Expr, s *syntax.Match, subject syntax.Type,
 		return
 	}
 	if (Assignable(t, subject) || c.represents(t, subject, r)) && (!isNone(t) || !isOutcome) {
+		if s.Subject != nil && !isNone(t) && !c.p.comparable(subject) {
+			c.faultAt(p, diagnostics.OperatorInvalidOperands, fmt.Sprintf("%s does not apply to %s and %s", diagnostics.Code("=="), show(subject), show(t)))
+		}
 		return
 	}
 	if Same(t, boolType) && !Same(subject, boolType) && s.Subject != nil {
@@ -1485,7 +1484,7 @@ func (c *checker) handled(s *syntax.Handled, sc *scope, r *routine, f flow) flow
 			}
 		}
 		if arm.Binding != "" && t != nil {
-			inner.names[arm.Binding] = c.mustRead(&binding{name: arm.Binding, typ: t, decl: arm, param: true})
+			inner.names[arm.Binding] = c.mustRead(&binding{name: arm.Binding, typ: t, decl: arm})
 			c.p.locals[arm] = t
 		}
 		ctx := &armContext{results: results, hasValues: hasValues, outer: r.arm, compound: compound}
@@ -1553,9 +1552,7 @@ func (c *checker) handled(s *syntax.Handled, sc *scope, r *routine, f flow) flow
 			if arm.Body != nil {
 				c.p.noop[arm] = c.armAssigned(g, stores, base)
 			}
-			if stores.place {
-				c.reportAt(arm, diagnostics.HandleNoOpStore, "a no-op arm cannot recover a statement that stores a field, an element, an entry, or a receiver")
-			} else if valued {
+			if valued {
 				c.reportAt(arm, diagnostics.HandleNoOpReturn, "a no-op arm cannot recover a return that supplies values")
 			}
 		}
@@ -1667,7 +1664,32 @@ func (c *checker) placeOf(x syntax.Expr, out *placeStores) {
 			out.vars = append(out.vars, storedVar{b.variable(), false})
 		}
 	default:
+		if b := c.p.stored[c.structRoot(x)]; b != nil {
+			out.vars = append(out.vars, storedVar{b.variable(), false})
+			return
+		}
 		out.place = true
+	}
+}
+
+// structRoot returns the variable at the root of a path of struct fields, or nil for any other path.
+func (c *checker) structRoot(x syntax.Expr) syntax.Expr {
+	for {
+		switch y := x.(type) {
+		case *syntax.FieldRead:
+			n, ok := c.p.types[y.X].(*syntax.Named)
+			if !ok {
+				return nil
+			}
+			if e := c.p.Table.Lookup(n.Module, n.Name); e == nil || e.Kind != resolve.StructKind {
+				return nil
+			}
+			x = y.X
+		case *syntax.Name:
+			return y
+		default:
+			return nil
+		}
 	}
 }
 
@@ -1691,7 +1713,7 @@ func (c *checker) armPath(f flow, stores placeStores, sc *scope) flow {
 	out := f.copy()
 	for _, v := range stores.vars {
 		if b := v.in(sc); b != nil && !out.stores[b] {
-			delete(out.assigned, b)
+			out.unassigned[b.variable()] = true
 		}
 	}
 	return out
@@ -1714,12 +1736,8 @@ func (c *checker) armAssigned(f flow, stores placeStores, sc *scope) map[variabl
 // noopPath returns the facts after a no-op arm.
 func (c *checker) noopPath(f flow, stores placeStores, s syntax.Stmt) flow {
 	out := c.ended(f, s)
-	for b := range out.assigned {
-		for _, v := range stores.vars {
-			if v.variable == b.variable() {
-				delete(out.assigned, b)
-			}
-		}
+	for _, v := range stores.vars {
+		out.unassigned[v.variable] = true
 	}
 	return out
 }

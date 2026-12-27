@@ -32,6 +32,7 @@ type fn struct {
 	rooting bool
 	root    string
 	copies  []entryCopy
+	pins    *pins
 	group   string
 	leaves  bool
 	kept    map[syntax.Node]kept
@@ -41,16 +42,26 @@ type fn struct {
 	cursors []cursor
 }
 
-// cursor is the open cursor of a loop over a query.
+// cursor is what a loop closes when control leaves it: the cursor of a query or the hold on its source.
 type cursor struct {
 	name          string
 	scopes, loops int
 }
 
-// entryCopy is the copy of a dictionary entry that a mutand path changes through.
+// entryCopy holds the lines that copy a dictionary entry of a path for a check and for a change and that write it back.
 type entryCopy struct {
 	read string
+	own  string
 	back string
+}
+
+// spot is a Go place in two texts: one for reading, and one that gives each collection on the path a block of its own.
+type spot struct{ read, write string }
+
+// pins collects the lines that add the path to the source of a loop to its hold.
+type pins struct {
+	hold  string
+	lines []string
 }
 
 const copyLine = "\x00"
@@ -103,7 +114,7 @@ func (f *fn) pop() {
 	}
 }
 
-// closeCursors closes the cursor of each loop over a query that stands inside a number of enclosing loops or more.
+// closeCursors closes the cursor of each loop that stands inside a number of enclosing loops or more.
 func (f *fn) closeCursors(loops int) {
 	for i := len(f.cursors) - 1; i >= 0 && f.cursors[i].loops >= loops; i-- {
 		f.line("%s.Close()", f.cursors[i].name)
@@ -153,7 +164,7 @@ func (e *emitter) routine(d *syntax.Func) {
 		if e.p.Participant(p) {
 			owner := typeName(en.Owner.Module, en.Owner.Name)
 			if _, array := t.(*syntax.Array); array {
-				g, v = "[]*"+owner, identifiersName(en.Owner.Module, en.Owner.Name)+"("+v+")"
+				g, v = "[]*"+owner, "rlr.NewArray("+identifiersName(en.Owner.Module, en.Owner.Name)+"("+v+"))"
 			} else {
 				g, v = "*"+owner, v+"."+identifierField
 			}
@@ -312,11 +323,7 @@ func (f *fn) stmt(s syntax.Stmt) {
 	case *syntax.Return:
 		f.ret(s)
 	case *syntax.Block:
-		f.line("{")
-		f.push()
-		f.stmts(s.Stmts)
-		f.pop()
-		f.line("}")
+		f.block(func() { f.stmts(s.Stmts) })
 	case *syntax.Match:
 		if k, ok := f.kept[s]; ok {
 			f.selected(s, k)
@@ -417,8 +424,15 @@ func (f *fn) store(s *syntax.Store) {
 	finals := make([]string, n)
 	entries := make([]func(string) string, n)
 	copies := make([][]entryCopy, n)
+	sets := make([]func(string), n)
+	pending := false
 	var roots []string
 	for i, t := range s.Targets {
+		if ix, ok := t.(*syntax.IndexRead); ok && check.Futures(f.e.p.TypeOf(ix.X)) {
+			sets[i], types[i], finals[i] = f.elementSetter(ix)
+			pending = true
+			continue
+		}
 		types[i] = f.e.p.TypeOf(t)
 		collect := &paths[i]
 		if n == 1 {
@@ -439,10 +453,15 @@ func (f *fn) store(s *syntax.Store) {
 	switch {
 	case len(s.Values) == 1 && n > 1:
 		values = f.spread(s.Values[0], types)
+		for i, v := range values {
+			values[i] = f.temporary(v)
+		}
 	default:
 		values = f.values(s.Values, types)
 		if slices.ContainsFunc(s.Targets, f.throughBox) {
 			f.settle(s.Values, values)
+		} else if slices.ContainsFunc(s.Targets, selects) {
+			f.settleShared(s.Values, values)
 		}
 	}
 	for i, entry := range entries {
@@ -458,7 +477,8 @@ func (f *fn) store(s *syntax.Store) {
 		}
 	}
 	copied := slices.ContainsFunc(copies, func(c []entryCopy) bool { return len(c) > 0 })
-	if n == 1 && copied {
+	deep := pending || slices.ContainsFunc(types, f.e.deep)
+	if n == 1 && copied && finals[0] != "" {
 		f.reread(copies[0])
 	}
 	for _, c := range finals {
@@ -469,20 +489,57 @@ func (f *fn) store(s *syntax.Store) {
 	for _, root := range roots {
 		f.line("%s", root)
 	}
+	if n > 1 && len(s.Values) == n && (copied || deep) {
+		f.settle(s.Values, values)
+	}
+	if n > 1 && deep {
+		for i := range places {
+			checks := paths[i]
+			if finals[i] != "" {
+				checks = append(checks, finals[i])
+			}
+			write := func() {
+				if sets[i] != nil {
+					sets[i](values[i])
+					return
+				}
+				f.owns(copies[i])
+				f.line("%s = %s", places[i], values[i])
+				f.writeBack(copies[i])
+			}
+			if i == 0 || len(checks) == 0 {
+				write()
+				continue
+			}
+			f.whileValid(checks, write)
+		}
+		return
+	}
 	if !copied {
 		f.line("%s = %s", strings.Join(places, ", "), strings.Join(values, ", "))
 		return
 	}
-	if n > 1 {
-		f.settle(s.Values, values)
-	}
 	for i := range places {
-		if n > 1 {
-			f.reread(copies[i])
-		}
+		f.owns(copies[i])
 		f.line("%s = %s", places[i], values[i])
 		f.writeBack(copies[i])
 	}
+}
+
+// whileValid writes a store that runs when its place still exists after the earlier stores of the statement.
+func (f *fn) whileValid(checks []string, write func()) {
+	fault := f.temp()
+	f.line("%s := rlr.NoFault", fault)
+	for _, c := range checks {
+		line, isCopy := strings.CutPrefix(c, copyLine)
+		if !isCopy {
+			line = fault + " = " + c
+		}
+		f.line("if %s == rlr.NoFault {\n%s\n}", fault, line)
+	}
+	f.line("if %s == rlr.NoFault {", fault)
+	write()
+	f.line("}")
 }
 
 // takeCopies returns the entry copies that the paths translated since the last call need, and clears them.
@@ -492,7 +549,14 @@ func (f *fn) takeCopies() []entryCopy {
 	return out
 }
 
-// reread copies each dictionary entry of a mutand path again, outermost first, just before the change.
+// owns copies each dictionary entry of a mutand path for the change, outermost first, just before the change.
+func (f *fn) owns(copies []entryCopy) {
+	for _, c := range copies {
+		f.line("%s", c.own)
+	}
+}
+
+// reread copies each dictionary entry of a mutand path again, outermost first, for the checks before the change.
 func (f *fn) reread(copies []entryCopy) {
 	for _, c := range copies {
 		f.line("%s", c.read)
@@ -502,7 +566,9 @@ func (f *fn) reread(copies []entryCopy) {
 // writeBack writes each copied dictionary entry of a mutand path back to its dictionary, innermost first.
 func (f *fn) writeBack(copies []entryCopy) {
 	for i := len(copies) - 1; i >= 0; i-- {
-		f.line("%s", copies[i].back)
+		if copies[i].back != "" {
+			f.line("%s", copies[i].back)
+		}
 	}
 }
 
@@ -512,57 +578,76 @@ func (f *fn) storePlace(x syntax.Expr, checks *[]string) (string, string, func(s
 	if !ok {
 		return f.place(x, checks), "", nil
 	}
-	base := f.place(ix.X, checks)
+	at := f.path(ix.X, checks)
+	base := f.e.owned(f.e.p.TypeOf(ix.X), at.write)
 	key := f.indexKey(ix.Index, f.widened(ix, f.operand(ix.Index)))
 	if dict, ok := f.e.p.TypeOf(ix.X).(*syntax.Dict); ok {
 		p := f.e.project(dict.Key, key)
-		return base + "[" + p + "]", "", func(v string) string { return f.e.stored(dict, base, p, key, v) }
+		return base + "[" + p + "]", "", func(v string) string { return f.e.entryOf(dict, items(at.write), p, key, v) }
 	}
-	return base + "[" + key + "]", fmt.Sprintf("rlr.CheckIndex(%s, %s)", base, key), nil
+	return base + "[" + key + "]", fmt.Sprintf("rlr.CheckIndex(%s, %s)", items(at.read), key), nil
 }
 
-// place returns the Go place of a target path and validates each index and key selector on the way.
+// place returns the Go place of a path for the use that rooted states.
 func (f *fn) place(x syntax.Expr, checks *[]string) string {
+	at := f.path(x, checks)
+	if f.rooting {
+		return at.write
+	}
+	return at.read
+}
+
+// path returns the Go place of a target path and validates each index and key selector on the way.
+func (f *fn) path(x syntax.Expr, checks *[]string) spot {
 	switch x := x.(type) {
 	case *syntax.Name:
-		return f.livePayload(x, localName(x.Name))
+		v := localName(x.Name)
+		return f.livePayload(x, spot{v, v})
 	case *syntax.Self:
-		return "(*self)"
+		return spot{"(*self)", "(*self)"}
 	case *syntax.FieldRead:
-		if ix, ok := x.X.(*syntax.IndexRead); ok {
-			if _, dict := f.e.p.TypeOf(ix.X).(*syntax.Dict); dict {
-				return f.livePayload(x, f.entry(ix, checks)+"."+fieldName(x.Name))
-			}
-		}
-		base := ""
+		var base spot
 		if f.joined(x.X) {
-			base = f.instance(x.X)
+			v := f.instance(x.X)
+			base = spot{v, v}
 		} else {
-			base = f.place(x.X, checks)
+			base = f.path(x.X, checks)
 		}
 		if f.rooting && f.owner != nil && f.e.p.Instance(x.X) {
-			f.root = fmt.Sprintf("%s.Dirty.Set(%d)", base, fieldIndex(f.owner, x.Name))
+			f.root = fmt.Sprintf("%s.Dirty.Set(%d)", base.write, fieldIndex(f.owner, x.Name))
 		}
-		return f.livePayload(x, base+"."+fieldName(x.Name))
+		return f.livePayload(x, spot{base.read + "." + fieldName(x.Name), base.write + "." + fieldName(x.Name)})
 	case *syntax.IndexRead:
-		base := f.place(x.X, checks)
-		key := f.indexKey(x.Index, f.widened(x, f.operand(x.Index)))
-		check := fmt.Sprintf("rlr.CheckIndex(%s, %s)", base, key)
-		place := base + "[" + key + "]"
-		if dict, ok := f.e.p.TypeOf(x.X).(*syntax.Dict); ok {
-			p := f.e.project(dict.Key, key)
-			check = fmt.Sprintf("rlr.CheckKey(%s, %s)", base, p)
-			place = f.e.entryValue(dict.Key, base, p)
+		t := f.e.p.TypeOf(x.X)
+		if _, dict := t.(*syntax.Dict); dict {
+			v := f.entry(x, checks)
+			return f.livePayload(x, spot{v, v})
 		}
+		base := f.path(x.X, checks)
+		read, write := f.elements(x.X, base.read), base.write
+		if !f.e.p.Instances(x.X) {
+			f.pin(base.write, f.e.elementCopy(t))
+			write = f.e.owned(t, base.write)
+		}
+		key := f.indexKey(x.Index, f.widened(x, f.operand(x.Index)))
+		elem := "[" + key + "]"
+		check := fmt.Sprintf("rlr.CheckIndex(%s, %s)", read, key)
 		if checks != nil {
 			*checks = append(*checks, check)
 		} else {
 			f.check(check)
 		}
-		return place
+		return spot{read + elem, write + elem}
 	}
 	f.e.unsupported(x)
-	return "_"
+	return spot{"_", "_"}
+}
+
+// pin records the line that adds a collection or a box on a path to the hold of a loop, where clone copies its content.
+func (f *fn) pin(place, clone string) {
+	if f.pins != nil {
+		f.pins.lines = append(f.pins.lines, fmt.Sprintf("%s.Pin(&%s, %s)", place, f.pins.hold, clone))
+	}
 }
 
 // rooted returns what compute returns and the line that records a store to the instance field of its place.
@@ -577,23 +662,33 @@ func (f *fn) rooted(record bool, compute func() string) (string, string) {
 
 // operand returns the stable Go expression of an index or key operand, whose own places record no store.
 func (f *fn) operand(x syntax.Expr) string {
+	outer := f.pins
+	f.pins = nil
 	v, _ := f.rooted(false, func() string { return f.stableExpr(x) })
+	f.pins = outer
 	return v
 }
 
 // entry returns a temporary that holds a copy of a dictionary entry of a mutand path.
 func (f *fn) entry(ix *syntax.IndexRead, checks *[]string) string {
 	dict := f.e.p.TypeOf(ix.X).(*syntax.Dict)
-	base := f.place(ix.X, checks)
+	base := f.path(ix.X, checks)
+	f.pin(base.write, f.e.elementCopy(dict))
 	key := f.widened(ix, f.operand(ix.Index))
 	p := f.e.project(dict.Key, key)
 	t := f.temp()
 	f.line("var %s %s", t, f.e.goType(dict.Value))
-	c := entryCopy{
-		read: fmt.Sprintf("%s = %s", t, f.e.entryValue(dict.Key, base, p)),
-		back: fmt.Sprintf("%s[%s] = %s", base, p, f.e.stored(dict, base, p, key, t)),
+	c := entryCopy{read: fmt.Sprintf("%s = %s", t, f.e.entryValue(dict.Key, items(base.read), p))}
+	c.own = c.read
+	if f.rooting {
+		held := f.e.owned(dict, base.write)
+		c.own = fmt.Sprintf("%s = %s", t, f.e.entryValue(dict.Key, held, p))
+		c.back = fmt.Sprintf("%s[%s] = %s", held, p, f.e.entryOf(dict, items(base.write), p, key, t))
 	}
-	check := fmt.Sprintf("rlr.CheckKey(%s, %s)", base, p)
+	if f.pins != nil {
+		f.pins.lines = append(f.pins.lines, c.own)
+	}
+	check := fmt.Sprintf("rlr.CheckKey(%s, %s)", items(base.read), p)
 	if checks != nil {
 		*checks = append(*checks, check, copyLine+c.read)
 	} else {
@@ -627,9 +722,10 @@ func (f *fn) iterLoop(s *syntax.IterFor) {
 		f.pipeline(s, a)
 		return
 	}
-	src := f.loopSource(s)
-	r := f.ranged(s, src)
-	f.goLoop(r.head, s.Label, s.Body, r.bind)
+	f.loopSource(s, func(src string) {
+		r := f.ranged(s, src)
+		f.goLoop(r.head, s.Label, s.Body, r.bind)
+	})
 }
 
 // ranged holds the parts of the Go range of an iterator loop.
@@ -675,13 +771,48 @@ func (f *fn) ranged(s *syntax.IterFor, src string) ranged {
 	return r
 }
 
-// loopSource evaluates the source of an iterator loop once.
-func (f *fn) loopSource(s *syntax.IterFor) string {
-	src := f.expr(s.Source)
-	if f.e.modes.Snapshot(s) {
-		return f.e.clone(f.e.p.TypeOf(s.Source), src)
+// block writes a Go block with a scope of its own.
+func (f *fn) block(write func()) {
+	f.line("{")
+	f.push()
+	write()
+	f.pop()
+	f.line("}")
+}
+
+// loopSource evaluates the source of a loop once and writes the loop, under a hold when the body can change it.
+func (f *fn) loopSource(s *syntax.IterFor, write func(src string)) {
+	t := f.e.p.TypeOf(s.Source)
+	switch {
+	case !collection(t) || f.e.p.Instances(s.Source):
+		write(f.expr(s.Source))
+	case !f.isPlace(s.Source) || !f.e.p.Alters(s) && !f.e.modes.Holds(s):
+		write(items(f.expr(s.Source)))
+	default:
+		f.block(func() { write(f.held(s, t)) })
 	}
-	return src
+}
+
+// held writes the hold of a loop on its source, which the end of the scope closes, and returns the source for reading.
+func (f *fn) held(s *syntax.IterFor, t syntax.Type) string {
+	path := &pins{hold: f.temp()}
+	f.pins = path
+	place, copies := f.written(s.Source)
+	f.pin(place, f.e.elementCopy(t))
+	f.pins = nil
+	f.openHold(path.hold)
+	for _, line := range path.lines {
+		f.line("%s", line)
+	}
+	f.writeBack(copies)
+	return f.spillText(items(place))
+}
+
+// openHold declares the variable of the hold of a loop, which the end of the scope and each exit from it close.
+func (f *fn) openHold(hold string) string {
+	f.line("var %s rlr.Hold", hold)
+	f.cursors = append(f.cursors, cursor{name: hold, scopes: len(f.scopes), loops: len(f.loops)})
+	return hold
 }
 
 // goLoop writes a Go loop with a fresh Go label for its breaks.
@@ -895,7 +1026,7 @@ func (f *fn) body(s syntax.Stmt) {
 
 // outcome writes an outcome match as a branch on the dynamic type of a failure.
 func (f *fn) outcome(s *syntax.Match) {
-	taken := f.e.modes.Of(s.Subject) != check.Copy
+	taken := f.e.modes.Of(s.Subject) != check.Copy && !f.moves(s.Subject)
 	a := f.attempt(s.Subject, true)
 	for _, r := range a.results {
 		if isTemp(r) {
@@ -957,7 +1088,11 @@ func (f *fn) outcome(s *syntax.Match) {
 			f.armBody(arm, "", false)
 		case optional && arm.Kind == syntax.TypedArm && !check.Same(f.e.t.Type(arm.Type), t):
 			f.line("case %s.IsSome():", value)
-			f.armBody(arm, value+".Value()", taken)
+			payload := value + ".Value()"
+			if elem := t.(*syntax.Nullable).Elem; taken && f.e.boxed(elem) {
+				payload = value + ".Take(" + f.e.cloneFn(elem) + ")"
+			}
+			f.armBody(arm, payload, taken)
 		case arm.Kind == syntax.TypedArm || arm.Kind == syntax.NoneArm:
 			f.line("case true:")
 			f.armBody(arm, value, taken)
@@ -1040,7 +1175,7 @@ func (f *fn) closure(x *syntax.Closure) string {
 				captured[n.Name] = true
 				names = append(names, localName(n.Name))
 				types = append(types, f.e.goType(t))
-				values = append(values, f.e.clone(t, localName(n.Name)))
+				values = append(values, f.e.share(t, f.e.clone(t, localName(n.Name))))
 				inner.scopes[0][n.Name] = t
 				fresh(n, localName(n.Name), f.e.clone(t, localName(n.Name)))
 			}
@@ -1054,7 +1189,8 @@ func (f *fn) closure(x *syntax.Closure) string {
 				captured["self"] = true
 				g := f.e.goType(f.self)
 				copied := "&[]" + g + "{" + f.e.clone(f.self, "(*self)") + "}[0]"
-				names, types, values = append(names, "self"), append(types, "*"+g), append(values, copied)
+				held := "&[]" + g + "{" + f.e.share(f.self, f.e.clone(f.self, "(*self)")) + "}[0]"
+				names, types, values = append(names, "self"), append(types, "*"+g), append(values, held)
 				inner.self = f.self
 				fresh(n, "self", copied)
 			}

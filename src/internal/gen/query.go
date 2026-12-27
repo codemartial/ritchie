@@ -612,7 +612,8 @@ func (f *fn) queryOperands(x *syntax.QueryCall) (string, string) {
 	xs := argValues(x.Args)
 	args := ""
 	for i, v := range f.operands(xs) {
-		args += ", " + f.e.convert(f.e.p.TypeOf(xs[i]), f.e.t.Type(d.Params[i].Type), f.copy(xs[i], v))
+		t := f.e.t.Type(d.Params[i].Type)
+		args += ", " + f.e.share(t, f.e.convert(f.e.p.TypeOf(xs[i]), t, f.copy(xs[i], v)))
 	}
 	return locator(f.e.queryLocator(f.e.t.Of(d))), args
 }

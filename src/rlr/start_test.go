@@ -2,6 +2,7 @@ package rlr
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"strings"
@@ -24,10 +25,14 @@ func (r *echoRealization) Telemetry() mesh.Sink { return r }
 func (r *echoRealization) Allocate(mesh.Envelope) mesh.Allocation {
 	return mesh.Allocation{Entry: mesh.DefaultBudget, HopLoss: mesh.DefaultHopLoss}
 }
-func (r *echoRealization) Record(rec mesh.Record)         { r.records = append(r.records, rec) }
-func (u *echoUnit) Invoke(req mesh.Request) mesh.Response { return u.unit.Serve(req) }
-func (u *echoUnit) Telemetry() mesh.Sink                  { return u.r }
-func (u *echoUnit) Cancel(mesh.Envelope)                  {}
+func (r *echoRealization) Record(rec mesh.Record) { r.records = append(r.records, rec) }
+func (u *echoUnit) Invoke(req mesh.Request) mesh.Response {
+	ctx, cancel := context.WithTimeout(context.Background(), req.Envelope.Budget)
+	defer cancel()
+	return u.unit.Serve(ctx, req)
+}
+func (u *echoUnit) Telemetry() mesh.Sink { return u.r }
+func (u *echoUnit) Cancel(mesh.Envelope) {}
 
 type echoUnit struct {
 	r    *echoRealization

@@ -360,7 +360,7 @@ Arguments follow ordinary call evaluation. Results remain valid UTF-8. A
 result size outside non-negative `Int` raises `OutOfRange!`.
 
 Parsing text into a number or a `UUId` is a target-type conversion
-(`Int.fromString`, raising `Malformed!`\; #link(<chap-types>)[Types]),
+(`Int.fromString` and `Decimal.fromString`\; #link(<chap-types>)[Types]),
 not a string function.
 
 ```ritchie

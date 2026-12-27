@@ -3,11 +3,13 @@
 package exposure
 
 import (
+	"bytes"
+	"context"
 	"errors"
-	"io"
 	"mime"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"ritchie.dev/rlr/mesh"
@@ -16,7 +18,21 @@ import (
 const (
 	headerTimeout = 5 * time.Second
 	idleTimeout   = time.Minute
+	pooledLimit   = 4 << 10
 )
+
+var bodies = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+// release zeroes a buffer and returns it to the pool unless a long body made it large.
+func release(body *bytes.Buffer) {
+	if body.Cap() > pooledLimit {
+		return
+	}
+	body.Reset()
+	spare := body.AvailableBuffer()
+	clear(spare[:cap(spare)])
+	bodies.Put(body)
+}
 
 // handler answers the requests of an exposure.
 type handler struct{ mesh.Exposure }
@@ -57,8 +73,9 @@ func (x handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, x.BodyLimit))
-	if err != nil {
+	body := bodies.Get().(*bytes.Buffer)
+	if _, err := body.ReadFrom(http.MaxBytesReader(w, req.Body, x.BodyLimit)); err != nil {
+		release(body)
 		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 		} else {
@@ -66,12 +83,13 @@ func (x handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		return
 	}
-	args, malformed := route.Decode(body)
+	args, malformed := route.Decode(body.Bytes())
+	release(body)
 	var reply mesh.Reply
 	if malformed != nil {
 		reply = *malformed
 	} else {
-		r, _ := x.Runtime.Client(budget).Start(route.Locator, route.Method, route.Mutates, args).Settle()
+		r, _ := x.Runtime.Client(budget).Start(route.Locator, route.Method, route.Mutates, args).Settle(context.Background())
 		reply = route.Encode(r)
 	}
 	if reply.ContentType != "" {

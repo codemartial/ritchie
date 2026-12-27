@@ -179,8 +179,13 @@ forms. Neither may appear as a condition, a declaration initializer, or any
 other operand of a larger expression
 (#link(<chap-expressions>)[Expressions]). When a recovery completes a
 failed assignment without supplying values, a target variable has no
-value afterwards. A no-op arm cannot complete a failed assignment to a
-field, element, or entry (#secref(<errors-block-and-loop-handling>)).
+value afterwards. When the target is a field of a struct that a variable
+holds, directly or through other struct fields, the whole variable has no
+value afterwards, and only a store to the whole variable gives it one. For
+an element, an entry, a field that is reached through one of them, a field of
+an entity, or a field of `self`, a no-op arm can recover a failure of the
+index, the key, or the place, and cannot recover a failure of the value
+(#secref(<errors-block-and-loop-handling>)).
 
 ```ritchie
 order.total = subtotal + tax
@@ -189,17 +194,18 @@ payload[i] = byte
 config.retries ??= 3             // assigns only when config.retries is absent
 ```
 
-An index or key operand in an assignment target must not be able to fail.
-An operand whose inferred raise set is not empty is a compile error
-(#link(<errors-inferred-raise-sets>)[Inferred raise sets]). The validation of the target place
-itself, such as the bounds check of its final index, can fail, and that
-failure is a failure of the assignment.
+The index and key operands of the targets evaluate first, from left to
+right, and then the right-hand values. A failure of any of them, or of the
+validation of a target place, such as the bounds check of its final index,
+is a failure of the assignment, which then does not store any value. A handler arm that
+can select a failure of an index or key operand, or of the validation,
+cannot supply values, because the assignment has no place to store them
+(#secref(<errors-the-built-in-error-catalog>)).
 
 ```ritchie
-counts[pos] = 0                  // yes: pos cannot fail
-counts[slot(key)] = 0            // no: slot can fail
-Int s = slot(key)                // do this
-counts[s] = 0
+counts[slot(key)] = 0                                   // slot can fail
+counts[slot(key)] = 0 handle Full! => { return }        // ok
+counts[slot(key)] = 0 handle Full! => 1                 // rejected
 ```
 
 A single `=` may also store a list of targets from a positional value

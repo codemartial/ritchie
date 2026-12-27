@@ -991,11 +991,22 @@ func (n *QueryCall) print(p *printer) {
 }
 
 func (n *Ternary) print(p *printer) {
-	p.operand(n.Cond, ternaryLevel, false)
+	p.arm(n.Cond)
 	p.w(" ? ")
-	p.operand(n.Then, ternaryLevel, false)
+	p.arm(n.Then)
 	p.w(" : ")
-	p.operand(n.Else, ternaryLevel, true)
+	p.arm(n.Else)
+}
+
+// arm prints an operand of a ternary, where a coalescing takes parentheses.
+func (p *printer) arm(x Expr) {
+	if _, is := x.(*Coalesce); is {
+		p.w("(")
+		p.expr(x)
+		p.w(")")
+		return
+	}
+	p.operand(x, ternaryLevel, true)
 }
 
 func (n *Coalesce) print(p *printer) {

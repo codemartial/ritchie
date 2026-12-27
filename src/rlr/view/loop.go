@@ -2,6 +2,8 @@
 // routine that executes the loop.
 package view
 
+import "ritchie.dev/rlr"
+
 // Loop is the iterator of one loop over the rows of a query call.
 type Loop struct {
 	call   func(step string, args ...any) ([]any, error)
@@ -16,7 +18,7 @@ type Loop struct {
 
 // OpenLoop returns the iterator of a query call with the given arguments, whose rows have the Go type T.
 func OpenLoop[T any](call func(step string, args ...any) ([]any, error), args ...any) *Loop {
-	l := &Loop{call: call, size: func(rows any) int { return len(rows.([]T)) }}
+	l := &Loop{call: call, size: func(rows any) int { return len(rows.(rlr.Array[T]).Items()) }}
 	if opened, err := call("open_", args...); err != nil {
 		l.err, l.ended = err, true
 	} else {
@@ -45,7 +47,7 @@ func (l *Loop) More() (bool, error) {
 // Row returns the row that More found.
 func Row[T any](l *Loop) T {
 	l.next++
-	return l.rows.([]T)[l.next-1]
+	return l.rows.(rlr.Array[T]).Items()[l.next-1]
 }
 
 // Close ends the iterator and releases the cursor that the unit of the query holds for it.

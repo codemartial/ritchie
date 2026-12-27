@@ -6,6 +6,8 @@ import (
 	"errors"
 	"slices"
 	"testing"
+
+	"ritchie.dev/rlr"
 )
 
 var errLost = errors.New("lost")
@@ -23,9 +25,9 @@ func served(batches [][]int, last error) (*Loop, *[]string) {
 		case len(batches) > 0:
 			rows := batches[0]
 			batches = batches[1:]
-			return []any{rows}, nil
+			return []any{rlr.NewArray(rows)}, nil
 		}
-		return []any{[]int{}}, last
+		return []any{rlr.Array[int]{}}, last
 	}), steps
 }
 

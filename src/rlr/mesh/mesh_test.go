@@ -2,7 +2,9 @@ package mesh
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -31,8 +33,12 @@ func (t *inlineTarget) Record(r Record) {
 	defer t.mu.Unlock()
 	t.records = append(t.records, r)
 }
-func (t *inlineTarget) Invoke(req Request) Response { return t.unit.Serve(req) }
-func (t *inlineTarget) Cancel(Envelope)             {}
+func (t *inlineTarget) Invoke(req Request) Response {
+	ctx, cancel := context.WithTimeout(context.Background(), req.Envelope.Budget)
+	defer cancel()
+	return t.unit.Serve(ctx, req)
+}
+func (t *inlineTarget) Cancel(Envelope) {}
 
 // inlineRuntime returns a runtime whose one unit the inline target serves, with defect reports collected in out.
 func inlineRuntime(h Handler, out *bytes.Buffer) (*Runtime, *inlineTarget, Locator) {
@@ -162,7 +168,7 @@ func TestUnansweredCallMarksCallerByMutationMark(t *testing.T) {
 					<-release
 					return AppResponse{}
 				}
-				inner, _ = inv.Start(req.Envelope.Destination, "inner", mutates, nil).Settle()
+				inner, _ = inv.Start(req.Envelope.Destination, "inner", mutates, nil).Settle(context.Background())
 				altered = inv.Altered()
 				return AppResponse{}
 			}, nil)
@@ -205,7 +211,7 @@ func TestMutationResponseMarksCallerByRule(t *testing.T) {
 			if req.Method == "inner" {
 				return AppResponse{Err: tt.err}
 			}
-			inv.Start(l, "inner", true, nil).Settle()
+			inv.Start(l, "inner", true, nil).Settle(context.Background())
 			altered = inv.Altered()
 			return AppResponse{}
 		}}}, func(units []Hosted) Realization {
@@ -227,7 +233,7 @@ func TestLateStartSettlesOnce(t *testing.T) {
 		defer close(done)
 		for range 2000 {
 			c := rt.Client(0).Start(l, "run", false, nil)
-			if r, settled := c.Settle(); !settled || !r.Expired || r.Done {
+			if r, settled := c.Settle(context.Background()); !settled || !r.Expired || r.Done {
 				t.Errorf("response = %+v, settled %t, want an expired response that settled", r, settled)
 				return
 			}
@@ -290,7 +296,7 @@ func TestReadsBeyondWindowAreHeld(t *testing.T) {
 		release <- struct{}{}
 	}
 	for _, c := range calls {
-		if r, settled := c.Settle(); !settled || !r.Done {
+		if r, settled := c.Settle(context.Background()); !settled || !r.Done {
 			t.Errorf("response = %+v, settled %t, want a completed response", r, settled)
 		}
 	}
@@ -313,7 +319,9 @@ func (t *decliningTarget) Invoke(req Request) Response {
 	if decline {
 		return Declined()
 	}
-	return t.unit.Serve(req)
+	ctx, cancel := context.WithTimeout(context.Background(), req.Envelope.Budget)
+	defer cancel()
+	return t.unit.Serve(ctx, req)
 }
 
 func TestNonMutatingInvocationResent(t *testing.T) {
@@ -324,18 +332,18 @@ func TestNonMutatingInvocationResent(t *testing.T) {
 		return target
 	}, nil)
 	client := rt.Client(time.Second)
-	if r, settled := client.Start(l, "read", false, nil).Settle(); !settled || !r.Done {
+	if r, settled := client.Start(l, "read", false, nil).Settle(context.Background()); !settled || !r.Done {
 		t.Fatalf("the read ended with %+v, want a completed response on the third attempt", r)
 	}
 	if len(target.received) != 3 || target.received[0].RID != target.received[2].RID || target.received[0].Attempt == target.received[2].Attempt {
 		t.Errorf("the target received %+v, want three attempts of one invocation", target.received)
 	}
 	target.declines, target.received = 1, nil
-	if r, _ := client.Start(l, "write", true, nil).Settle(); r.Done || len(target.received) != 1 {
+	if r, _ := client.Start(l, "write", true, nil).Settle(context.Background()); r.Done || len(target.received) != 1 {
 		t.Errorf("the mutation ended with %+v after %d attempts, want one declined attempt", r, len(target.received))
 	}
 	target.declines, target.received = ReadAttempts, nil
-	if r, _ := client.Start(l, "read", false, nil).Settle(); r.Done || len(target.received) != ReadAttempts {
+	if r, _ := client.Start(l, "read", false, nil).Settle(context.Background()); r.Done || len(target.received) != ReadAttempts {
 		t.Errorf("the read ended with %+v after %d attempts, want a decline after %d", r, len(target.received), ReadAttempts)
 	}
 }
@@ -351,7 +359,7 @@ func TestOutlivedEntryGetsWholeBudget(t *testing.T) {
 	entry := rt.Entry()
 	time.Sleep(2 * budget)
 	for range 2 {
-		if r, _ := entry.Start(l, "run", false, nil).Settle(); !r.Done {
+		if r, _ := entry.Start(l, "run", false, nil).Settle(context.Background()); !r.Done {
 			t.Fatalf("response %+v of a call that an entry issued after its budget had passed, want a completed call", r)
 		}
 	}
@@ -362,7 +370,7 @@ func TestOutlivedEntryGetsWholeBudget(t *testing.T) {
 	}
 	bounded := rt.Client(budget)
 	time.Sleep(2 * budget)
-	if r, _ := bounded.Start(l, "run", false, nil).Settle(); r.Done {
+	if r, _ := bounded.Start(l, "run", false, nil).Settle(context.Background()); r.Done {
 		t.Errorf("response %+v of a call that a client issued after its budget had passed, want an expired call", r)
 	}
 }
@@ -379,10 +387,10 @@ func TestOutgoingBudgetLosesElapsedTimeAndHopLoss(t *testing.T) {
 			}
 			outer = req.Envelope.Budget
 			time.Sleep(work)
-			inv.Start(l, "inner", false, nil).Settle()
+			inv.Start(l, "inner", false, nil).Settle(context.Background())
 			return AppResponse{}
 		}, nil)
-		if r, _ := rt.Client(budget).Start(l, "outer", false, nil).Settle(); !r.Done {
+		if r, _ := rt.Client(budget).Start(l, "outer", false, nil).Settle(context.Background()); !r.Done {
 			t.Fatalf("response %+v of the entry, want a completed call", r)
 		}
 		if want := budget - DefaultHopLoss; outer != want {
@@ -407,15 +415,15 @@ func TestCallerSettlesUnansweredCallAtItsDeadline(t *testing.T) {
 				return AppResponse{}
 			}
 			began := time.Now()
-			r, _ := inv.Start(l, "inner", false, nil).Settle()
+			r, _ := inv.Start(l, "inner", false, nil).Settle(context.Background())
 			settled, expired = time.Since(began), r.Expired
-			if late, _ := inv.Start(l, "inner", false, nil).Settle(); !late.Expired || !late.Clean {
+			if late, _ := inv.Start(l, "inner", false, nil).Settle(context.Background()); !late.Expired || !late.Clean {
 				t.Errorf("response %+v of a call issued after the deadline, want an expired clean call", late)
 			}
 			return AppResponse{}
 		}, nil)
 		began := time.Now()
-		r, _ := rt.Client(budget).Start(l, "outer", false, nil).Settle()
+		r, _ := rt.Client(budget).Start(l, "outer", false, nil).Settle(context.Background())
 		if !r.Done {
 			t.Errorf("response %+v of the entry, want a completed call inside its budget", r)
 		}
@@ -428,4 +436,102 @@ func TestCallerSettlesUnansweredCallAtItsDeadline(t *testing.T) {
 		close(release)
 		synctest.Wait()
 	})
+}
+
+func TestCallsBetweenTwoUnitsShareOneLink(t *testing.T) {
+	var out bytes.Buffer
+	var seen []Envelope
+	rt, _, l := inlineRuntime(func(inv *Invocation, req Request) AppResponse {
+		seen = append(seen, req.Envelope)
+		if req.Method == "outer" {
+			inv.Obtain(inv.Dispatch(req.Envelope.Destination, "inner", false, nil))
+		}
+		return AppResponse{}
+	}, &out)
+	for range 2 {
+		if r := <-rt.Client(time.Second).Dispatch(l, "outer", false, nil); !r.Done {
+			t.Fatalf("response = %+v, want done", r)
+		}
+	}
+	if len(seen) != 4 || seen[0].Link != seen[2].Link || seen[1].Link != seen[3].Link {
+		t.Fatalf("envelopes = %+v, want one link for each pair of units", seen)
+	}
+	if entry, inner := seen[0], seen[1]; entry.Source != (Locator{}) || inner.Source != l || inner.Destination != l {
+		t.Errorf("links go from %v and %v to %v, want from the entry and from %v", entry.Source, inner.Source, inner.Destination, l)
+	}
+	if seen[1].SourceID != l.ID() || seen[1].DestinationID != l.ID() || seen[0].SourceID != (Locator{}).ID() {
+		t.Error("the identities of a link differ from those of its units")
+	}
+}
+
+func TestUnitIDSeparatesNames(t *testing.T) {
+	ids := map[UnitID]Locator{}
+	for _, l := range []Locator{{}, {Unit: "ab"}, {Module: "a", Unit: "b"}, {Module: "ab"}, {Publication: "a", Module: "b"}, {Publication: "a", Unit: "b"}} {
+		if other, found := ids[l.ID()]; found {
+			t.Errorf("%+v and %+v have one identity", l, other)
+		}
+		ids[l.ID()] = l
+	}
+}
+
+func TestCalleeUsesItsOwnSideOfTheMesh(t *testing.T) {
+	outer, ledger := Locator{Module: "m", Unit: "@Outer"}, Locator{Module: "m", Unit: "$Ledger"}
+	foreign := New(nil, func([]Hosted) Realization { return &inlineTarget{} }, io.Discard)
+	for _, tt := range []struct {
+		name string
+		link *Link
+	}{
+		{"a link of another runtime", foreign.caller(Locator{}).to(outer)},
+		{"a link built on arrival", NewLink(Locator{}, outer)},
+	} {
+		var out bytes.Buffer
+		var inner Response
+		var link *Link
+		target, units := &inlineTarget{}, map[Locator]Hosted{}
+		target.unit.Locator = ledger
+		rt := New([]UnitSpec{
+			{Locator: outer, Handler: func(inv *Invocation, _ Request) AppResponse {
+				inner, _ = inv.Start(ledger, "write", true, nil).Settle(inv.Context())
+				return AppResponse{}
+			}},
+			{Locator: ledger, Entity: true, Handler: func(_ *Invocation, req Request) AppResponse {
+				link = req.Envelope.Link
+				return AppResponse{}
+			}},
+		}, func(hosted []Hosted) Realization {
+			for _, h := range hosted {
+				units[h.Locator] = h
+			}
+			target.unit = units[ledger]
+			return target
+		}, &out)
+		var entity bool
+		rt.Alters = func(_ Response, e bool) bool { entity = e; return true }
+		r := units[outer].Serve(context.Background(), Request{Envelope: Envelope{Link: tt.link, Budget: time.Second}, Method: "run"})
+		if !r.Done || r.AppResponse.Rejected || !inner.Done || out.Len() > 0 {
+			t.Errorf("%s: outer = %+v, inner = %+v, defects %q; want both done", tt.name, r, inner, out.String())
+			continue
+		}
+		if !entity || link.Source != outer || link.Destination != ledger {
+			t.Errorf("%s: the inner call went from %v to %v with entity=%t, want from %v to the entity %v", tt.name, link.Source, link.Destination, entity, outer, ledger)
+		}
+		if n := foreign.outside.lane.active; n != 0 {
+			t.Errorf("%s: the other runtime holds %d places", tt.name, n)
+		}
+	}
+}
+
+func TestConcurrentCallersShareOneLink(t *testing.T) {
+	rt, _, l := inlineRuntime(func(*Invocation, Request) AppResponse { return AppResponse{} }, nil)
+	links := make([]*Link, 64)
+	var calls sync.WaitGroup
+	for i := range links {
+		calls.Go(func() { links[i] = rt.caller(Locator{}).to(l) })
+	}
+	calls.Wait()
+	for _, link := range links {
+		if link != links[0] {
+			t.Fatal("concurrent callers received different links for one pair of units")
+		}
+	}
 }

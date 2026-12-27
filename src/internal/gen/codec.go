@@ -174,11 +174,11 @@ func (c *codec) append(t syntax.Type, x, buf string) string {
 			break
 		}
 		if isBytes(t) && t.Length == nil {
-			return fmt.Sprintf("%s = rlr.AppendBytes(%[1]s, %s)\n", buf, x)
+			return fmt.Sprintf("%s = rlr.AppendBytes(%[1]s, %s)\n", buf, items(x))
 		}
 		i := c.temp("i")
 		return fmt.Sprintf("%[1]s = append(%[1]s, '[')\nfor %[2]s := range %[3]s {\nif %[2]s > 0 {\n%[1]s = append(%[1]s, ',')\n}\n%[4]s}\n%[1]s = append(%[1]s, ']')\n",
-			buf, i, x, c.append(t.Elem, x+"["+i+"]", buf))
+			buf, i, items(x), c.append(t.Elem, items(x)+"["+i+"]", buf))
 	case *syntax.Dict:
 		if futureOf(t.Value) != nil {
 			break
@@ -187,10 +187,10 @@ func (c *codec) append(t syntax.Type, x, buf string) string {
 			break
 		}
 		set, k, v := c.temp("e"), c.temp("k"), c.temp("v")
-		head := fmt.Sprintf("for %s, %s := range %s {\n", k, v, x)
+		head := fmt.Sprintf("for %s, %s := range %s {\n", k, v, items(x))
 		if e.projected(t.Key) {
 			entry := c.temp("p")
-			head = fmt.Sprintf("for _, %s := range %s {\n%s, %s := %[1]s.Key, %[1]s.Val\n", entry, x, k, v)
+			head = fmt.Sprintf("for _, %s := range %s {\n%s, %s := %[1]s.Key, %[1]s.Val\n", entry, items(x), k, v)
 		}
 		into := set + ".B"
 		return fmt.Sprintf("%[1]s := rlr.NewEntryTexts()\n%[2]s%[3]s = append(%[3]s, `{\"key\":`...)\n%[4]s%[3]s = append(%[3]s, `,\"value\":`...)\n%[5]s%[3]s = append(%[3]s, '}')\n%[1]s.End()\n}\n%[6]s = %[1]s.AppendSorted(%[6]s)\n",
@@ -236,15 +236,15 @@ func (c *codec) read(t syntax.Type, x string) string {
 			break
 		}
 		if isBytes(t) && t.Length == nil {
-			return x + " = r.Bytes()\n"
+			return x + " = rlr.NewArray(r.Bytes())\n"
 		}
-		n, v := c.temp("n"), c.temp("v")
+		n, v, xs := c.temp("n"), c.temp("v"), c.temp("x")
 		fixed := ""
 		if t.Length != nil {
-			fixed = fmt.Sprintf("r.Fixed(len(%s), %s)\n", x, syntax.Print(t.Length))
+			fixed = fmt.Sprintf("r.Fixed(len(%s), %s)\n", xs, syntax.Print(t.Length))
 		}
-		return fmt.Sprintf("%[1]s = %[2]s{}\nr.Begin('[')\nfor %[3]s := 0; r.Next(%[3]s, ']'); %[3]s++ {\nvar %[4]s %[5]s\n%[6]s%[1]s = append(%[1]s, %[4]s)\n}\n%[7]s",
-			x, g, n, v, e.goType(t.Elem), c.read(t.Elem, v), fixed)
+		return fmt.Sprintf("%[1]s := []%[5]s{}\nr.Begin('[')\nfor %[3]s := 0; r.Next(%[3]s, ']'); %[3]s++ {\nvar %[4]s %[5]s\n%[6]s%[1]s = append(%[1]s, %[4]s)\n}\n%[7]s%[2]s = rlr.NewArray(%[1]s)\n",
+			xs, x, n, v, e.goType(t.Elem), c.read(t.Elem, v), fixed)
 	case *syntax.Dict:
 		if futureOf(t.Value) != nil {
 			break
@@ -253,12 +253,13 @@ func (c *codec) read(t syntax.Type, x string) string {
 			break
 		}
 		n, m, k, v, seen := c.temp("n"), c.temp("m"), c.temp("k"), c.temp("v"), c.temp("s")
-		put := fmt.Sprintf("%s[%s] = %s", x, k, v)
+		xs := c.temp("x")
+		put := fmt.Sprintf("%s[%s] = %s", xs, k, v)
 		if e.projected(t.Key) {
-			put = fmt.Sprintf("rlr.StoreKeyed(%s, %s, %s, %s)", x, e.project(t.Key, k), k, v)
+			put = fmt.Sprintf("rlr.StoreKeyed(%s, %s, %s, %s)", xs, e.project(t.Key, k), k, v)
 		}
-		return fmt.Sprintf("%[1]s = %[2]s{}\nr.Begin('[')\nfor %[3]s := 0; r.Next(%[3]s, ']'); %[3]s++ {\nvar %[4]s %[5]s\nvar %[6]s %[7]s\nvar %[8]s rlr.Fields\nr.Begin('{')\nfor %[9]s := 0; r.Next(%[9]s, '}'); %[9]s++ {\nswitch r.Member(rlr.EntryNames, %[9]s, &%[8]s) {\ncase 0:\n%[10]scase 1:\n%[11]s}\n}\nr.Complete(&%[8]s, rlr.EntryNames, -1)\n%[12]s\n}\n",
-			x, g, n, k, e.goType(t.Key), v, e.goType(t.Value), seen, m, c.read(t.Key, k), c.read(t.Value, v), put)
+		return fmt.Sprintf("%[1]s := %[2]s{}\nr.Begin('[')\nfor %[3]s := 0; r.Next(%[3]s, ']'); %[3]s++ {\nvar %[4]s %[5]s\nvar %[6]s %[7]s\nvar %[8]s rlr.Fields\nr.Begin('{')\nfor %[9]s := 0; r.Next(%[9]s, '}'); %[9]s++ {\nswitch r.Member(rlr.EntryNames, %[9]s, &%[8]s) {\ncase 0:\n%[10]scase 1:\n%[11]s}\n}\nr.Complete(&%[8]s, rlr.EntryNames, -1)\n%[12]s\n}\n%[13]s = rlr.NewDict(%[1]s)\n",
+			xs, e.mapType(t), n, k, e.goType(t.Key), v, e.goType(t.Value), seen, m, c.read(t.Key, k), c.read(t.Value, v), put, x)
 	case *syntax.Nullable:
 		n := e.nullable(t)
 		v := c.temp("v")

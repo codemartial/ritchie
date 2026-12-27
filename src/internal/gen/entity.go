@@ -160,7 +160,7 @@ func (e *emitter) entityMethod(en *resolve.Entry, m *syntax.Func) string {
 	}
 	fmt.Fprintf(&b, "ids := []rlr.UUId{%s}\n", strings.Join(ids, ", "))
 	for _, i := range arrays {
-		fmt.Fprintf(&b, "ids = append(ids, args[%d].([]rlr.UUId)...)\n", i+first)
+		fmt.Fprintf(&b, "ids = append(ids, args[%d].(rlr.Array[rlr.UUId]).Items()...)\n", i+first)
 	}
 	fmt.Fprintf(&b, "body := func(states []entity.State) ([]any, error) {\nall := make([]*%s, len(states))\nfor i, state := range states {\nall[i] = state.(*%[1]s)\nall[i].%s = ids[i]\n}\n", name, identifierField)
 	if first == 1 {
@@ -178,7 +178,7 @@ func (e *emitter) entityMethod(en *resolve.Entry, m *syntax.Func) string {
 			t := e.t.Type(p.Type)
 			args = append(args, e.clone(t, fmt.Sprintf("args[%d].(%s)", i+first, e.goType(t))))
 		case array:
-			fmt.Fprintf(&b, "p%d := all[at : at+len(args[%d].([]rlr.UUId))]\nat += len(p%[1]d)\n", i, i+first)
+			fmt.Fprintf(&b, "p%d := all[at : at+len(args[%d].(rlr.Array[rlr.UUId]).Items())]\nat += len(p%[1]d)\n", i, i+first)
 			args = append(args, fmt.Sprintf("p%d", i))
 		default:
 			single++
@@ -223,7 +223,7 @@ func (f *fn) instances(x syntax.Expr) string {
 	if f.e.p.Instances(x) {
 		return f.expr(x)
 	}
-	return fmt.Sprintf("entity.Each[*%s](%s, %s)", typeName(f.owner.Module, f.owner.Name), transaction, f.expr(x))
+	return fmt.Sprintf("entity.Each[*%s](%s, %s)", typeName(f.owner.Module, f.owner.Name), transaction, items(f.expr(x)))
 }
 
 // transition writes a lifecycle transition of an instance.
@@ -274,7 +274,7 @@ func (f *fn) participants(callee *syntax.Func, args []string, test func(i int) b
 			continue
 		}
 		if _, array := f.e.t.Type(p.Type).(*syntax.Array); array {
-			arrays = append(arrays, args[first+i])
+			arrays = append(arrays, items(args[first+i]))
 		} else {
 			ids = append(ids, args[first+i])
 		}
@@ -314,7 +314,7 @@ func (f *fn) direct(callee *syntax.Func, x syntax.Expr, xs []syntax.Expr, args [
 // entityCall writes a call of a method on an entity.
 func (f *fn) entityCall(x *syntax.MethodCall, callee *syntax.Func, keep bool) attempt {
 	recv := f.operands([]syntax.Expr{x.Receiver})[0]
-	xs, vs := f.argList(x.Args, callee)
+	xs, vs := f.sentArgs(x.Args, callee)
 	args, results := append([]string{recv}, vs...), f.e.p.Results(x)
 	var a attempt
 	if x.Message {
@@ -366,6 +366,9 @@ func (f *fn) state(en *resolve.Entry, x *syntax.Create, key string, keyValue syn
 	vals := f.values(xs, types)
 	var inits []string
 	for i, v := range vals {
+		if !f.entity {
+			v = f.e.share(types[i], v)
+		}
 		inits = append(inits, fieldName(names[i])+": "+v)
 	}
 	return "&" + typeName(en.Module, en.Name) + "{" + strings.Join(inits, ", ") + "}"

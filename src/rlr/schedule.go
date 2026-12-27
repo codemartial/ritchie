@@ -19,42 +19,30 @@ type Scope struct {
 	ctx    context.Context
 	copies *copies
 	local  map[UUId]Instance
-	wants  bool
-	later  []UUId
-	given  []Instance
-	stale  []UUId
+	asked  *mesh.CopyRequest
+	reply  *mesh.CopyReply
 }
 
 // newScope returns the scope of an invocation that holds no copy.
-func newScope(inv *mesh.Invocation) *Scope { return &Scope{inv: inv, copies: &copies{}} }
+func newScope(inv *mesh.Invocation) *Scope {
+	s := &struct {
+		Scope
+		own copies
+	}{Scope: Scope{inv: inv, ctx: inv.Context()}}
+	s.copies = &s.own
+	return &s.Scope
+}
 
-// cancelled returns the channel that is closed when the task of the scope is cancelled.
-func (s *Scope) cancelled() <-chan struct{} {
+// context returns the context of the routine, which is done when its invocation or its task is cancelled.
+func (s *Scope) context() context.Context {
 	if s == nil || s.ctx == nil {
-		return nil
+		return context.Background()
 	}
-	return s.ctx.Done()
+	return s.ctx
 }
 
-// stopped returns the channel that is closed when the cancel signal of the caller of the invocation arrives.
-func (s *Scope) stopped() <-chan struct{} {
-	if s == nil || s.inv == nil {
-		return nil
-	}
-	return s.inv.Stopped()
-}
-
-// halted reports whether the cancel signal of the caller has arrived or the task of the scope is cancelled.
-func (s *Scope) halted() bool {
-	select {
-	case <-s.stopped():
-		return true
-	case <-s.cancelled():
-		return true
-	default:
-		return false
-	}
-}
+// halted reports whether the invocation or the task of the scope is cancelled.
+func (s *Scope) halted() bool { return s.context().Err() != nil }
 
 // Ended returns the failure of an invocation that its budget or a cancel signal has ended, or nil.
 func (s *Scope) Ended(mutates bool) error {
@@ -78,7 +66,7 @@ func (s *Scope) send(dst Locator, mutates bool, req mesh.Request) (mesh.AppRespo
 	if s.halted() {
 		return mesh.AppResponse{}, failureOf(mesh.Expired(), mutates)
 	}
-	r, _ := s.inv.StartRequest(dst, mutates, req).Settle(s.inv.Stopped(), s.cancelled())
+	r, _ := s.inv.StartRequest(dst, mutates, req).Settle(s.ctx)
 	return r.AppResponse, failureOf(r, mutates)
 }
 
@@ -244,11 +232,7 @@ func (g *Group) Run(body func(Invocation) ([]any, error)) *Task {
 
 // run starts the body of a reader on a goroutine of its own and returns its task.
 func (g *Group) run(body func(Invocation) ([]any, error)) *Task {
-	parent := g.scope.ctx
-	if parent == nil {
-		parent = context.Background()
-	}
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancel(g.scope.ctx)
 	t := &Task{group: g, ended: make(chan outcome, 1), cancel: cancel}
 	scope := &Scope{inv: g.scope.inv, ctx: ctx, copies: g.scope.copies}
 	go func() {
@@ -362,10 +346,7 @@ func (t *Task) finish() ([]any, error) {
 			t.cancel()
 			return o.results, o.err
 		case <-t.group.waker():
-		case <-scope.inv.Stopped():
-			t.cancel()
-			return nil, NewError(Cancelled.TypeID(), nil)
-		case <-scope.cancelled():
+		case <-scope.ctx.Done():
 			t.cancel()
 			return nil, NewError(Cancelled.TypeID(), nil)
 		}
@@ -376,7 +357,7 @@ func (t *Task) finish() ([]any, error) {
 func (t *Task) respond() mesh.Response {
 	scope := t.group.scope
 	for {
-		if r, settled := t.call.Await(t.group.waker(), scope.inv.Stopped(), scope.cancelled()); settled {
+		if r, settled := t.call.Await(scope.ctx, t.group.waker()); settled {
 			return r
 		}
 	}
@@ -468,38 +449,44 @@ func (f Future[T]) Copy(clone func(T) T) Future[T] {
 
 // Futures is the value of a local array whose elements can hold the results of reads.
 type Futures[T any] struct {
-	V       []T
+	V       Array[T]
 	pending []Future[T]
 }
 
 // ReadyAll returns the array of futures of a known array.
-func ReadyAll[T any](v []T) Futures[T] { return Futures[T]{V: v} }
+func ReadyAll[T any](v Array[T]) Futures[T] { return Futures[T]{V: v} }
 
 // Collect returns the array of the futures.
 func Collect[T any](elems ...Future[T]) Futures[T] {
 	var a Futures[T]
 	for _, e := range elems {
-		a.Append(e)
+		a.Append(e, nil)
 	}
 	return a
 }
 
 // Len returns the count of the elements of an array of futures.
-func (a Futures[T]) Len() int { return len(a.V) }
+func (a Futures[T]) Len() int { return len(a.V.Items()) }
 
-// Append adds a future as the last element of an array of futures.
-func (a *Futures[T]) Append(f Future[T]) {
-	a.V = append(a.V, f.V)
+// Append adds a future as the last element of an array of futures, whose known elements clone copies.
+func (a *Futures[T]) Append(f Future[T], clone func(T) T) {
+	if a.V.pinned() {
+		a.pending = slices.Clone(a.pending)
+	}
+	a.V = a.V.With(append(a.V.Take(clone), f.V))
 	if f.task != nil || a.pending != nil {
-		a.pending = append(slices.Grow(a.pending, len(a.V))[:len(a.V)-1], f)
+		n := a.Len()
+		a.pending = append(slices.Grow(a.pending, n)[:n-1], f)
 	}
 }
 
 // Set stores a future in the element of an array of futures at an index that the caller has checked.
-func (a *Futures[T]) Set(i int64, f Future[T]) {
-	a.V[i] = f.V
+func (a *Futures[T]) Set(i int64, f Future[T], clone func(T) T) {
+	a.V.Own(clone)[i] = f.V
 	if f.task != nil || a.pending != nil {
-		a.pending = slices.Grow(a.pending, len(a.V))[:len(a.V)]
+		if len(a.pending) < a.Len() {
+			a.pending = append(a.pending, make([]Future[T], a.Len()-len(a.pending))...)
+		}
 		a.pending[i] = f
 	}
 }
@@ -509,7 +496,7 @@ func (a Futures[T]) At(i int64, clone func(T) T) Future[T] {
 	if a.pending != nil && a.pending[i].task != nil {
 		return a.pending[i]
 	}
-	return Ready(a.V[i]).Copy(clone)
+	return Ready(a.V.Items()[i]).Copy(clone)
 }
 
 // Wait waits for each element that is not known, in order, and makes the array hold its values.
@@ -521,26 +508,30 @@ func (a *Futures[T]) Wait(clone func(T) T) error {
 		if err := a.pending[i].Wait(clone); err != nil {
 			return err
 		}
-		a.V[i] = a.pending[i].V
+		a.V.Own(clone)[i] = a.pending[i].V
 	}
-	a.pending = nil
+	if !a.V.pinned() {
+		a.pending = nil
+	}
 	return nil
+}
+
+// Pin adds the storage of the array and its futures to what a loop holds.
+func (a *Futures[T]) Pin(h *Hold, clone func(T) T) {
+	a.V.Pin(h, clone)
+	if a.pending == nil {
+		a.pending = make([]Future[T], a.Len())
+	}
 }
 
 // Copy returns an array of futures that a move puts into a second place.
 func (a Futures[T]) Copy(clone func(T) T) Futures[T] {
-	out := Futures[T]{V: slices.Clone(a.V), pending: slices.Clone(a.pending)}
-	if clone != nil {
-		for i := range out.V {
-			out.V[i] = clone(out.V[i])
-		}
-	}
-	return out
+	return Futures[T]{V: a.V.Dup(clone), pending: slices.Clone(a.pending)}
 }
 
 // FutureMap is the value of a local dictionary whose values can hold the results of reads.
 type FutureMap[P comparable, E, V any] struct {
-	V       map[P]E
+	V       Dict[P, E]
 	pending map[P]pendingEntry[E, V]
 }
 
@@ -551,7 +542,9 @@ type pendingEntry[E, V any] struct {
 }
 
 // ReadyMap returns the dictionary of futures of a known dictionary.
-func ReadyMap[P comparable, E, V any](m map[P]E) FutureMap[P, E, V] { return FutureMap[P, E, V]{V: m} }
+func ReadyMap[P comparable, E, V any](m Dict[P, E]) FutureMap[P, E, V] {
+	return FutureMap[P, E, V]{V: m}
+}
 
 // EntryOfKeyed returns the function that makes the entry stored under the projected key p from a value.
 func EntryOfKeyed[P comparable, K, V any](m map[P]Keyed[K, V], p P, k K) func(V) Keyed[K, V] {
@@ -562,14 +555,11 @@ func EntryOfKeyed[P comparable, K, V any](m map[P]Keyed[K, V], p P, k K) func(V)
 }
 
 // Len returns the count of the entries of a dictionary of futures.
-func (d FutureMap[P, E, V]) Len() int { return len(d.V) }
+func (d FutureMap[P, E, V]) Len() int { return len(d.V.Items()) }
 
-// Set stores a future as the value under a key, with the function that makes the entry of the dictionary from a value.
-func (d *FutureMap[P, E, V]) Set(p P, f Future[V], entry func(V) E) {
-	if d.V == nil {
-		d.V = map[P]E{}
-	}
-	d.V[p] = entry(f.V)
+// Set stores a future as the value under a key, where entry makes the entry of a value and clone copies an entry.
+func (d *FutureMap[P, E, V]) Set(p P, f Future[V], entry func(V) E, clone func(E) E) {
+	d.V.Own(clone)[p] = entry(f.V)
 	delete(d.pending, p)
 	if f.task != nil {
 		if d.pending == nil {
@@ -588,18 +578,26 @@ func (d FutureMap[P, E, V]) At(p P, known V, clone func(V) V) Future[V] {
 }
 
 // Wait waits for each value that is not known and makes the dictionary hold its values, or returns the first failure.
-func (d *FutureMap[P, E, V]) Wait(clone func(V) V) error {
+func (d *FutureMap[P, E, V]) Wait(clone func(V) V, cloneEntry func(E) E) error {
 	for p, e := range d.pending {
 		if err := e.future.Wait(clone); err != nil {
 			return err
 		}
-		d.V[p] = e.entry(e.future.V)
+		d.V.Own(cloneEntry)[p] = e.entry(e.future.V)
 		delete(d.pending, p)
 	}
 	return nil
 }
 
-// Copy returns a dictionary of futures that a move puts into a second place, with its Go map copied by clone.
-func (d FutureMap[P, E, V]) Copy(clone func(map[P]E) map[P]E) FutureMap[P, E, V] {
-	return FutureMap[P, E, V]{V: clone(d.V), pending: maps.Clone(d.pending)}
+// Pin adds the storage of the dictionary and its futures to what a loop holds.
+func (d *FutureMap[P, E, V]) Pin(h *Hold, clone func(E) E) {
+	d.V.Pin(h, clone)
+	if d.pending == nil {
+		d.pending = map[P]pendingEntry[E, V]{}
+	}
+}
+
+// Copy returns a dictionary of futures that a move puts into a second place, where clone copies an entry.
+func (d FutureMap[P, E, V]) Copy(clone func(E) E) FutureMap[P, E, V] {
+	return FutureMap[P, E, V]{V: d.V.Dup(clone), pending: maps.Clone(d.pending)}
 }

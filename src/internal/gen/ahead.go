@@ -77,7 +77,11 @@ func (f *fn) pipeline(s *syntax.IterFor, a *check.Ahead) {
 		fields = append(fields, "n int")
 	}
 	f.line("type %s struct {\n%s\n}", typ, strings.Join(fields, "\n"))
-	src := f.spillText(f.loopSource(s))
+	f.loopSource(s, func(source string) { f.aheadLoop(s, a, typ, f.spillText(source)) })
+}
+
+// aheadLoop writes the loop of a pipeline over its evaluated source, whose record type is typ.
+func (f *fn) aheadLoop(s *syntax.IterFor, a *check.Ahead, typ, src string) {
 	elem, rec, lead := f.temp(), f.temp(), f.temp()
 	types := f.e.p.LoopVarTypes(s)
 	seq, elemType, parts, copied := src, f.e.goType(types[0]), []string{elem}, -1

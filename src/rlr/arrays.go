@@ -69,6 +69,9 @@ func EqualSlices[T any](a, b []T, eq func(T, T) bool) bool {
 	if len(a) != len(b) {
 		return false
 	}
+	if equal, ok := same(a, b); ok {
+		return equal
+	}
 	for i := range a {
 		if !eq(a[i], b[i]) {
 			return false
@@ -79,16 +82,14 @@ func EqualSlices[T any](a, b []T, eq func(T, T) bool) bool {
 
 // Contains reports whether v occurs in xs under the element equality eq.
 func Contains[T any](xs []T, v T, eq func(T, T) bool) bool {
-	for _, x := range xs {
-		if eq(x, v) {
-			return true
-		}
-	}
-	return false
+	return IndexOf(xs, v, eq).IsSome()
 }
 
 // IndexOf is the lowest index at which v occurs in xs under eq.
 func IndexOf[T any](xs []T, v T, eq func(T, T) bool) Option[int64] {
+	if i, ok := find(xs, v); ok {
+		return position(i)
+	}
 	for i, x := range xs {
 		if eq(x, v) {
 			return Some(int64(i))
@@ -311,6 +312,14 @@ func Fill[T any](v T, n int64, clone func(T) T) ([]T, Fault) {
 		return nil, OutOfRange
 	}
 	out := make([]T, n)
+	switch any(v).(type) {
+	case int64, uint8, float64, bool:
+		if n > 0 {
+			out[0] = v
+			spread(out)
+		}
+		return out, NoFault
+	}
 	for i := range out {
 		out[i] = clone(v)
 	}

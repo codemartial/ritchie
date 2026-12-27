@@ -3,6 +3,8 @@
 package monolith
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,7 +14,7 @@ import (
 
 const DefaultCapacity = 256
 
-// UnitConfig is the configuration of one unit.
+// UnitConfig is the configuration of one unit, at which up to Capacity calls, but at most 255, wait for a slot.
 type UnitConfig struct {
 	Capacity int
 	Sink     mesh.Sink
@@ -67,10 +69,9 @@ func Start(cfg Config, units []mesh.Hosted) *Target {
 		if own := cfg.Units[h.Locator]; own.Sink != nil {
 			u.sink = own.Sink
 		}
-		u.queue = make(chan *job, u.capacity)
 		u.jobs = map[uint64]*job{}
 		t.units[h.Locator] = u
-		u.sink.Record(mesh.Record{Kind: mesh.UnitConstructed, Envelope: mesh.Envelope{Destination: h.Locator}})
+		u.sink.Record(mesh.Record{Kind: mesh.UnitConstructed, Envelope: mesh.Envelope{Link: mesh.NewLink(mesh.Locator{}, h.Locator)}})
 	}
 	return t
 }
@@ -87,16 +88,16 @@ func (t *Target) Telemetry() mesh.Sink { return t.sink }
 // Allocate returns the configured budget parameters for every invocation.
 func (t *Target) Allocate(mesh.Envelope) mesh.Allocation { return t.allocation }
 
-// unit is one hosted unit.
+// unit is one hosted unit, whose handlers run on the goroutines that call Invoke.
 type unit struct {
 	locator  mesh.Locator
-	serve    func(mesh.Request) mesh.Response
+	serve    func(context.Context, mesh.Request) mesh.Response
 	capacity int
 	sink     mesh.Sink
 
 	mu      sync.Mutex
-	workers int
-	queue   chan *job
+	active  int
+	waiting ring
 	jobs    map[uint64]*job
 }
 
@@ -107,62 +108,129 @@ const (
 )
 
 type job struct {
-	req      mesh.Request
-	reply    chan mesh.Response
-	arrived  time.Time
-	deadline time.Time
-	state    atomic.Uint32
-	stop     chan struct{}
-	halt     sync.Once
+	req     mesh.Request
+	ctx     context.Context
+	cancel  context.CancelFunc
+	arrived time.Time
+	state   atomic.Uint32
+	start   chan struct{}
+}
+
+const maxWaiting = 1<<8 - 1
+
+// ring holds the live and ended jobs that no slot has reached, where equal uint8 indices mean that it is empty.
+type ring struct {
+	jobs       [maxWaiting + 1]*job
+	head, tail uint8
+}
+
+// len returns the number of jobs in the ring.
+func (r *ring) len() int { return int(r.tail - r.head) }
+
+// push adds a job at the end and reports whether the ring held fewer than limit.
+func (r *ring) push(j *job, limit int) bool {
+	if r.len() >= min(limit, maxWaiting) {
+		return false
+	}
+	r.jobs[r.tail] = j
+	r.tail++
+	return true
+}
+
+// pop removes the first job, or returns nil when the ring is empty.
+func (r *ring) pop() *job {
+	if r.head == r.tail {
+		return nil
+	}
+	j := r.jobs[r.head]
+	r.jobs[r.head] = nil
+	r.head++
+	return j
 }
 
 func (u *unit) Telemetry() mesh.Sink { return u.sink }
 
-// Invoke hands the request to the unit and returns at once.
+// Invoke serves the request on the calling goroutine once a slot is free.
 func (u *unit) Invoke(req mesh.Request) mesh.Response {
-	reply := make(chan mesh.Response, 1)
 	usable := req.Envelope.Budget
 	if usable <= 0 {
 		return u.produced(req, mesh.Expired())
 	}
 	arrived := time.Now()
-	j := &job{req: req, reply: reply, arrived: arrived, deadline: arrived.Add(usable), stop: make(chan struct{})}
-	j.req.Stop = j.stop
-	expiry := time.NewTimer(usable)
-	defer expiry.Stop()
-	select {
-	case u.queue <- j:
-		u.ensureWorker()
-	default:
+	ctx, cancel := context.WithDeadline(context.Background(), arrived.Add(usable))
+	defer cancel()
+	j := &job{req: req, ctx: ctx, cancel: cancel, arrived: arrived}
+	if !u.admit(j) {
 		return u.produced(req, mesh.Declined())
 	}
-	attempt := req.Envelope.Attempt
-	u.mu.Lock()
-	u.jobs[attempt] = j
-	u.mu.Unlock()
-	defer func() {
-		u.mu.Lock()
-		delete(u.jobs, attempt)
-		u.mu.Unlock()
-	}()
-	select {
-	case r := <-reply:
-		return r
-	case <-expiry.C:
-		if j.state.CompareAndSwap(jobQueued, jobExpired) {
+	if j.start != nil && !j.wait() {
+		u.forget(j)
+		if j.lapsed() {
 			return u.produced(req, mesh.Expired())
 		}
-		j.halt.Do(func() { close(j.stop) })
-		r := <-reply
+		return u.produced(req, mesh.Declined())
+	}
+	r := u.run(j)
+	u.release(j)
+	if j.lapsed() {
 		r.Expired = !r.Done && r.Clean
-		return r
-	case <-j.stop:
-		if j.state.CompareAndSwap(jobQueued, jobExpired) {
-			return u.produced(req, mesh.Declined())
+	}
+	return r
+}
+
+// admit gives a job a free slot or a place among the waiting jobs, and reports whether there was either.
+func (u *unit) admit(j *job) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.active < u.capacity {
+		u.active++
+	} else {
+		j.start = make(chan struct{}, 1)
+		if !u.waiting.push(j, u.capacity) {
+			return false
 		}
 	}
-	return <-reply
+	u.jobs[j.req.Envelope.Attempt] = j
+	return true
 }
+
+// release gives the slot of a job to the first job that still waits, or frees it.
+func (u *unit) release(j *job) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.jobs, j.req.Envelope.Attempt)
+	for next := u.waiting.pop(); next != nil; next = u.waiting.pop() {
+		if next.state.CompareAndSwap(jobQueued, jobStarted) {
+			next.start <- struct{}{}
+			return
+		}
+	}
+	u.active--
+}
+
+// forget removes a job that left without a slot from those that Cancel reaches.
+func (u *unit) forget(j *job) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.jobs, j.req.Envelope.Attempt)
+}
+
+// wait blocks until the job receives a slot or is stopped, and reports whether it holds a slot.
+func (j *job) wait() bool {
+	select {
+	case <-j.start:
+		return true
+	case <-j.ctx.Done():
+	}
+	if j.state.CompareAndSwap(jobQueued, jobExpired) {
+		return false
+	}
+	<-j.start
+	return true
+}
+
+// lapsed reports whether the budget of the job ended before its caller cancelled it.
+func (j *job) lapsed() bool { return errors.Is(j.ctx.Err(), context.DeadlineExceeded) }
 
 // Cancel delivers the cancel signal of a caller to the invocation that the envelope identifies.
 func (u *unit) Cancel(env mesh.Envelope) {
@@ -171,80 +239,24 @@ func (u *unit) Cancel(env mesh.Envelope) {
 	u.mu.Unlock()
 	if j != nil {
 		u.sink.Record(mesh.Record{Kind: mesh.CancelReceived, Envelope: env})
-		j.halt.Do(func() { close(j.stop) })
-	}
-}
-
-func (u *unit) ensureWorker() {
-	u.mu.Lock()
-	start := u.workers < u.capacity
-	if start {
-		u.workers++
-	}
-	u.mu.Unlock()
-	if start {
-		go u.worker()
-	}
-}
-
-func (u *unit) worker() {
-	for {
-		j := u.take()
-		if j == nil {
-			return
-		}
-		u.run(j)
-	}
-}
-
-func (u *unit) take() *job {
-	select {
-	case j := <-u.queue:
-		return j
-	default:
-		u.mu.Lock()
-		select {
-		case j := <-u.queue:
-			u.mu.Unlock()
-			return j
-		default:
-			u.workers--
-			u.mu.Unlock()
-			return nil
-		}
+		j.cancel()
 	}
 }
 
 // run serves one request on the slot the caller holds.
-func (u *unit) run(j *job) {
-	now := time.Now()
-	if !now.Before(j.deadline) {
-		if j.state.CompareAndSwap(jobQueued, jobExpired) {
-			u.respond(j, mesh.Expired())
-		}
-		return
+func (u *unit) run(j *job) mesh.Response {
+	waited := time.Since(j.arrived)
+	if waited >= j.req.Envelope.Budget {
+		return u.produced(j.req, mesh.Expired())
 	}
-	if !j.state.CompareAndSwap(jobQueued, jobStarted) {
-		return
-	}
-	j.req.Envelope.Budget -= now.Sub(j.arrived)
-	u.started(j.req)
-	resp := u.serve(j.req)
+	j.req.Envelope.Budget -= waited
+	u.sink.Record(mesh.Record{Kind: mesh.HandlerStarted, Envelope: j.req.Envelope})
+	resp := u.serve(j.ctx, j.req)
 	u.sink.Record(mesh.Record{Kind: mesh.HandlerFinished, Envelope: j.req.Envelope})
-	u.respond(j, resp)
+	return u.produced(j.req, resp)
 }
 
-// started records that a request holds a slot.
-func (u *unit) started(req mesh.Request) {
-	u.sink.Record(mesh.Record{Kind: mesh.HandlerStarted, Envelope: req.Envelope})
-}
-
-// respond records the one response of a request before the caller can act on it.
-func (u *unit) respond(j *job, r mesh.Response) {
-	u.sink.Record(mesh.Record{Kind: mesh.ResponseProduced, Envelope: j.req.Envelope, Done: r.Done, Clean: r.Clean})
-	j.reply <- r
-}
-
+// produced records the one response of a request before the caller can act on it.
 func (u *unit) produced(req mesh.Request, r mesh.Response) mesh.Response {
 	u.sink.Record(mesh.Record{Kind: mesh.ResponseProduced, Envelope: req.Envelope, Done: r.Done, Clean: r.Clean})
 	return r

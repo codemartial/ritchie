@@ -121,7 +121,7 @@ func (e *emitter) goType(t syntax.Type) string {
 		if elem := futureOf(t.Elem); elem != nil {
 			return "rlr.Futures[" + e.goType(elem) + "]"
 		}
-		return "[]" + e.goType(t.Elem)
+		return "rlr.Array[" + e.goType(t.Elem) + "]"
 	case *syntax.Dict:
 		p, ok := e.projection(t.Key)
 		if !ok {
@@ -130,10 +130,7 @@ func (e *emitter) goType(t syntax.Type) string {
 		if futureOf(t.Value) != nil {
 			return e.futureMap(t)
 		}
-		if !e.keyable(t.Key) {
-			return "map[" + p + "]rlr.Keyed[" + e.goType(t.Key) + ", " + e.goType(t.Value) + "]"
-		}
-		return "map[" + p + "]" + e.goType(t.Value)
+		return "rlr.Dict[" + p + ", " + e.entryType(t.Key, t.Value) + "]"
 	case *syntax.Nullable:
 		return e.nullable(t).goType
 	case *syntax.FuncType:
@@ -149,6 +146,40 @@ func (e *emitter) goType(t syntax.Type) string {
 	e.unsupportedType(t)
 	return "any"
 }
+
+// entryType returns the Go type of what the Go map of a dictionary stores for a key type and a value type.
+func (e *emitter) entryType(key, value syntax.Type) string {
+	if e.projected(key) {
+		return "rlr.Keyed[" + e.goType(key) + ", " + e.goType(value) + "]"
+	}
+	return e.goType(value)
+}
+
+// mapType returns the Go type of the Go map of a dictionary type.
+func (e *emitter) mapType(t *syntax.Dict) string {
+	p, _ := e.projection(t.Key)
+	return "map[" + p + "]" + e.entryType(t.Key, t.Value)
+}
+
+// items returns the Go slice or map that holds the elements of a collection for reading.
+func items(x string) string { return x + ".Items()" }
+
+// elements returns the Go slice or map of a collection that an expression reads, and an array of instances as it is.
+func (f *fn) elements(x syntax.Expr, v string) string {
+	if f.e.p.Instances(x) {
+		return v
+	}
+	return items(v)
+}
+
+// owned returns the Go slice or map that holds the elements of a collection for writing.
+func (e *emitter) owned(t syntax.Type, x string) string { return x + ".Own(" + e.elementCopy(t) + ")" }
+
+// taken returns the Go slice or map that holds the elements of a collection for a built-in that reuses its storage.
+func (e *emitter) taken(t syntax.Type, x string) string { return x + ".Take(" + e.elementCopy(t) + ")" }
+
+// elementCopy returns the Go function that copies what a collection type stores, or nil when it shares no storage.
+func (e *emitter) elementCopy(t syntax.Type) string { return e.entries(&copying, t) }
 
 // unsupportedType reports a type that the backend does not map yet, at the routine being generated.
 func (e *emitter) unsupportedType(t syntax.Type) {
@@ -220,8 +251,8 @@ func (e *emitter) entryValue(key syntax.Type, m, p string) string {
 	return m + "[" + p + "]"
 }
 
-// stored returns the Go expression of what the Go map of a dictionary type stores for a key and a value.
-func (e *emitter) stored(t *syntax.Dict, m, p, k, v string) string {
+// entryOf returns the Go expression of what the Go map of a dictionary type stores for a key and a value.
+func (e *emitter) entryOf(t *syntax.Dict, m, p, k, v string) string {
 	if e.projected(t.Key) {
 		return "rlr.EntryKeyed(" + m + ", " + p + ", " + k + ", " + v + ")"
 	}
@@ -307,67 +338,102 @@ func (e *emitter) deep(t syntax.Type) bool {
 	return e.p.Copy(t) == builtin.Deep
 }
 
+// transfer is a way to pass a value on: copying adds a holder, moving copies held storage, sharing marks all storage.
+type transfer struct {
+	method  string
+	helper  string
+	entries *transfer
+}
+
+var copying, moving, sharing transfer
+
+func init() {
+	copying = transfer{"Dup", "K", &copying}
+	moving = transfer{"Move", "J", &copying}
+	sharing = transfer{"Share", "H", &sharing}
+}
+
 // clone returns the Go expression of an independent copy of a value.
-func (e *emitter) clone(t syntax.Type, x string) string {
-	if !e.deep(t) {
+func (e *emitter) clone(t syntax.Type, x string) string { return e.passed(&copying, t, x) }
+
+// passed returns the Go expression of a value that a transfer passes on.
+func (e *emitter) passed(by *transfer, t syntax.Type, x string) string {
+	future, isFuture := t.(*syntax.Future)
+	switch {
+	case !e.deep(t):
+		return x
+	case check.Futures(t) && by == &copying:
+		return x + ".Copy(" + e.futuresCopy(t) + ")"
+	case isFuture && by == &copying:
+		return x + ".Copy(" + e.cloner(future.Elem) + ")"
+	case isFuture || check.Futures(t):
 		return x
 	}
 	switch t := t.(type) {
-	case *syntax.Future:
-		return x + ".Copy(" + e.cloner(t.Elem) + ")"
-	case *syntax.Array:
-		if elem := futureOf(t.Elem); elem != nil {
-			return x + ".Copy(" + e.cloner(elem) + ")"
-		}
-		if e.deep(t.Elem) {
-			return "rlr.CloneDeep(" + x + ", " + e.cloneFn(t.Elem) + ")"
-		}
-		return "rlr.Clone(" + x + ")"
-	case *syntax.Dict:
-		if elem := futureOf(t.Value); elem != nil {
-			return x + ".Copy(" + e.cloneFn(&syntax.Dict{Key: t.Key, Value: elem}) + ")"
-		}
-		if e.projected(t.Key) {
-			return "rlr.CloneKeyed(" + x + ", " + e.cloneFn(t.Value) + ")"
-		}
-		return "rlr.CloneDict(" + x + ", " + e.cloneFn(t.Value) + ")"
+	case *syntax.Array, *syntax.Dict:
+		return x + "." + by.method + "(" + e.entries(by.entries, t) + ")"
 	case *syntax.Nullable:
-		return "rlr.CloneOption(" + x + ", " + e.cloneFn(t.Elem) + ")"
+		if e.boxed(t.Elem) {
+			return x + "." + by.method + "(" + e.passer(by.entries, t.Elem) + ")"
+		}
+		return "rlr.CloneOption(" + x + ", " + e.passer(by, t.Elem) + ")"
 	}
-	return e.structCopy(e.structOf(t)) + "(" + x + ")"
+	return e.passStruct(by, e.structOf(t)) + "(" + x + ")"
+}
+
+// entries returns the Go function that passes on what a collection type stores, or nil when the transfer reaches none.
+func (e *emitter) entries(by *transfer, t syntax.Type) string {
+	if d, ok := t.(*syntax.Dict); ok {
+		if e.deep(d.Value) && e.projected(d.Key) {
+			g := e.entryType(d.Key, d.Value)
+			return "func(v " + g + ") " + g + " {\nv.Val = " + e.passed(by, d.Value, "v.Val") + "\nreturn v\n}"
+		}
+		return e.passer(by, d.Value)
+	}
+	return e.passer(by, t.(*syntax.Array).Elem)
+}
+
+// passer returns the Go function that passes on a value of a type, or nil when the transfer does not reach it.
+func (e *emitter) passer(by *transfer, t syntax.Type) string {
+	g := e.goType(t)
+	switch {
+	case !e.deep(t):
+		return "nil"
+	case e.structOf(t) != nil:
+		return e.passStruct(by, e.structOf(t))
+	}
+	return "func(v " + g + ") " + g + " { return " + e.passed(by, t, "v") + " }"
 }
 
 // cloneFn returns the Go function that copies a value of a type.
 func (e *emitter) cloneFn(t syntax.Type) string {
-	g := e.goType(t)
-	switch {
-	case !e.deep(t):
-		return "rlr.Same[" + g + "]"
-	case e.structOf(t) != nil:
-		return e.structCopy(e.structOf(t))
+	if !e.deep(t) {
+		return "rlr.Same[" + e.goType(t) + "]"
 	}
-	return "func(v " + g + ") " + g + " { return " + e.clone(t, "v") + " }"
+	return e.passer(&copying, t)
 }
 
-// structCopy returns the name of the Go function that copies a struct value.
-func (e *emitter) structCopy(en *resolve.Entry) string {
-	name := helperName("K", e.home, en.Module, en.Name)
+// passStruct returns the name of the Go function that passes on a struct value.
+func (e *emitter) passStruct(by *transfer, en *resolve.Entry) string {
+	name := helperName(by.helper, e.home, en.Module, en.Name)
 	if e.helped[name] {
 		return name
 	}
 	e.helped[name] = true
-	g := typeName(en.Module, en.Name)
 	var b strings.Builder
-	fmt.Fprintf(&b, "func %s(v %s) %[2]s {\n", name, g)
+	fmt.Fprintf(&b, "func %s(v %s) %[2]s {\n", name, typeName(en.Module, en.Name))
 	for _, f := range e.p.Fields(en) {
 		if t := e.t.Type(f.Type); e.deep(t) {
-			fmt.Fprintf(&b, "v.%s = %s\n", fieldName(f.Name), e.clone(t, "v."+fieldName(f.Name)))
+			fmt.Fprintf(&b, "v.%s = %s\n", fieldName(f.Name), e.passed(by, t, "v."+fieldName(f.Name)))
 		}
 	}
 	b.WriteString("return v\n}\n\n")
 	e.helpers.WriteString(b.String())
 	return name
 }
+
+// share returns the Go expression of a value for the use of any goroutine, whose collections count no holders after it.
+func (e *emitter) share(t syntax.Type, x string) string { return e.passed(&sharing, t, x) }
 
 // equality returns the name of the Go function that compares two values of a type with fields.
 func (e *emitter) equality(en *resolve.Entry) string {
@@ -404,9 +470,7 @@ func (e *emitter) equality(en *resolve.Entry) string {
 // plainDisplay reports whether rlr renders a value of a type as it is.
 func (e *emitter) plainDisplay(t syntax.Type) bool {
 	switch t := t.(type) {
-	case *syntax.Array:
-		return isBytes(t) && t.Length == nil
-	case *syntax.Dict, *syntax.FuncType:
+	case *syntax.Array, *syntax.Dict, *syntax.FuncType:
 		return false
 	case *syntax.Nullable:
 		return !e.nullable(t).boxed && e.plainDisplay(t.Elem)
@@ -426,12 +490,15 @@ func (e *emitter) display(t syntax.Type, x string) string {
 	}
 	switch t := t.(type) {
 	case *syntax.Array:
-		return "rlr.Elements(" + x + ", " + e.embedFn(t.Elem) + ")"
+		if isBytes(t) && t.Length == nil {
+			return items(x)
+		}
+		return "rlr.Elements(" + items(x) + ", " + e.embedFn(t.Elem) + ")"
 	case *syntax.Dict:
 		if e.projected(t.Key) {
-			return "rlr.EntriesKeyed(" + x + ", " + e.embedFn(t.Key) + ", " + e.embedFn(t.Value) + ")"
+			return "rlr.EntriesKeyed(" + items(x) + ", " + e.embedFn(t.Key) + ", " + e.embedFn(t.Value) + ")"
 		}
-		return "rlr.Entries(" + x + ", " + e.embedFn(t.Key) + ", " + e.embedFn(t.Value) + ")"
+		return "rlr.Entries(" + items(x) + ", " + e.embedFn(t.Key) + ", " + e.embedFn(t.Value) + ")"
 	case *syntax.Nullable:
 		return e.nullable(t).view + "(" + x + ", " + e.embedFn(t.Elem) + ")"
 	}
@@ -447,38 +514,21 @@ func (e *emitter) embedFn(t syntax.Type) string {
 	return "func(v " + g + ") any { return " + e.display(t, "v") + " }"
 }
 
-// equatable reports whether the backend can compare two values of a type.
-func (e *emitter) equatable(t syntax.Type) bool {
-	switch t := t.(type) {
-	case *syntax.FuncType:
-		return false
-	case *syntax.Array:
-		return e.equatable(t.Elem)
-	case *syntax.Dict:
-		return e.equatable(t.Value)
-	case *syntax.Nullable:
-		return e.equatable(t.Elem)
-	case *syntax.Named:
-		return builtinName(t) != "Error!" && t.Module != "r"
-	}
-	return true
-}
-
 // equal returns the Go expression that two values of a type are equal.
 func (e *emitter) equal(t syntax.Type, a, b string) string {
 	switch t := t.(type) {
 	case *syntax.Array:
 		if isBytes(t) {
-			return "rlr.EqualBytes(" + a + ", " + b + ")"
+			return "rlr.EqualBytes(" + items(a) + ", " + items(b) + ")"
 		}
-		return "rlr.EqualSlices(" + a + ", " + b + ", " + e.equalFn(t.Elem) + ")"
+		return "rlr.EqualSlices(" + items(a) + ", " + items(b) + ", " + e.equalFn(t.Elem) + ")"
 	case *syntax.Nullable:
 		return e.nullable(t).equal + "(" + a + ", " + b + ", " + e.equalFn(t.Elem) + ")"
 	case *syntax.Dict:
 		if e.projected(t.Key) {
-			return "rlr.EqualKeyed(" + a + ", " + b + ", " + e.equalFn(t.Value) + ")"
+			return "rlr.EqualKeyed(" + items(a) + ", " + items(b) + ", " + e.equalFn(t.Value) + ")"
 		}
-		return "rlr.EqualDicts(" + a + ", " + b + ", " + e.equalFn(t.Value) + ")"
+		return "rlr.EqualDicts(" + items(a) + ", " + items(b) + ", " + e.equalFn(t.Value) + ")"
 	}
 	if name := builtinName(t); rlrValues[name] {
 		return "rlr.Equal" + name + "(" + a + ", " + b + ")"
@@ -514,7 +564,8 @@ func (e *emitter) equalFn(t syntax.Type) string {
 // lessFn returns the Go function of the natural order of an ordered type.
 func (e *emitter) lessFn(t syntax.Type) string {
 	if isBytes(t) {
-		return "rlr.LessBytes"
+		g := e.goType(t)
+		return "func(a, b " + g + ") bool { return rlr.LessBytes(" + items("a") + ", " + items("b") + ") }"
 	}
 	switch name := builtinName(t); name {
 	case "Float", "Decimal", "Date", "Time", "DateTime", "Duration":
@@ -589,7 +640,7 @@ func (e *emitter) literal(x syntax.Expr, t syntax.Type) string {
 	case string:
 		return strconv.Quote(v)
 	case []byte:
-		return "[]byte(" + strconv.Quote(string(v)) + ")"
+		return "rlr.NewArray([]byte(" + strconv.Quote(string(v)) + "))"
 	case rlr.Decimal:
 		hi, lo := v.Bits()
 		return fmt.Sprintf("rlr.DecimalFromBits(%#x, %#x)", hi, lo)

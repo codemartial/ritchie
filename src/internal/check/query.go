@@ -89,7 +89,7 @@ func (c *checker) newClauses(decl syntax.Node, params []*syntax.Param) *clauses 
 	sc := newScope(nil)
 	for _, p := range params {
 		pt := c.p.Table.Type(p.Type)
-		sc.names[p.Name] = &binding{name: p.Name, typ: pt, decl: p, param: true}
+		sc.names[p.Name] = &binding{name: p.Name, typ: pt, decl: p}
 		c.p.locals[p] = pt
 	}
 	return &clauses{c: c, decl: decl, sc: sc, r: r, linked: map[string]bool{}}

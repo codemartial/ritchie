@@ -51,7 +51,7 @@ func (in *instances) get(ctx context.Context, id rlr.UUId) (snapshot, bool, erro
 	return r.got, r.got.version != 0, nil
 }
 
-// locate returns the instance that holds a key in unique field u with its snapshot, and brings an older copy up to date.
+// locate returns the instance that holds a key in unique field u with its snapshot, and updates an older copy.
 func (in *instances) locate(ctx context.Context, u int, key any) (rlr.UUId, snapshot, bool, error) {
 	column := in.lay.columns[1+u]
 	id, version, found, err := parsed(in.st.Find(ctx, in.table, column, key))

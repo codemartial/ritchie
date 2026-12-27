@@ -5,6 +5,7 @@ package lower
 
 import (
 	"fmt"
+	"slices"
 
 	"ritchie.dev/internal/builtin"
 	"ritchie.dev/internal/check"
@@ -479,6 +480,13 @@ func (l *lowerer) store(s *syntax.Store) []syntax.Stmt {
 	for i, x := range xs {
 		wants[i] = l.p.TypeOf(x)
 	}
+	var keys []syntax.Expr
+	if slices.ContainsFunc(xs, l.p.CanFail) {
+		for i, x := range xs {
+			keys = append(keys, l.temporary(x, l.expr(x, wants[i])))
+		}
+		xs, wants, n = nil, wants[n:], 0
+	}
 	if len(s.Values) == len(s.Targets) {
 		for i, t := range s.Targets {
 			wants[n+i] = l.p.TypeOf(t)
@@ -488,7 +496,7 @@ func (l *lowerer) store(s *syntax.Store) []syntax.Stmt {
 		l.whole[v] = true
 	}
 	lowered := l.operands(append(xs, s.Values...), wants)
-	indexes := lowered[:n]
+	indexes := append(keys, lowered[:n]...)
 	targets := make([]syntax.Expr, len(s.Targets))
 	for i, t := range s.Targets {
 		targets[i] = established(t, &indexes)

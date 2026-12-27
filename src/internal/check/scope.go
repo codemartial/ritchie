@@ -19,7 +19,6 @@ type binding struct {
 	constant bool
 	value    *Constant
 	decl     syntax.Node
-	param    bool
 	read     bool
 }
 
@@ -105,21 +104,21 @@ type armContext struct {
 
 // flow is the one set of flow facts of a path through a routine.
 type flow struct {
-	live     bool
-	assigned map[*binding]bool
-	stores   map[*binding]bool
-	present  map[string]bool
-	lost     map[string]string
-	why      string
+	live       bool
+	unassigned map[variable]bool
+	stores     map[*binding]bool
+	present    map[string]bool
+	lost       map[string]string
+	why        string
 }
 
 func newFlow() flow {
-	return flow{live: true, assigned: map[*binding]bool{}, stores: map[*binding]bool{}, present: map[string]bool{}, lost: map[string]string{}}
+	return flow{live: true, unassigned: map[variable]bool{}, stores: map[*binding]bool{}, present: map[string]bool{}, lost: map[string]string{}}
 }
 
 // copy returns an independent copy of the facts.
 func (f flow) copy() flow {
-	return flow{live: f.live, assigned: maps.Clone(f.assigned), stores: maps.Clone(f.stores), present: maps.Clone(f.present), lost: maps.Clone(f.lost), why: f.why}
+	return flow{live: f.live, unassigned: maps.Clone(f.unassigned), stores: maps.Clone(f.stores), present: maps.Clone(f.present), lost: maps.Clone(f.lost), why: f.why}
 }
 
 // dead returns the facts of a path that cannot be reached.
@@ -197,7 +196,7 @@ func meetAll(paths []flow) flow {
 	out := live[0].copy()
 	out.why, out.lost = "", map[string]string{}
 	for _, p := range live[1:] {
-		maps.DeleteFunc(out.assigned, func(v *binding, _ bool) bool { return !p.assigned[v] })
+		maps.Copy(out.unassigned, p.unassigned)
 		maps.DeleteFunc(out.stores, func(v *binding, _ bool) bool { return !p.stores[v] })
 		maps.DeleteFunc(out.present, func(path string, _ bool) bool { return !p.present[path] })
 	}
@@ -276,12 +275,19 @@ func (c *checker) fixedPoint(l *loop, r *routine, entry flow, walk func(head flo
 		end := walk(head.copy())
 		back := fmt.Sprintf("on the edge back to the head of the loop at %s", where(l.node))
 		next := meetAll(append([]flow{head.edge("on entry to the loop at " + where(l.node)), end.edge(back)}, l.continues...))
-		if !entry.live || len(next.present) == len(head.present) && len(next.assigned) == len(head.assigned) {
+		maps.DeleteFunc(next.unassigned, func(v variable, _ bool) bool { return within(v.decl, l.node) })
+		if !entry.live || len(next.present) == len(head.present) && len(next.unassigned) == len(head.unassigned) {
 			return head
 		}
 		c.undo(r, t)
-		head.present, head.lost, head.assigned = next.present, next.lost, next.assigned
+		head.present, head.lost, head.unassigned = next.present, next.lost, next.unassigned
 	}
+}
+
+// within reports whether a node lies in the source of another node of its file.
+func within(n, outer syntax.Node) bool {
+	in, out := n.Where(), outer.Where()
+	return out.Start <= in.Start && in.End <= out.End
 }
 
 // where returns the source position of a node as a diagnostic message states it.

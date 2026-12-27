@@ -25,7 +25,7 @@ func onSelf(x syntax.Expr) bool {
 	}
 }
 
-// receiverChanges returns the struct methods that can change their receiver, by a store or through a method call.
+// receiverChanges returns the struct methods that can change their receiver, by a store, a built-in, or a method call.
 func (p *Program) receiverChanges() map[*syntax.Func]bool {
 	out := map[*syntax.Func]bool{}
 	calls := map[*syntax.Func][]*syntax.Func{}
@@ -42,7 +42,9 @@ func (p *Program) receiverChanges() map[*syntax.Func]bool {
 				case *syntax.CompoundStore:
 					out[fn] = out[fn] || onSelf(n.Target)
 				case *syntax.MethodCall:
-					if k := p.callees[n]; k != nil && k.kind == syntax.StructMethod && k.fn != nil && onSelf(n.Receiver) {
+					k := p.callees[n]
+					out[fn] = out[fn] || k != nil && k.op != nil && k.op.Row.Ref && onSelf(n.Receiver)
+					if k != nil && k.kind == syntax.StructMethod && k.fn != nil && onSelf(n.Receiver) {
 						calls[k.fn] = append(calls[k.fn], fn)
 					}
 				}

@@ -28,6 +28,9 @@ func (f *fn) expr(x syntax.Expr) string {
 	if ix, ok := x.(*syntax.IndexRead); ok && f.e.p.Instances(ix.X) {
 		return f.instance(x) + "." + identifierField
 	}
+	if f.moves(x) {
+		return f.moved(x)
+	}
 	switch x := x.(type) {
 	case *syntax.Lit:
 		return f.e.literal(x, f.e.p.TypeOf(x))
@@ -70,7 +73,7 @@ func (f *fn) expr(x syntax.Expr) string {
 		for i := range elems {
 			elems[i] = t.Elem
 		}
-		return f.e.goType(t) + "{" + strings.Join(f.values(x.Elems, elems), ", ") + "}"
+		return "rlr.ArrayOf[" + f.e.goType(t.Elem) + "](" + strings.Join(f.values(x.Elems, elems), ", ") + ")"
 	case *syntax.DictLit:
 		return f.dict(x)
 	case *syntax.FieldRead:
@@ -82,21 +85,25 @@ func (f *fn) expr(x syntax.Expr) string {
 
 // payload returns the present value of a nullable path that the kernel narrows.
 func (f *fn) payload(x syntax.Expr, v string) string {
-	if f.e.p.Narrowed(x) {
-		return v + ".Value()"
+	if !f.e.p.Narrowed(x) {
+		return v
 	}
-	return v
+	if t := f.e.p.TypeOf(x); f.e.boxed(t) && f.e.modes.Of(x) == check.Consume {
+		return v + ".Take(" + f.e.cloneFn(t) + ")"
+	}
+	return v + ".Value()"
 }
 
 // livePayload returns the place of the present value of a nullable path that the kernel narrows.
-func (f *fn) livePayload(x syntax.Expr, place string) string {
+func (f *fn) livePayload(x syntax.Expr, at spot) spot {
 	if !f.e.p.Narrowed(x) {
-		return place
+		return at
 	}
 	if t := f.e.p.TypeOf(x); f.e.boxed(t) {
-		return "(*" + place + ".Place(" + f.e.cloneFn(t) + "))"
+		f.pin(at.write, f.e.cloneFn(t))
+		return spot{"(*" + at.read + ".Ref())", "(*" + at.write + ".Place(" + f.e.cloneFn(t) + "))"}
 	}
-	return "(*" + place + ".Place())"
+	return spot{"(*" + at.read + ".Place())", "(*" + at.write + ".Place())"}
 }
 
 // throughBox reports whether a place lies under the present value of a narrowed nullable that is an rlr.Box.
@@ -120,6 +127,15 @@ func (f *fn) throughBox(x syntax.Expr) bool {
 func (f *fn) settle(xs []syntax.Expr, vs []string) {
 	for i, v := range vs {
 		if !f.stable(xs[i], v) {
+			vs[i] = f.spillText(v)
+		}
+	}
+}
+
+// settleShared stores each value that can hold a block of a collection in a temporary, before a write takes that block.
+func (f *fn) settleShared(xs []syntax.Expr, vs []string) {
+	for i, v := range vs {
+		if f.e.deep(f.e.p.TypeOf(xs[i])) && !f.stable(xs[i], v) {
 			vs[i] = f.spillText(v)
 		}
 	}
@@ -240,7 +256,7 @@ func (f *fn) attempt(x syntax.Expr, keep bool) attempt {
 		}
 		vals := f.operands([]syntax.Expr{x.X, x.Index})
 		fault := f.temp()
-		vals[1] = f.widened(x, vals[1])
+		vals[0], vals[1] = f.elements(x.X, vals[0]), f.widened(x, vals[1])
 		if key := f.e.p.Operation(x).Bindings["K"]; key != nil {
 			p := f.e.project(key, vals[1])
 			f.line("%s := rlr.CheckKey(%s, %s)", fault, vals[0], p)
@@ -358,7 +374,7 @@ func (f *fn) methodCall(x *syntax.MethodCall, keep bool) attempt {
 		return f.placeCall(x, fn, keep)
 	}
 	recv, root := f.rooted(f.e.p.Mutator(fn), func() string { return f.receiver(x.Receiver) })
-	args := f.args(x.Args, fn, f.throughBox(x.Receiver))
+	args := f.args(x.Args, fn, f.throughBox(x.Receiver) || writes(recv))
 	if root != "" {
 		f.line("%s", root)
 	}
@@ -368,9 +384,9 @@ func (f *fn) methodCall(x *syntax.MethodCall, keep bool) attempt {
 // placeCall writes a method call on an element or entry receiver as one operation.
 func (f *fn) placeCall(x *syntax.MethodCall, fn *syntax.Func, keep bool) attempt {
 	var checks []string
-	recv, root := f.rooted(f.e.p.Mutator(fn), func() string { return f.mutand(x.Receiver, &checks) })
+	recv, root := f.rooted(f.e.p.Mutator(fn), func() string { return f.place(x.Receiver, &checks) })
 	copies := f.takeCopies()
-	args := f.args(x.Args, fn, f.throughBox(x.Receiver))
+	args := f.args(x.Args, fn, f.throughBox(x.Receiver) || writes(recv) || len(copies) > 0)
 	a := attempt{callee: fn, fault: f.temp(), err: f.temp()}
 	f.line("%s := %s", a.fault, checks[0])
 	for _, c := range checks[1:] {
@@ -395,7 +411,7 @@ func (f *fn) placeCall(x *syntax.MethodCall, fn *syntax.Func, keep bool) attempt
 	}
 	f.line("var %s error", a.err)
 	f.line("if %s == rlr.NoFault {", a.fault)
-	f.reread(copies)
+	f.owns(copies)
 	if root != "" {
 		f.line("%s", root)
 	}
@@ -403,16 +419,6 @@ func (f *fn) placeCall(x *syntax.MethodCall, fn *syntax.Func, keep bool) attempt
 	f.writeBack(copies)
 	f.line("}")
 	return a
-}
-
-// mutand returns the Go place of a method receiver path as place does.
-func (f *fn) mutand(x syntax.Expr, checks *[]string) string {
-	if ix, ok := x.(*syntax.IndexRead); ok {
-		if _, dict := f.e.p.TypeOf(ix.X).(*syntax.Dict); dict {
-			return f.entry(ix, checks)
-		}
-	}
-	return f.place(x, checks)
 }
 
 // receiver returns the addressable Go place of a method receiver, which is a temporary for a path that is not a place.
@@ -488,6 +494,17 @@ func (f *fn) argList(args []*syntax.Arg, fn *syntax.Func) ([]syntax.Expr, []stri
 	return xs, out
 }
 
+// sentArgs returns what argList returns for a call that another goroutine executes.
+func (f *fn) sentArgs(args []*syntax.Arg, fn *syntax.Func) ([]syntax.Expr, []string) {
+	xs, out := f.argList(args, fn)
+	for i, p := range fn.Params {
+		if !f.entity || !f.e.p.Participant(p) {
+			out[i] = f.e.share(f.e.t.Type(p.Type), out[i])
+		}
+	}
+	return xs, out
+}
+
 // converted returns the Go expression of an argument of a built-in call after its recorded conversion.
 func (e *emitter) converted(c check.Conversion, v string) string {
 	switch c.Kind {
@@ -515,21 +532,36 @@ func (f *fn) builtin(op *check.Operation, at syntax.Expr, args []syntax.Expr, ke
 	if slices.Contains(row.Extra, builtin.Formatting) {
 		goArgs = append(goArgs, strconv.Quote(f.module))
 	}
-	if row.InPlaceGo != "" && f.e.modes.Of(args[0]) == check.Consume {
+	inPlace := row.InPlaceGo != "" && f.consumes(args[0])
+	if inPlace {
 		key := op.Bindings["K"]
 		name, extras = row.InPlaceFunction(op.Variant, key != nil && f.e.projected(key))
 	}
 	var vals []string
 	var copies []entryCopy
-	if len(args) > 0 && op.Arguments[0].Kind == check.Address && f.e.throughEntry(args[0]) {
-		outer := f.takeCopies()
-		recv := f.mutand(args[0], nil)
-		copies, f.copies = f.takeCopies(), outer
+	switch {
+	case inPlace:
+		vals = make([]string, 1, len(args))
+		vals[0], copies = f.consumed(args[0])
+		vals = append(vals, f.operands(args[1:])...)
+		for i, x := range args[1:] {
+			if op.Stores(i+1) && f.reads(x) && f.e.modes.Of(x) != check.Consume {
+				vals[i+1] = f.e.clone(f.e.p.TypeOf(x), vals[i+1])
+			}
+		}
+		f.settleShared(args[1:], vals[1:])
+	case len(args) > 0 && op.Arguments[0].Kind == check.Address && f.isPlace(args[0]) && selects(args[0]):
+		var recv string
+		recv, copies = f.written(args[0])
 		vals = append([]string{recv}, f.operands(args[1:])...)
-	} else {
+	default:
 		vals = f.operands(args)
 	}
 	for i, v := range vals {
+		if inPlace && i == 0 {
+			goArgs = append(goArgs, f.e.taken(f.e.p.TypeOf(args[0]), v))
+			continue
+		}
 		c := op.Arguments[i]
 		switch {
 		case row.Name == "r::report" && f.relayed[v] != "":
@@ -539,6 +571,9 @@ func (f *fn) builtin(op *check.Operation, at syntax.Expr, args []syntax.Expr, ke
 		default:
 			v = f.e.converted(c, v)
 		}
+		if collection(op.Input(i)) && c.Kind != check.Display {
+			v = f.elements(args[i], v)
+		}
 		goArgs = append(goArgs, v)
 	}
 	for _, x := range extras {
@@ -546,7 +581,11 @@ func (f *fn) builtin(op *check.Operation, at syntax.Expr, args []syntax.Expr, ke
 		case builtin.Projection:
 			goArgs = append(goArgs, f.e.projectFn(op.Bindings["K"]))
 		case builtin.Clone:
-			goArgs = append(goArgs, f.e.copier(op))
+			if inPlace && op.Stores(len(args)-1) {
+				goArgs = append(goArgs, "nil")
+			} else {
+				goArgs = append(goArgs, f.e.copier(op))
+			}
 		case builtin.Equal:
 			goArgs = append(goArgs, f.e.equalFn(op.Bindings["T"]))
 		case builtin.Less:
@@ -558,29 +597,133 @@ func (f *fn) builtin(op *check.Operation, at syntax.Expr, args []syntax.Expr, ke
 			panic(fmt.Sprintf("gen: unexpected extra parameter %d of %s", x, row.Name))
 		}
 	}
-	f.reread(copies)
+	f.owns(copies)
 	call := "rlr." + name + "(" + strings.Join(goArgs, ", ") + ")"
 	if f.e.unboxed(op) {
 		call = "rlr.BoxOption(" + call + ")"
 	}
+	extends := inPlace && row.Name == "append"
+	if extends {
+		call = vals[0] + ".Append(" + goArgs[1] + ", " + f.e.elementCopy(f.e.p.TypeOf(args[0])) + ")"
+	}
 	a := f.rlrCall(call, row, keep, f.e.p.Retained(at))
+	switch {
+	case extends:
+	case inPlace:
+		f.reuse(a, vals[0])
+	default:
+		f.wrap(a, row)
+	}
 	f.writeBack(copies)
 	return a
 }
 
-// throughEntry reports whether a place lies under a dictionary entry, which has no address in Go.
-func (e *emitter) throughEntry(x syntax.Expr) bool {
+// consumes reports whether an operand gives its storage to its receiver.
+func (f *fn) consumes(x syntax.Expr) bool {
+	if f.e.modes.Of(x) != check.Consume {
+		return false
+	}
+	return !isPlace(x) || f.isPlace(x) && f.e.stored(x)
+}
+
+// consumed returns the variable or place of a collection whose storage a built-in reuses.
+func (f *fn) consumed(x syntax.Expr) (string, []entryCopy) {
+	if isPlace(x) {
+		return f.written(x)
+	}
+	return f.temporary(f.expr(x)), nil
+}
+
+// moves reports whether an operand gives away storage that it reaches through an element, an entry, or a box.
+func (f *fn) moves(x syntax.Expr) bool {
+	return f.e.modes.Of(x) == check.Consume && f.isPlace(x) && (selects(x) || f.throughBox(x))
+}
+
+// moved returns the value of an operand that moves reports, after its path leaves the storage that other values share.
+func (f *fn) moved(x syntax.Expr) string {
+	place, copies := f.written(x)
+	f.owns(copies)
+	v := f.spillText(place)
+	f.writeBack(copies)
+	return v
+}
+
+// written returns the place of an operand that a built-in changes and the entry copies that the place needs.
+func (f *fn) written(x syntax.Expr) (string, []entryCopy) {
+	outer := f.takeCopies()
+	place, _ := f.rooted(true, func() string { return f.place(x, nil) })
+	copies := f.takeCopies()
+	f.copies = outer
+	return place, copies
+}
+
+// reuse gives the result of a built-in that reused the storage of a collection the count of that collection.
+func (f *fn) reuse(a attempt, v string) {
+	if len(a.results) == 0 {
+		return
+	}
+	a.results[0] = f.spillText(v + ".With(" + f.temporary(a.results[0]) + ")")
+}
+
+// wrap puts each result of a built-in that is a Go slice or a Go map in a collection.
+func (f *fn) wrap(a attempt, row *builtin.Row) {
+	for i, result := range a.results {
+		if t := row.Results[i]; collection(t) {
+			a.results[i] = constructor(t) + "(" + result + ")"
+			if isTemp(result) {
+				a.results[i] = f.spillText(a.results[i])
+			}
+		}
+	}
+}
+
+// constructor returns the Go function that makes the value of a collection type from its Go slice or Go map.
+func constructor(t syntax.Type) string {
+	if _, dict := t.(*syntax.Dict); dict {
+		return "rlr.NewDict"
+	}
+	return "rlr.NewArray"
+}
+
+// collection reports whether a type of a signature is an array or a dictionary.
+func collection(t syntax.Type) bool {
+	switch t.(type) {
+	case *syntax.Array, *syntax.Dict:
+		return true
+	}
+	return false
+}
+
+// selects reports whether a path selects an element or an entry.
+func selects(x syntax.Expr) bool {
 	for {
 		switch y := x.(type) {
 		case *syntax.FieldRead:
 			x = y.X
 		case *syntax.IndexRead:
-			if e.p.Operation(y).Bindings["K"] != nil {
-				return true
-			}
-			x = y.X
+			return true
 		default:
 			return false
+		}
+	}
+}
+
+// writes reports whether the Go text of a place gives a collection on its path a block of its own.
+func writes(place string) bool { return strings.Contains(place, ".Own(") }
+
+// stored reports whether every field that a path selects is a field of a struct of the program.
+func (e *emitter) stored(x syntax.Expr) bool {
+	for {
+		switch y := x.(type) {
+		case *syntax.FieldRead:
+			if e.structOf(e.p.TypeOf(y.X)) == nil {
+				return false
+			}
+			x = y.X
+		case *syntax.IndexRead:
+			x = y.X
+		default:
+			return true
 		}
 	}
 }
@@ -714,11 +857,25 @@ func (f *fn) slice(x *syntax.Slice, keep bool) attempt {
 			parts = append(parts, b)
 		}
 	}
-	vals := f.operands(parts)
+	inPlace := op.Row.InPlaceGo != "" && f.consumes(x.X)
+	var vals []string
+	var copies []entryCopy
+	var held, whole string
+	if inPlace {
+		held, copies = f.consumed(x.X)
+		vals = append([]string{f.e.taken(f.e.p.TypeOf(x.X), held)}, f.operands(parts[1:])...)
+		whole = items(held)
+	} else {
+		vals = f.operands(parts)
+		if collection(op.Input(0)) {
+			vals[0] = items(vals[0])
+		}
+		whole = vals[0]
+	}
 	for i := range vals {
 		vals[i] = f.e.converted(op.Arguments[i], vals[i])
 	}
-	lo, hi := "int64(0)", "int64(len("+vals[0]+"))"
+	lo, hi := "int64(0)", "int64(len("+whole+"))"
 	rest := vals[1:]
 	if x.Lo != nil {
 		lo, rest = rest[0], rest[1:]
@@ -728,13 +885,21 @@ func (f *fn) slice(x *syntax.Slice, keep bool) attempt {
 	}
 	args := []string{vals[0], lo, hi}
 	name, extras := op.Row.Function(op.Variant)
-	if op.Row.InPlaceGo != "" && f.e.modes.Of(x.X) == check.Consume {
+	if inPlace {
 		name, extras = op.Row.InPlaceFunction(op.Variant, false)
 	}
 	if slices.Contains(extras, builtin.Clone) {
 		args = append(args, f.e.cloneFn(op.Element()))
 	}
-	return f.rlrCall("rlr."+name+"("+strings.Join(args, ", ")+")", op.Row, keep, f.e.p.Retained(x))
+	f.owns(copies)
+	a := f.rlrCall("rlr."+name+"("+strings.Join(args, ", ")+")", op.Row, keep, f.e.p.Retained(x))
+	if inPlace {
+		f.reuse(a, held)
+	} else {
+		f.wrap(a, op.Row)
+	}
+	f.writeBack(copies)
+	return a
 }
 
 // format writes a formatted string through the rlr function of its row, with each slot as its display value.
@@ -797,6 +962,11 @@ func (f *fn) prim(x *syntax.Prim) string {
 		vals[i] = f.e.converted(op.Arguments[i], vals[i])
 	}
 	if op.Row.Go != "" {
+		for i := range vals {
+			if collection(op.Input(i)) {
+				vals[i] = items(vals[i])
+			}
+		}
 		call := "rlr." + op.Row.Go + "(" + strings.Join(vals, ", ") + ")"
 		switch x.Op {
 		case "<", ">", "<=", ">=":
@@ -918,18 +1088,18 @@ func (f *fn) dict(x *syntax.DictLit) string {
 	}
 	vals := f.values(xs, types)
 	m := f.temp()
-	f.line("%s := make(%s, %d)", m, f.e.goType(t), len(x.Entries))
+	f.line("%s := make(%s, %d)", m, f.e.mapType(t), len(x.Entries))
 	for i := 0; i < len(vals); i += 2 {
 		p := f.e.project(t.Key, vals[i])
-		f.line("%s[%s] = %s", m, p, f.e.stored(t, m, p, vals[i], vals[i+1]))
+		f.line("%s[%s] = %s", m, p, f.e.entryOf(t, m, p, vals[i], vals[i+1]))
 	}
-	return m
+	return "rlr.NewDict(" + m + ")"
 }
 
 var errorMembers = map[string]string{
-	"Error!.history": "rlr.History(%s)", "ErrorStep.typ": "%s.Type()", "ErrorStep.location": "%s.Location()",
-	"ErrorStep.fieldVals": "%s.FieldVals()", "ErrorType.module": "%s.Module", "ErrorType.name": "%s.Name",
-	"ErrorType.fields": "%s.Fields", "ErrorField.name": "%s.Name", "ErrorField.typeName": "%s.TypeName",
+	"Error!.history": "rlr.NewArray(rlr.History(%s))", "ErrorStep.typ": "%s.Type()", "ErrorStep.location": "%s.Location()",
+	"ErrorStep.fieldVals": "rlr.NewArray(%s.FieldVals())", "ErrorType.module": "%s.Module", "ErrorType.name": "%s.Name",
+	"ErrorType.fields": "rlr.NewArray(%s.Fields)", "ErrorField.name": "%s.Name", "ErrorField.typeName": "%s.TypeName",
 	"ErrorLocation.revision": "%s.Revision", "ErrorLocation.module": "%s.Module",
 	"ErrorLocation.typeName": "%s.TypeName", "ErrorLocation.function": "%s.Function",
 }
@@ -1047,6 +1217,14 @@ func (f *fn) spillText(v string) string {
 	return t
 }
 
+// temporary returns a Go expression that is a temporary as it is and stores any other in one.
+func (f *fn) temporary(v string) string {
+	if isTemp(v) {
+		return v
+	}
+	return f.spillText(v)
+}
+
 func isTemp(v string) bool {
 	if len(v) < 2 || v[0] != 't' {
 		return false
@@ -1057,21 +1235,41 @@ func isTemp(v string) bool {
 
 // copy returns an independent copy of a value that reads a place or a constant when the mode of the operand is a copy.
 func (f *fn) copy(x syntax.Expr, v string) string {
+	switch {
+	case !f.reads(x):
+		return v
+	case f.e.modes.Of(x) == check.Copy:
+		return f.e.clone(f.e.p.TypeOf(x), v)
+	case f.e.modes.Of(x) == check.Consume && ofSelf(x):
+		return f.e.passed(&moving, f.e.p.TypeOf(x), v)
+	}
+	return v
+}
+
+// ofSelf reports whether a place lies in the receiver, which a loop of a caller can hold.
+func ofSelf(x syntax.Expr) bool {
+	switch x := x.(type) {
+	case *syntax.Self:
+		return true
+	case *syntax.FieldRead:
+		return ofSelf(x.X)
+	case *syntax.IndexRead:
+		return ofSelf(x.X)
+	}
+	return false
+}
+
+// reads reports whether an expression reads a place or a constant, so that its value has another holder.
+func (f *fn) reads(x syntax.Expr) bool {
 	switch x := x.(type) {
 	case *syntax.Name:
-		if _, ok := f.local(x.Name); !ok && !f.e.p.Collection(x) {
-			return v
-		}
+		_, ok := f.local(x.Name)
+		return ok || f.e.p.Collection(x)
 	case *syntax.Self, *syntax.FieldRead, *syntax.IndexRead:
+		return true
 	case *syntax.Wait:
-		if _, sent := x.X.(*syntax.Send); sent {
-			return v
-		}
-	default:
-		return v
+		_, sent := x.X.(*syntax.Send)
+		return !sent
 	}
-	if f.e.modes.Of(x) != check.Copy {
-		return v
-	}
-	return f.e.clone(f.e.p.TypeOf(x), v)
+	return false
 }

@@ -513,17 +513,55 @@ func (l *lexer) slot(start int, quote byte, parts *[]Part) bool {
 				l.pos++
 				return true
 			}
-		case c == quote:
-			l.report(diagnostics.InterpolationUnterminated, open, l.pos, "the slot is not closed before the literal ends")
-			l.pos++
-			l.emit(Invalid, start, l.pos)
-			return false
+		case c == '"' || c == '`':
+			n := literalLen(l.src[l.pos:l.end], l.src[l.pos-1] == 'f')
+			if n == 0 && c == quote {
+				l.report(diagnostics.InterpolationUnterminated, open, l.pos, "the slot is not closed before the literal ends")
+				l.pos++
+				l.emit(Invalid, start, l.pos)
+				return false
+			}
+			l.pos += max(n, 1)
+			continue
 		}
 		l.pos++
 	}
 	l.report(diagnostics.InterpolationUnterminated, open, l.end, "the slot is not closed before the end of the file")
 	l.emit(Invalid, start, l.end)
 	return false
+}
+
+// literalLen returns the length of the string literal at the start of s, or 0 for a literal that does not close.
+func literalLen(s string, formatted bool) int {
+	quote := s[0]
+	depth := 0
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case depth > 0 && (c == '"' || c == '`'):
+			n := literalLen(s[i:], s[i-1] == 'f')
+			if n == 0 {
+				return 0
+			}
+			i += n - 1
+		case depth > 0 && c == '}':
+			depth--
+		case formatted && c == '{':
+			if depth == 0 && i+1 < len(s) && s[i+1] == '{' {
+				i++
+				continue
+			}
+			depth++
+		case depth > 0:
+		case c == quote:
+			return i + 1
+		case quote == '"' && c == '\\':
+			i++
+		case quote == '"' && c == '\n':
+			return 0
+		}
+	}
+	return 0
 }
 
 // decodeEscape decodes the escape at the start of s and returns its value, the length of its text, and a fault message.

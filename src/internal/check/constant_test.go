@@ -250,6 +250,7 @@ func TestEvaluatorMatchesConstantTable(t *testing.T) {
 		`sample() -> Byte[] { return Byte[].fromString(TEXT) }`,
 		`sample() -> Decimal { return Decimal.fromInt(WHOLE) }`,
 		`sample() -> Decimal { return Decimal.fromFloat(REAL) }`,
+		`sample() -> Decimal { return Decimal.fromString(TEXT) }`,
 		`sample() -> UUId { return UUId.fromString(TEXT) }`,
 		`sample() -> DateTime { return DateTime.fromUnix(WHOLE) }`,
 		`sample() -> DateTime { return DateTime.fromUnix(WHOLE, WHOLE) }`,

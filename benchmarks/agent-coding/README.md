@@ -367,4 +367,4 @@ done
 | Report | Run |
 |---|---|
 | [agent-coding-2026-11-15.md](reports/agent-coding-2026-11-15.md) | Ritchie on 2026-11-15, and Go, Rust, and TypeScript on 2026-11-12, with Haiku, Sonnet, and Opus agents |
-| [agent-coding-2026-12-23.md](reports/agent-coding-2026-12-23.md) | Ritchie and the Rust and TypeScript orders programs on 2026-12-23, and the other Go, Rust, and TypeScript figures on 2026-11-12, with Haiku, Sonnet, and Opus agents |
+| [agent-coding-2026-12-26.md](reports/agent-coding-2026-12-26.md) | Ritchie programs written on 2026-12-23 and timed on 2026-12-26, and Go, Rust, and TypeScript on 2026-11-12, with Haiku, Sonnet, and Opus agents |
