@@ -14,6 +14,7 @@ Pathologist := String
 Int MAX_TESTS = 12
 Duration KEEP_SPECIMEN = 7d
 Duration CALL_WITHIN = 15m      // a critical result is telephoned within this time
+Duration SEND_AGAIN = 1h        // the wait before a rejected charge or research record is sent again
 
 Lab~> {
     // Every test on a tube has its last review.
@@ -44,6 +45,16 @@ Lab~> {
         TestCode code
     }
     Discard { $Tube# #tube }
+    // Billing did not accept the charge of a final result.
+    Unbilled {
+        $Request# #request
+        TestCode code
+    }
+    // Monitoring did not accept a final result for the research record.
+    Unrecorded {
+        $Request# #request
+        TestCode code
+    }
 }
 
 TestCount! { Int tests }
@@ -135,8 +146,6 @@ $Release {
     $Request# request
     TestCode code
     String text
-    Bool settled            // billed, or not billable
 }
 
-$Release.settle() { self.settled = true }
 $Release.text() -> String { return self.text }

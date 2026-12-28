@@ -1,0 +1,56 @@
+// greetings.ri, the program on the home page of https://ritchie.dev/
+// Run it with: ritchie run greetings.ri
+// Users are kept in greetings.db, so a second run finds them registered.
+
+// A type of its own for email addresses, distinct from other strings.
+Email := String
+
+// An entity: a stored user. No two users have the same email.
+$User {
+  String name;  unique Email email
+}
+
+// Fields are private to the entity, so other code reads the name through this.
+$User.name() -> String { return self.name }
+
+// A service. It has no state of its own.
+@Service {}
+
+// A stream of events. `#` indicates the event ordering key.
+Events~> { Joined { $User #user, String name, Email email } }
+
+// A row of the view: number of users for every unique name.
+%View {
+  String name; Int total
+}
+
+$User.register(String name, Email email) -> $User {
+  $User u = create $User { name, email }
+  Events~>Joined { u.id, name, email }
+  return u
+}
+
+@Service.consume(Joined e) <~ Events {
+  print(f"Sending mail to {e.name} <{e.email}>")
+}
+@Service.hello(String name, Email email) -> String {
+  $User.register(name, email) handle Duplicate! => \
+    return f"Hello registered user {$User[email: email].name()}"
+  return f"Hello new user {name}"
+}
+
+%View.userStats() {
+  from $User u
+  group by u.name
+  select { name: u.name, total: count(u) }
+  sort total desc
+}
+
+// The program starts here.
+main() {
+  print(@Service.hello("Ada", "ada@example.com"))
+  print(@Service.hello("Ada", "ada@example.com"))
+  print(@Service.hello("Ada", "a.l@example.com"))
+  print(@Service.hello("Zoe", "zoe@example.com"))
+  print(%View.userStats())
+}

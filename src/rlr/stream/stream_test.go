@@ -16,6 +16,23 @@ import (
 	"ritchie.dev/rlr/store"
 )
 
+// file returns the path of a new database file, or an empty path for a runtime that has no database.
+func file(t *testing.T) string {
+	if rlr.Ephemeral {
+		return ""
+	}
+	return filepath.Join(t.TempDir(), "program.db")
+}
+
+// reopened returns the path of a new database file for a test that opens it twice, and skips the test without a database.
+func reopened(t *testing.T) string {
+	t.Helper()
+	if rlr.Ephemeral {
+		t.Skip("reads the data of an earlier store")
+	}
+	return file(t)
+}
+
 // open opens the store at a path and its event log.
 func open(t *testing.T, path string) (*store.Store, *Log) {
 	t.Helper()
@@ -61,7 +78,7 @@ func (s *seen) list() []string {
 }
 
 func TestConsumerGetsEventsOnceInOrder(t *testing.T) {
-	_, l := open(t, filepath.Join(t.TempDir(), "a.db"))
+	_, l := open(t, file(t))
 	var all, placed seen
 	if err := l.Consume("all", "orders", "", func(e store.Event) (string, bool) { all.record(e); return "", false }); err != nil {
 		t.Fatal(err)
@@ -98,7 +115,7 @@ func TestConsumerGetsEventsOnceInOrder(t *testing.T) {
 }
 
 func TestConsumerRestartResumesNewStartsAtEnd(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "b.db")
+	path := reopened(t)
 	st, l := open(t, path)
 	var first seen
 	if err := l.Consume("old", "orders", "", func(e store.Event) (string, bool) { first.record(e); return "", false }); err != nil {
@@ -134,7 +151,7 @@ func TestConsumerRestartResumesNewStartsAtEnd(t *testing.T) {
 }
 
 func TestRejectAbandonSettleAndAdvance(t *testing.T) {
-	st, l := open(t, filepath.Join(t.TempDir(), "c.db"))
+	st, l := open(t, file(t))
 	var good seen
 	attempted := map[int64]int{}
 	var mu sync.Mutex
@@ -185,7 +202,7 @@ func keyed(t *testing.T, l *Log, key string, n int) {
 }
 
 func TestKeyEventsActivateInOrderOneByOne(t *testing.T) {
-	_, l := open(t, filepath.Join(t.TempDir(), "k.db"))
+	_, l := open(t, file(t))
 	l.Window = 16
 	const each = 30
 	keys := []string{"", "k1", "k2", "k3", "k4", "k5"}
@@ -249,7 +266,7 @@ func TestKeyEventsActivateInOrderOneByOne(t *testing.T) {
 }
 
 func TestFullQuarantineDropsEvent(t *testing.T) {
-	st, l := open(t, filepath.Join(t.TempDir(), "q.db"))
+	st, l := open(t, file(t))
 	l.Quarantine = 2
 	if err := l.Consume("c", "orders", "", func(store.Event) (string, bool) { return "Bad!", false }); err != nil {
 		t.Fatal(err)
@@ -268,7 +285,7 @@ func TestFullQuarantineDropsEvent(t *testing.T) {
 }
 
 func TestInterruptedActivationIsAbandonedAfterRestart(t *testing.T) {
-	st, l := open(t, filepath.Join(t.TempDir(), "r.db"))
+	st, l := open(t, file(t))
 	began, settled, hold := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	if err := l.Consume("c", "orders", "", func(e store.Event) (string, bool) {
 		if e.Key == "a" {
@@ -318,7 +335,7 @@ func TestInterruptedActivationIsAbandonedAfterRestart(t *testing.T) {
 }
 
 func TestRewindReactivatesRetainedEvents(t *testing.T) {
-	_, l := open(t, filepath.Join(t.TempDir(), "w.db"))
+	_, l := open(t, file(t))
 	ctx := context.Background()
 	var got seen
 	release := make(chan struct{})
@@ -346,7 +363,7 @@ func TestRewindReactivatesRetainedEvents(t *testing.T) {
 }
 
 func TestRetentionTrimsAndReportsGap(t *testing.T) {
-	_, l := open(t, filepath.Join(t.TempDir(), "g.db"))
+	_, l := open(t, file(t))
 	l.Retention, l.Window = 2, 1
 	var got seen
 	started, release := make(chan struct{}, 8), make(chan struct{})
@@ -381,7 +398,7 @@ func TestRetentionTrimsAndReportsGap(t *testing.T) {
 }
 
 func TestRetentionKeepsReadEvents(t *testing.T) {
-	st, l := open(t, filepath.Join(t.TempDir(), "h.db"))
+	st, l := open(t, file(t))
 	hold := make(chan struct{})
 	t.Cleanup(func() { close(hold) })
 	if err := l.Consume("c", "orders", "", func(store.Event) (string, bool) { <-hold; return "", false }); err != nil {
@@ -426,7 +443,7 @@ func TestRetentionKeepsReadEvents(t *testing.T) {
 }
 
 func TestActivationHostFaultAdvances(t *testing.T) {
-	st, l := open(t, filepath.Join(t.TempDir(), "p.db"))
+	st, l := open(t, file(t))
 	var got seen
 	if err := l.Consume("c", "orders", "", func(e store.Event) (string, bool) {
 		if e.Key == "bad" {
@@ -505,7 +522,7 @@ func accepted(t *testing.T, st *store.Store) []string {
 
 func TestTimerFiresOnceWhenDue(t *testing.T) {
 	clock := install(t)
-	st, l := open(t, filepath.Join(t.TempDir(), "db"))
+	st, l := open(t, file(t))
 	later(t, l, 1, "a", time.Hour)
 	l.Settle()
 	if got := accepted(t, st); len(got) != 0 {
@@ -523,7 +540,7 @@ func TestTimerFiresOnceWhenDue(t *testing.T) {
 
 func TestTimerDueWhileClosedFiresOnOpen(t *testing.T) {
 	clock := install(t)
-	path := filepath.Join(t.TempDir(), "db")
+	path := reopened(t)
 	st, err := store.Open(path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -544,7 +561,7 @@ func TestTimerDueWhileClosedFiresOnOpen(t *testing.T) {
 
 func TestCancelWithdrawsKeyTimers(t *testing.T) {
 	clock := install(t)
-	st, l := open(t, filepath.Join(t.TempDir(), "db"))
+	st, l := open(t, file(t))
 	later(t, l, 1, "a", time.Hour)
 	later(t, l, 2, "b", time.Hour)
 	later(t, l, 3, "a", 2*time.Hour)
@@ -561,7 +578,7 @@ func TestCancelWithdrawsKeyTimers(t *testing.T) {
 
 func TestSimultaneousTimersFireInOrder(t *testing.T) {
 	clock := install(t)
-	st, l := open(t, filepath.Join(t.TempDir(), "db"))
+	st, l := open(t, file(t))
 	var want []string
 	for n := range 300 {
 		later(t, l, n, fmt.Sprint(n%7), time.Minute)
@@ -576,7 +593,7 @@ func TestSimultaneousTimersFireInOrder(t *testing.T) {
 
 func TestCancelVersusFireOneWins(t *testing.T) {
 	clock := install(t)
-	st, l := open(t, filepath.Join(t.TempDir(), "db"))
+	st, l := open(t, file(t))
 	const timers = 200
 	for n := range timers {
 		later(t, l, n, fmt.Sprint(n), time.Minute)
@@ -616,7 +633,7 @@ func recurring(t *testing.T, l *Log, n int, key string, every time.Duration) {
 
 func TestRecurringTimerFiresPerPeriod(t *testing.T) {
 	clock := install(t)
-	st, l := open(t, filepath.Join(t.TempDir(), "db"))
+	st, l := open(t, file(t))
 	recurring(t, l, 7, "a", time.Hour)
 	l.Settle()
 	if got := accepted(t, st); len(got) != 0 {
@@ -642,7 +659,7 @@ func TestRecurringTimerFiresPerPeriod(t *testing.T) {
 
 func TestClosedPeriodsProduceOneEvent(t *testing.T) {
 	clock := install(t)
-	path := filepath.Join(t.TempDir(), "db")
+	path := reopened(t)
 	st, err := store.Open(path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -673,7 +690,7 @@ func TestClosedPeriodsProduceOneEvent(t *testing.T) {
 }
 
 func TestUnknownOutcomeLosesNoEvent(t *testing.T) {
-	st, l := open(t, filepath.Join(t.TempDir(), "unknown.db"))
+	st, l := open(t, file(t))
 	got := make(chan string, 4)
 	if err := l.Consume("all", "orders", "", func(e store.Event) (string, bool) { got <- e.Payload; return "", false }); err != nil {
 		t.Fatal(err)

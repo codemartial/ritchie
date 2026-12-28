@@ -7,15 +7,69 @@ Inventory~> {
     OutOfStock { Int order }
 }
 
-$Stock { unique String item, Int quantity }
+// `held` has the quantity of each order in progress.
+$Stock {
+    unique String item
+    Int quantity
+    [Int: Int] held = [:]
+}
 
-// The event commits with the change of quantity.
-$Stock.reserve(orders::Orders~>Placed e) {
-    if self.quantity < e.quantity {
+// A repeated call for one order holds its stock once.
+$Stock.hold(Int order, Int quantity) -> Bool {
+    if has(self.held, order) {
+        return true
+    }
+    if self.quantity < quantity {
+        return false
+    }
+    self.quantity -= quantity
+    self.held[order] = quantity
+    return true
+}
+
+$Stock.release(Int order) {
+    if has(self.held, order) {
+        self.quantity += self.held[order]
+        self.held = remove(self.held, order)
+    }
+}
+
+$Stock.ship(Int order) {
+    if has(self.held, order) {
+        self.held = remove(self.held, order)
+    }
+}
+
+$Stock.quantity() -> Int {
+    return self.quantity
+}
+
+Decision { OPEN, RESERVED, REFUSED }
+
+$Reservation {
+    unique Int order
+    String item
+    Decision decision = Decision.OPEN
+}
+
+$Reservation.isOpen() -> Bool {
+    return self.decision == Decision.OPEN
+}
+
+// The first decision stands. A repeated call
+// publishes it again.
+$Reservation.decide(
+    Bool held,
+    orders::Orders~>Placed e
+) {
+    if self.decision == Decision.OPEN {
+        self.decision = held \
+            ? Decision.RESERVED : Decision.REFUSED
+    }
+    if self.decision == Decision.REFUSED {
         Inventory~>OutOfStock { order: e.order }
         return
     }
-    self.quantity -= e.quantity
     Inventory~>Reserved {
         order: e.order,
         customer: e.customer,
@@ -23,26 +77,8 @@ $Stock.reserve(orders::Orders~>Placed e) {
     }
 }
 
-$Stock.restock(Int quantity) {
-    self.quantity += quantity
-}
-
-$Stock.quantity() -> Int {
-    return self.quantity
-}
-
-$Reservation {
-    unique Int order
-    String item
-    Int quantity
-}
-
 $Reservation.item() -> String {
     return self.item
-}
-
-$Reservation.quantity() -> Int {
-    return self.quantity
 }
 
 @Inventory {}
@@ -55,26 +91,28 @@ $Reservation.quantity() -> Int {
 }
 
 @Inventory.reserve(Placed e) <~ orders::Orders {
-    $Stock s = $Stock[item: e.item] handle {
-        NotFound! => {
-            Inventory~>OutOfStock {
-                order: e.order
-            }
-            return
+    $Reservation r = $Reservation[order: e.order] \
+        else create $Reservation { item: e.item }
+    Bool held = false
+    if r.isOpen() {
+        held = $Stock[item: e.item] \
+            .hold(e.order, e.quantity) handle {
+            NotFound! => false
         }
     }
-    // The reservation precedes Reserved.
-    create $Reservation {
-        order: e.order,
-        item: e.item,
-        quantity: e.quantity
-    }
-    s.reserve(e)
+    r.decide(held, e)
 }
 
+// Returns the stock of an order to the shelf.
 @Inventory.release(Int order) {
     $Reservation r = $Reservation[order: order]
-    $Stock[item: r.item()].restock(r.quantity())
+    $Stock[item: r.item()].release(order)
+}
+
+// The stock of a shipped order has left the shop.
+@Inventory.ship(Int order) {
+    $Reservation r = $Reservation[order: order]
+    $Stock[item: r.item()].ship(order)
 }
 
 @Inventory.available(String item) -> Int {

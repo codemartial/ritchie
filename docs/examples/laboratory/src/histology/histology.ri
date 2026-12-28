@@ -130,6 +130,7 @@ $Case {
     Bool received = false
     DateTime receivedAt
     Work work
+    Bool delivered = false      // the clinic has the report
 }
 
 $Case.clinic() -> $Clinic# { return self.clinic }
@@ -181,6 +182,9 @@ $Case.signOut(Pathologist pathologist, String diagnosis) {
     Unit~>Reported { item: self.id }
 }
 
+$Case.deliver() { self.delivered = true }
+$Case.reported() -> Bool { return self.delivered }
+
 $Case.status() -> CaseStatus {
     return CaseStatus { ref: self.ref, patient: self.patient, specimen: self.specimen, received: self.received, work: self.work }
 }
@@ -199,6 +203,7 @@ CaseStatus.text() -> String {
     return f"CASE {self.ref} patient {self.patient} ({self.specimen}): {state}"
 }
 
+// The report that the clinic receives. A case that is signed out does not change.
 $Case.report(String clinic) -> String {
     Work w = self.work
     String text = w.text()
@@ -206,16 +211,10 @@ $Case.report(String clinic) -> String {
     return f"HISTOLOGY REPORT {self.ref} patient {self.patient} for {clinic}: {self.specimen}: {w.diagnosis} [{text}] ({by})"
 }
 
-// The report delivered to the clinic.
-$ClinicReport {
-    unique $Case# item
-    CaseRef ref             // for the order of the reports
-    $Clinic# clinic
-    String text
-    Bool settled = false    // billed
+Duration BILL_AGAIN = 1h     // the wait before a rejected charge is sent again
+
+Unit~> {
+    Reported { $Case# #item }
+    // Billing did not accept the charge of a reported case.
+    Unbilled { $Case# #item }
 }
-
-$ClinicReport.settle() { self.settled = true }
-$ClinicReport.text() -> String { return self.text }
-
-Unit~> { Reported { $Case# #item } }

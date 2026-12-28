@@ -60,12 +60,12 @@ it; the table at the end states which parts its runtime provides.
 | Stream, publication, ordering context | `~>`, event key | yes |
 | Activation, consumer position, quarantine, replay | consumer `<~`, `rewind` | yes; a failed or interrupted event goes to the quarantine and is not attempted again |
 | CDC stream | `$T~>` | yes |
-| Collection | projection with `from`/`select`, queries `%` | yes; views are declared in the program |
+| Collection | view with `from`/`select`, queries `%` | yes; views are declared in the program |
 | Messaging | `->` | delivery yes; durable custody no (lost on process end) |
 | Identity, derived identity, dedup | `unique` fields, get-or-create, state checks in entity methods | no; the program's own code |
 | Deadline and budget | 2 s per request and per service call that `main` issues, or the `budget` of a route; a nested call ends before its caller; `Cancelled!`, `Unmodified!`, `Unverified!` | budgets and their errors yes |
 | Three outcomes | catalog errors; `Unverified!` is unknown | classification yes; handling no |
-| C2 across modules | `::` exposes methods, services, streams, projections only | yes, by the compiler |
+| C2 across modules | `::` exposes methods, services, streams, views only | yes, by the compiler |
 | Partition, sharding, placement | one process, one SQLite file | not applicable to one process |
 
 Outside the build: admission control and rate limits, caller identity,

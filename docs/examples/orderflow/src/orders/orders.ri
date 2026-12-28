@@ -10,6 +10,17 @@ Orders~> {
 
 Invalid! { Int order }
 
+UnknownItem! { String item }
+
+// A different order has the number.
+NumberTaken! { Int order }
+
+$Product { unique String item, Decimal price }
+
+$Product.price() -> Decimal {
+    return self.price
+}
+
 $Order {
     unique Int number
     String customer
@@ -26,20 +37,34 @@ $Order.place(
     Int quantity,
     Decimal total
 ) {
-    create $Order {
+    $Order o = create $Order {
         number: number,
         customer: customer,
         item: item,
         quantity: quantity,
         total: total
     }
+    o.announce()
+}
+
+$Order.announce() {
     Orders~>Placed {
-        order: number,
-        customer: customer,
-        item: item,
-        quantity: quantity,
-        total: total
+        order: self.number,
+        customer: self.customer,
+        item: self.item,
+        quantity: self.quantity,
+        total: self.total
     }
+}
+
+$Order.matches(
+    String customer,
+    String item,
+    Int quantity
+) -> Bool {
+    return (self.customer == customer
+        and self.item == item
+        and self.quantity == quantity)
 }
 
 // Other modules query orders through this view.
@@ -54,20 +79,41 @@ $Order.place(
 
 @Orders {}
 
+// The first call for an item sets its price.
+@Orders.offer(String item, Decimal price) {
+    $Product[item: item] \
+        else create $Product { price: price }
+}
+
 @Orders.place(
     Int number,
     String customer,
     String item,
-    Int quantity,
-    Decimal total
-) -> none | Invalid! {
-    if quantity < 1 or total < 0.00 {
+    Int quantity
+) -> none | Invalid! | UnknownItem! | NumberTaken! {
+    if quantity < 1 {
         return Invalid! { order: number }
     }
-    // Placing a number again changes nothing.
+    $Product p = $Product[item: item] handle {
+        NotFound! => return UnknownItem! { item: item }
+    }
+    Decimal total = \
+        p.price() * Decimal.fromInt(quantity)
     $Order.place(
         number, customer, item, quantity, total
     ) handle {
-        Duplicate! => return
+        Duplicate! => {
+            // The same order again changes nothing.
+            $Order o = $Order[number: number]
+            if o.matches(customer, item, quantity) {
+                return
+            }
+            return NumberTaken! { order: number }
+        }
     }
+}
+
+// Publishes Placed again for an interrupted order.
+@Orders.resend(Int number) {
+    $Order[number: number].announce()
 }

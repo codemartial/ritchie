@@ -61,10 +61,10 @@ func ListenAddress(args []string) (address string, given bool) {
 	return address, given
 }
 
-// DataPath returns the path of the database file of a program.
+// DataPath returns the path of the database file of a program, or an empty path for a program that keeps its data in memory.
 func DataPath(program string) string {
 	path := ""
-	if program != "" && program != "-" {
+	if !Ephemeral && program != "" && program != "-" {
 		path = program + ".db"
 	}
 	for _, a := range os.Args[1:] {

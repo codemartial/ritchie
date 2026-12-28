@@ -70,8 +70,16 @@ func TestKeyLookupReplacesOlderCopy(t *testing.T) {
 	}
 }
 
+// file returns the path of a new database file, or an empty path for a runtime that has no database.
+func file(t *testing.T) string {
+	if rlr.Ephemeral {
+		return ""
+	}
+	return filepath.Join(t.TempDir(), "program.db")
+}
+
 func TestKeyLookupAgreesWithCopyDuringCommits(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "lookup.db"), nil)
+	st, err := store.Open(file(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +110,11 @@ func TestKeyLookupAgreesWithCopyDuringCommits(t *testing.T) {
 		}
 	}()
 	ctx := context.Background()
-	for range 3000 {
+	rounds := 3000
+	if rlr.Ephemeral {
+		rounds = 200
+	}
+	for range rounds {
 		key, err := rlr.Key(typ.lay.keys[0], `"y"`)
 		if err != nil {
 			t.Fatal(err)

@@ -7,9 +7,10 @@
 #
 # The program runs its own scenario first, so the script waits until order 5,
 # whose customer has no account, has failed its payment. It then
-# sends one deposit twice, which executes twice, sends a negative deposit, places an
-# order, places an order that is not valid and an order for more stock than exists,
-# waits for the final states, and reads the queries.
+# sends one deposit twice, which executes twice, sends a negative deposit, places one
+# order twice, which executes once, places a different order with its number, an order
+# that is not valid, an order for an unknown item, and an order for more stock than
+# exists, waits for the final states, and reads the queries.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 if [ -z "${BASE:-}" ]; then
@@ -48,9 +49,12 @@ echo "deposit bob 20.00: $(send /billing/Billing/deposit '{"customer":"bob","amo
 echo "the same deposit again: $(send /billing/Billing/deposit '{"customer":"bob","amount":20.00}')"
 echo "deposit bob -20.00: $(send /billing/Billing/deposit '{"customer":"bob","amount":-20.00}')"
 echo "deposit for eve: $(send /billing/Billing/deposit '{"customer":"eve","amount":1.00}')"
-echo "place order 7: $(send /orders/Orders/place '{"number":7,"customer":"bob","item":"widget","quantity":1,"total":15.00}')"
-echo "place order 8 without a quantity: $(send /orders/Orders/place '{"number":8,"customer":"ada","item":"widget","quantity":0,"total":15.00}')"
-echo "place order 9 for five gadgets: $(send /orders/Orders/place '{"number":9,"customer":"ada","item":"gadget","quantity":5,"total":25.00}')"
+echo "place order 7: $(send /orders/Orders/place '{"number":7,"customer":"bob","item":"widget","quantity":1}')"
+echo "the same order again: $(send /orders/Orders/place '{"number":7,"customer":"bob","item":"widget","quantity":1}')"
+echo "a different order 7: $(send /orders/Orders/place '{"number":7,"customer":"ada","item":"widget","quantity":1}')"
+echo "place order 8 without a quantity: $(send /orders/Orders/place '{"number":8,"customer":"ada","item":"widget","quantity":0}')"
+echo "place order 11 for a gizmo: $(send /orders/Orders/place '{"number":11,"customer":"ada","item":"gizmo","quantity":1}')"
+echo "place order 9 for five gadgets: $(send /orders/Orders/place '{"number":9,"customer":"ada","item":"gadget","quantity":5}')"
 echo "place order 10 with a malformed body: $(send /orders/Orders/place '{"number":"ten"}')"
 await 7 SHIPPED
 await 9 REJECTED_STOCK

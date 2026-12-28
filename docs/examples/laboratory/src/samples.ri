@@ -56,6 +56,14 @@ $Samples.collect(Label label, Kind kind, VolumeUL volume) -> Line[] {
     return taken
 }
 
+// Whether an order for the test still has work to do. A test that waits for a
+// tube has none.
+$Samples.lacks(TestCode code) -> Bool {
+    if self.complete { return not contains(self.asked, code) }
+    for l in self.waiting { if l.code == code { return false } }
+    return true
+}
+
 // Whether the clinician may still add a test.
 $Samples.mayAdd(Int number, TestCode code) {
     if self.complete { return Closed! { number: number } }

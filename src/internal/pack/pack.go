@@ -71,11 +71,22 @@ func executable(name string) string {
 type Source struct {
 	paths []string
 	data  [][]byte
+	tags  string
 }
 
-// ReadSource reads the runtime source in the src directory of a compiler source tree.
-func ReadSource(root string) (*Source, error) {
-	s := &Source{}
+const ephemeralTag = "ephemeral"
+
+// Tags returns the build tags of a runtime that keeps the data of a program in memory, or of one with a database.
+func Tags(ephemeral bool) string {
+	if ephemeral {
+		return ephemeralTag
+	}
+	return ""
+}
+
+// ReadSource reads the runtime source in the src directory of a compiler source tree, which compiles with the build tags.
+func ReadSource(root, tags string) (*Source, error) {
+	s := &Source{tags: tags}
 	add := func(path string) error {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
 		s.paths, s.data = append(s.paths, path), append(s.data, data)
@@ -95,10 +106,10 @@ func ReadSource(root string) (*Source, error) {
 	return s, errors.Join(add("go.mod"), add("go.sum"))
 }
 
-// Digest returns the SHA-256 digest of the paths and contents of the source and of the experiment that builds it.
+// Digest returns the SHA-256 digest of the paths and contents of the source and of the experiment and the tags that build it.
 func (s *Source) Digest() string {
 	sum := sha256.New()
-	fmt.Fprintln(sum, Experiment)
+	fmt.Fprintln(sum, Experiment, s.tags)
 	for i, path := range s.paths {
 		fmt.Fprintf(sum, "%s %d\n", path, len(s.data[i]))
 		sum.Write(s.data[i])
@@ -137,11 +148,11 @@ func (s *Source) imports() []byte {
 
 const Experiment = "GOEXPERIMENT=simd"
 
-// Command returns a go command that runs in the tree of a generated program without the settings of the user.
-func Command(tree string, args ...string) *exec.Cmd {
+// Command returns a go command that runs in the tree of a generated program with the tags of the source and without the settings of the user.
+func (s *Source) Command(tree string, args ...string) *exec.Cmd {
 	cmd := exec.Command("go", args...)
 	cmd.Dir = tree
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOPROXY=off", "CGO_ENABLED=0", Experiment)
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-tags="+s.tags, "GOPROXY=off", "CGO_ENABLED=0", Experiment)
 	return cmd
 }
 
@@ -162,7 +173,7 @@ func Build(s *Source, out string) error {
 	if err := os.WriteFile(filepath.Join(tree, "main.go"), s.imports(), 0o644); err != nil {
 		return err
 	}
-	env, err := goTool(tree, "env", "GOOS", "GOARCH", "GOTOOLDIR")
+	env, err := s.goTool(tree, "env", "GOOS", "GOARCH", "GOTOOLDIR")
 	if err != nil {
 		return err
 	}
@@ -184,10 +195,10 @@ func Build(s *Source, out string) error {
 		return fmt.Errorf("compile -V=full: %w", err)
 	}
 	p.Compiler = strings.TrimSpace(string(version))
-	if err := archives(tree, out); err != nil {
+	if err := s.archives(tree, out); err != nil {
 		return err
 	}
-	plan, err := goTool(tree, "build", "-n", "-a", "-trimpath", "-gcflags=all=-dwarf=false", "-ldflags=-s -w", "-o", "program", ".")
+	plan, err := s.goTool(tree, "build", "-n", "-a", "-trimpath", "-gcflags=all=-dwarf=false", "-ldflags=-s -w", "-o", "program", ".")
 	if err != nil {
 		return err
 	}
@@ -202,8 +213,8 @@ func Build(s *Source, out string) error {
 }
 
 // goTool runs the go command in a tree and returns everything it prints.
-func goTool(tree string, args ...string) (string, error) {
-	out, err := Command(tree, args...).CombinedOutput()
+func (s *Source) goTool(tree string, args ...string) (string, error) {
+	out, err := s.Command(tree, args...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("go %s: %w\n%s", args[0], err, bytes.TrimSpace(out))
 	}
@@ -211,8 +222,8 @@ func goTool(tree string, args ...string) (string, error) {
 }
 
 // archives compiles every package that the main package of the tree imports and copies each archive into the pack.
-func archives(tree, out string) error {
-	list, err := goTool(tree, "list", "-trimpath", "-gcflags=all=-dwarf=false", "-export", "-deps", "-f", `{{if and .Export (ne .Name "main")}}{{.ImportPath}} {{.Export}}{{end}}`, ".")
+func (s *Source) archives(tree, out string) error {
+	list, err := s.goTool(tree, "list", "-trimpath", "-gcflags=all=-dwarf=false", "-export", "-deps", "-f", `{{if and .Export (ne .Name "main")}}{{.ImportPath}} {{.Export}}{{end}}`, ".")
 	if err != nil {
 		return err
 	}

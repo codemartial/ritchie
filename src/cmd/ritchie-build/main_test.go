@@ -1,5 +1,5 @@
 // This file checks an installed compiler: its builds without the go command, its error
-// for an unusable runtime, and its builds after an edit.
+// for an unusable runtime, its builds after an edit, and the build without a database.
 package main
 
 import (
@@ -11,12 +11,15 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"ritchie.dev/internal/pack"
 )
 
 const (
 	plainProgram   = "main() {\n\tprint(1 + 1)\n}\n"
 	serviceProgram = "@Greeter {}\n\n@Greeter.hi(String s) -> String {\n\treturn f\"hello {s}\"\n}\n\nmain() {\n\tprint(@Greeter.hi(\"x\"))\n}\n"
 	failingProgram = "half(Int n) -> Int {\n\treturn 10 / n\n}\n\nmain() {\n\tprint(half(0))\n}\n"
+	entityProgram  = "$Note { unique String title }\n\n$Note.text() -> String {\n\treturn self.title\n}\n\nmain() {\n\tcreate $Note { title: \"milk\" }\n\tprint($Note[title: \"milk\"].text())\n}\n"
 	mainModule     = "main() {\n\tprint(z::Tag.label(1))\n}\n"
 )
 
@@ -34,7 +37,7 @@ func TestMain(m *testing.M) {
 		}
 		if err == nil {
 			defer os.RemoveAll(prefix)
-			err = install(prefix)
+			err = install(prefix, "")
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -194,5 +197,31 @@ func TestCollectionsReturnNullableRecursiveStructs(t *testing.T) {
 				t.Errorf("got %q with status %d, want %q with status 0", got, status, want)
 			}
 		})
+	}
+}
+
+func TestEphemeralInstallHoldsNoDatabase(t *testing.T) {
+	installed(t)
+	own := t.TempDir()
+	if err := install(own, pack.Tags(true)); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(own, "bin", "ritchie")
+	for _, path := range []string{exe, filepath.Join(own, "lib", "ritchie", "importcfg")} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "modernc.org") {
+			t.Errorf("%s mentions the packages of the database", path)
+		}
+	}
+	cache := t.TempDir()
+	if got, status := invoke(t, exe, entityProgram, cache, t.TempDir()); got != "milk\n" || status != 0 {
+		t.Errorf("got %q with status %d, want %q with status 0", got, status, "milk\n")
+	}
+	got, status := invoke(t, exe, entityProgram, cache, t.TempDir(), "--data=notes.db")
+	if status == 0 || !strings.Contains(got, "keeps data in memory only") {
+		t.Errorf("with a database file got %q with status %d, want the error of a runtime without one", got, status)
 	}
 }

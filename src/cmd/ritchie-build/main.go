@@ -15,19 +15,20 @@ import (
 
 func main() {
 	prefix := flag.String("prefix", "", "the directory that receives bin/ and lib/ritchie/")
+	ephemeral := flag.Bool("ephemeral", false, "build a runtime that keeps the data of a program in memory and holds no database")
 	flag.Parse()
 	if *prefix == "" || flag.NArg() > 0 {
-		fmt.Fprintln(os.Stderr, "usage: go run ./cmd/ritchie-build --prefix DIR")
+		fmt.Fprintln(os.Stderr, "usage: go run ./cmd/ritchie-build [--ephemeral] --prefix DIR")
 		os.Exit(2)
 	}
-	if err := install(*prefix); err != nil {
+	if err := install(*prefix, pack.Tags(*ephemeral)); err != nil {
 		fmt.Fprintf(os.Stderr, "ritchie-build: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-// install builds the runtime pack and the command.
-func install(prefix string) error {
+// install builds the runtime pack and the command with the build tags.
+func install(prefix, tags string) error {
 	prefix, err := filepath.Abs(prefix)
 	if err != nil {
 		return err
@@ -37,7 +38,7 @@ func install(prefix string) error {
 		return fmt.Errorf("the command runs in the src directory of the compiler: %w", err)
 	}
 	root := strings.TrimSpace(string(out))
-	src, err := pack.ReadSource(root)
+	src, err := pack.ReadSource(root, tags)
 	if err != nil {
 		return err
 	}
@@ -62,7 +63,7 @@ func install(prefix string) error {
 	if strings.HasSuffix(os.Args[0], ".exe") {
 		name += ".exe"
 	}
-	command := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w -X ritchie.dev/internal/driver.runtimeDigest="+src.Digest(), "-o", filepath.Join(bin, name), "./cmd/ritchie")
+	command := exec.Command("go", "build", "-trimpath", "-tags="+tags, "-ldflags=-s -w -X ritchie.dev/internal/driver.runtimeDigest="+src.Digest(), "-o", filepath.Join(bin, name), "./cmd/ritchie")
 	command.Dir = root
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
 	if err := command.Run(); err != nil {

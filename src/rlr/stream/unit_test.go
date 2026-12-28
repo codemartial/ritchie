@@ -8,7 +8,6 @@ package stream
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -57,7 +56,7 @@ func TestEntityEventTextHoldsStreamKeyPayload(t *testing.T) {
 }
 
 func TestConsumersGetEventValueAndOwnID(t *testing.T) {
-	_, l := open(t, filepath.Join(t.TempDir(), "u.db"))
+	_, l := open(t, file(t))
 	u := placed()
 	u.Open(l)
 	var mu sync.Mutex
@@ -112,7 +111,7 @@ func TestConsumersGetEventValueAndOwnID(t *testing.T) {
 
 func TestTimersFireAfterConsumersStart(t *testing.T) {
 	clock := install(t)
-	st, err := store.Open(filepath.Join(t.TempDir(), "u.db"), nil)
+	st, err := store.Open(file(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +181,7 @@ func TestEntityTimerTextsHoldDelayPeriodOrKey(t *testing.T) {
 
 func TestStreamOperationsScheduleAndCancel(t *testing.T) {
 	clock := install(t)
-	st, l := open(t, filepath.Join(t.TempDir(), "u.db"))
+	st, l := open(t, file(t))
 	u := placed()
 	u.Open(l)
 	invoke := func(name string, args ...any) {

@@ -3,60 +3,53 @@
 
 @Billing {}
 
-@Billing.insurer(String name, Bool public) {
+// The work of the finance team: price lists, contracts, corrections, and accounts.
+Billing {}
+
+Billing.insurer(String name, Bool public) {
     PayerKind kind = public ? PayerKind.PUBLIC : PayerKind.PRIVATE
     $Payer[name: name] else create $Payer { kind: kind }
 }
 
-// Prices of an insurer's list, or of the self-pay list "patient".
-@Billing.setPrice(String list, String code, Decimal amount) {
-    String key = f"{list}/{code}"
-    $Price p = $Price[key: key] else create $Price { amount: amount }
-    p.set(amount)
-}
+// The price of a test for an insurer, or for the payer "patient".
+Billing.setPrice(String payer, String code, Decimal amount) { testPayer(payer).setPrice(code, amount) }
 
-@Billing.setLimit(String payer, String code, Duration period) {
-    payerKind(payer)
-    String key = f"{payer}/{code}"
-    $Limit l = $Limit[key: key] else create $Limit { period: period }
-    l.set(period)
-}
+Billing.setLimit(String payer, String code, Duration period) { testPayer(payer).setLimit(code, period) }
 
 @Billing.cover(String patient, String payer) {
-    payerKind(payer)
+    testPayer(payer)
     $Cover c = $Cover[patient: patient] else create $Cover { payer: payer }
     c.set(payer)
 }
 
-// A private clinic's contract for histology, with its own price list of the
+// A private clinic's contract for histology, with its own prices of the
 // items CASE, BLOCK, SLIDE, and STAIN.
-@Billing.setContract(String clinic, String number) {
-    $Contract c = $Contract[clinic: clinic] else create $Contract { number: number }
-    c.set(number)
+Billing.setContract(String clinic, String number) {
+    $Payer p = $Payer[name: clinic] else create $Payer { kind: PayerKind.CLINIC }
+    p.setContract(number)
 }
 
-@Billing.contractPrice(String clinic, String item, Decimal amount) {
-    @Billing.setPrice(f"contract/{clinic}", item, amount)
-}
+Billing.contractPrice(String clinic, String item, Decimal amount) { clinicPayer(clinic).setPrice(item, amount) }
 
-payerKind(String name) -> PayerKind {
-    if name == PATIENT { return PayerKind.PATIENT }
+// The payer of a test: an insurer, or the patient.
+testPayer(String name) -> $Payer {
+    if name == PATIENT { return $Payer[name: name] else create $Payer { kind: PayerKind.PATIENT } }
     $Payer p = $Payer[name: name] handle NotFound! => return UnknownPayer! { name: name }
-    return p.kind()
+    if p.kind() == PayerKind.CLINIC { return UnknownPayer! { name: name } }
+    return p
 }
 
-price(String list, String item) -> Decimal? {
-    String key = f"{list}/{item}"
-    if not has($Price, key: key) { return none }
-    return $Price[key: key].amount()
+clinicPayer(String clinic) -> $Payer {
+    $Payer p = $Payer[name: clinic] handle NotFound! => return NoContract! { clinic: clinic }
+    if p.contractNumber() == "" { return NoContract! { clinic: clinic } }
+    return p
 }
 
 // Whether the insurer pays this charge under its limit for the test; the
 // claim is recorded when it does.
 allowed(Payer payer, Patient patient, TestCode code, ChargeKey charge, DateTime served) -> Bool {
-    String lk = f"{payer}/{code}"
-    if not has($Limit, key: lk) { return true }
-    Duration period = $Limit[key: lk].period()
+    Duration? period = testPayer(payer).limit(code)
+    if period == none { return true }
     LimitKey k = LimitKey { payer: payer, patient: patient, code: code }
     $Allowance a = $Allowance[key: k] else create $Allowance {}
     return a.claim(charge, served, period)
@@ -68,13 +61,13 @@ unclaim(Bill bill, Patient patient, TestCode code, ChargeKey charge) {
 }
 
 limitText(Payer payer, TestCode code) -> String {
-    Duration d = $Limit[key: f"{payer}/{code}"].period()
-    return f"{d}"
+    Duration? d = testPayer(payer).limit(code)
+    return d == none ? "" : f"{d}"
 }
 
 patientBill(TestCode code, String note) -> Bill {
-    Decimal? own = price(PATIENT, code)
-    if own == none { return NoPrice! { list: PATIENT, item: code } }
+    Decimal? own = testPayer(PATIENT).price(code)
+    if own == none { return NoPrice! { payer: PATIENT, item: code } }
     return Bill { payer: PATIENT, kind: PayerKind.PATIENT, amount: own, note: note }
 }
 
@@ -83,13 +76,14 @@ patientBill(TestCode code, String note) -> Bill {
 decide(ChargeKey charge, Patient patient, TestCode code, DateTime served) -> Bill {
     if not has($Cover, patient: patient) { return patientBill(code, "no insurer") }
     Payer ins = $Cover[patient: patient].payer()
-    Decimal? p = price(ins, code)
+    $Payer insurer = testPayer(ins)
+    Decimal? p = insurer.price(code)
     if p == none { return patientBill(code, f"{ins} does not pay for {code}") }
     if not allowed(ins, patient, code, charge, served) {
         String per = limitText(ins, code)
         return patientBill(code, f"{ins} pays {code} once per {per}")
     }
-    return Bill { payer: ins, kind: payerKind(ins), amount: p }
+    return Bill { payer: ins, kind: insurer.kind(), amount: p }
 }
 
 // Sends a charge to the book. A charge that is already saved is ignored.
@@ -118,17 +112,16 @@ arrive(Posting p) {
 @Billing.billCase(String ref, String clinic, String patient, Int blocks, Int slides, Int stains,
                   DateTime served) {
     if has($Charge, key: ref) { return }
-    $Contract c = $Contract[clinic: clinic] handle NotFound! => return NoContract! { clinic: clinic }
-    String list = f"contract/{clinic}"
+    $Payer payer = clinicPayer(clinic)
     Decimal total = 0.00
     String[] items = ["CASE", "BLOCK", "SLIDE", "STAIN"]
     Int[] qty = [1, blocks, slides, stains]
     for i in range(count(items)) {
-        Decimal? p = price(list, items[i])
-        if p == none { return NoPrice! { list: list, item: items[i] } }
+        Decimal? p = payer.price(items[i])
+        if p == none { return NoPrice! { payer: clinic, item: items[i] } }
         total += Decimal.fromInt(qty[i]) * p
     }
-    String number = c.number()
+    String number = payer.contractNumber()
     Bill b = Bill { payer: clinic, kind: PayerKind.CLINIC, amount: total,
                     note: f"contract {number}: {blocks} blocks, {slides} slides, {stains} stains" }
     arrive(Posting { key: ref, patient: patient, code: "HISTOLOGY", site: clinic, served: served, bill: b })
@@ -137,8 +130,9 @@ arrive(Posting p) {
 correctionKey(ChargeKey charge, Int n) -> String { return f"{charge}#{n}" }
 
 // A correction of a charge's payer: a credit of the current charge and a new
-// charge. Returns the new charge when it is saved.
-@Billing.correct(String charge, String payer, String why) -> String {
+// charge, which are saved after the call. Returns the key of the new charge.
+// A correction to another payer is refused until the new charge is saved.
+Billing.correct(String charge, String payer, String why) -> String {
     if not has($Charge, key: charge) { return UnknownCharge! { key: charge } }
     Int v = 1
     String current = charge
@@ -147,19 +141,23 @@ correctionKey(ChargeKey charge, Int n) -> String { return f"{charge}#{n}" }
         v += 1
     }
     Posting old = $Charge[key: current].posting()
-    if old.bill.payer == payer { return $Charge[key: current].text() }
+    if old.bill.payer == payer { return current }
+    $Charge c = $Charge[key: charge]
     Bill b = Bill { payer: PATIENT, kind: PayerKind.PATIENT, amount: 0.00 }
     if payer == PATIENT {
         b = patientBill(old.code, why)
+        c.correct(v, payer)
     } else {
-        PayerKind kind = payerKind(payer)
-        Decimal? p = price(payer, old.code)
+        $Payer insurer = testPayer(payer)
+        Decimal? p = insurer.price(old.code)
         if p == none { return NotCovered! { payer: payer, code: old.code } }
+        c.correct(v, payer)
         if not allowed(payer, old.patient, old.code, charge, old.served) {
+            c.refuse(v)
             String per = limitText(payer, old.code)
             return LimitReached! { payer: payer, code: old.code, period: per }
         }
-        b = Bill { payer: payer, kind: kind, amount: p, note: why }
+        b = Bill { payer: payer, kind: insurer.kind(), amount: p, note: why }
     }
     if old.bill.kind != PayerKind.PATIENT { unclaim(old.bill, old.patient, old.code, charge) }
     String key = correctionKey(charge, v)
@@ -171,13 +169,7 @@ correctionKey(ChargeKey charge, Int n) -> String { return f"{charge}#{n}" }
     fresh.bill = b
     arrive(credit)
     arrive(fresh)
-    for i in range(400) {
-        if has($Charge, key: key) { break }
-        r::Clock.sleep(5ms)
-    }
-    $Charge c = $Charge[key: key] handle NotFound! => return NotSaved! { key: key }
-    if c.posting().bill.payer != payer { return AlreadyCorrected! { key: charge } }
-    return c.text()
+    return key
 }
 
 // The last invoice number covered by a summary, with the next free cycle.
@@ -192,8 +184,9 @@ watermark() -> Int[] {
 }
 
 // Finance runs this at the end of each month. It can be run again until the
-// summary is saved, because it always starts after the previous summary.
-@Billing.monthEnd(String month) {
+// summary is saved, because it always starts after the previous summary. A
+// charge that is saved later is in the next summary.
+Billing.monthEnd(String month) {
     for not has($Summary, month: month) {
         Int[] from = watermark()
         Int last = from[0]
@@ -208,7 +201,7 @@ watermark() -> Int[] {
 }
 
 // The charges and totals of a month that has a summary.
-@Billing.statement(String month) -> String[] {
+Billing.statement(String month) -> String[] {
     $Summary s = $Summary[month: month] handle NotFound! => return [f"ACCOUNTS {month} (open)"]
     Int last = s.upTo()
     String[] out = [f"ACCOUNTS {month} (up to invoice {last})"]
@@ -223,9 +216,9 @@ watermark() -> Int[] {
     return out
 }
 
-@Billing.billed(String charge) -> Bool { return has($Charge, key: charge) }
+Billing.billed(String charge) -> Bool { return has($Charge, key: charge) }
 
-@Billing.charge(String charge) -> String {
+Billing.charge(String charge) -> String {
     $Charge c = $Charge[key: charge] handle NotFound! => return UnknownCharge! { key: charge }
     return c.text()
 }

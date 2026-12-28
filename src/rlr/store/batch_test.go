@@ -3,11 +3,8 @@ package store
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 )
@@ -140,62 +137,5 @@ func TestSubmitAfterCloseIsRefused(t *testing.T) {
 	cancel()
 	if err := notes(t).Submit(ctx, func(*Tx) error { return nil }, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a submission whose context has ended gave %v, want its error", err)
-	}
-}
-
-// benchStore returns a store on a file with one note, in the directory of BENCH_DIR or in a temporary one.
-func benchStore(b *testing.B) *Store {
-	b.Helper()
-	dir := os.Getenv("BENCH_DIR")
-	if dir == "" {
-		dir = b.TempDir()
-	}
-	path := filepath.Join(dir, "bench.db")
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		os.Remove(path + suffix)
-	}
-	s, err := Open(path, nil)
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(func() { s.Close() })
-	if err := s.Define("Note", []Column{{Name: "text", Type: "TEXT"}}); err != nil {
-		b.Fatal(err)
-	}
-	if err := s.Commit(context.Background(), note("a", "a")); err != nil {
-		b.Fatal(err)
-	}
-	return s
-}
-
-// rewrite returns the work that writes the note again without a test of its version.
-func rewrite(tx *Tx) error {
-	_, err := tx.tx.Exec("UPDATE " + relation("Note") + ` SET "version" = "version" + 1 WHERE "id" = 'a'`)
-	return err
-}
-
-func BenchmarkWrite(b *testing.B) {
-	ctx := context.Background()
-	b.Run("commit", func(b *testing.B) {
-		s := benchStore(b)
-		for b.Loop() {
-			if err := s.Commit(ctx, rewrite); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
-	for _, writers := range []int{1, 8, 64, 512} {
-		b.Run("submit-"+strconv.Itoa(writers), func(b *testing.B) {
-			s := benchStore(b)
-			b.SetParallelism(writers)
-			b.RunParallel(func(pb *testing.PB) {
-				for pb.Next() {
-					if err := s.Submit(ctx, rewrite, nil); err != nil {
-						b.Error(err)
-						return
-					}
-				}
-			})
-		})
 	}
 }

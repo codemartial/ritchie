@@ -1,0 +1,8 @@
+Hello new user Ada
+Sending mail to Ada <ada@example.com>
+Hello registered user Ada
+Hello new user Ada
+Hello new user Zoe
+Sending mail to Ada <a.l@example.com>
+Sending mail to Zoe <zoe@example.com>
+[%View { name: "Ada", total: 2 }, %View { name: "Zoe", total: 1 }]

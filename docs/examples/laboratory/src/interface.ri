@@ -1,0 +1,110 @@
+// The interface of the laboratory to its callers. Each method accepts or
+// returns a whole message, and the operations of `Lab` do the work.
+
+// One piece of bench work on a test: a reading, a sensitivity, or a step on tissue.
+Action { READING, SENSITIVITY, EMBED, CUT, STAIN, EXAMINE, SIGN_OUT }
+
+Action.text() -> String { return f"{self}" }
+
+BenchStep {
+    Action action
+    Int count = 0          // the hour of a reading, or a number of blocks or slides
+    String text = ""
+    String[] stains = []
+    Organism organism = ""
+    String by = ""
+}
+
+BenchStep.reading(Int hour, String finding, Organism organism, Technician by) -> BenchStep {
+    return BenchStep { action: Action.READING, count: hour, text: finding, organism: organism, by: by }
+}
+BenchStep.sensitivity(String reading) -> BenchStep { return BenchStep { action: Action.SENSITIVITY, text: reading } }
+BenchStep.embedBlocks(Int blocks, Technician by) -> BenchStep { return BenchStep { action: Action.EMBED, count: blocks, by: by } }
+BenchStep.cut(Int slides, Technician by) -> BenchStep { return BenchStep { action: Action.CUT, count: slides, by: by } }
+BenchStep.stain(String stain, Technician by) -> BenchStep { return BenchStep { action: Action.STAIN, text: stain, by: by } }
+BenchStep.examine(Pathologist by, String[] further) -> BenchStep { return BenchStep { action: Action.EXAMINE, stains: further, by: by } }
+BenchStep.signOut(Pathologist by, String diagnosis) -> BenchStep { return BenchStep { action: Action.SIGN_OUT, text: diagnosis, by: by } }
+
+BenchStep._apply(Int number, TestCode code) {
+    if self.action == Action.READING { Lab.read(number, code, self.count, self.text, self.organism, self.by) }
+    if self.action == Action.SENSITIVITY { Lab.sensitivity(number, code, self.text) }
+    if self.action == Action.EMBED { Lab.embedBlocks(number, code, self.count, self.by) }
+    if self.action == Action.CUT { Lab.cut(number, code, self.count, self.by) }
+    if self.action == Action.STAIN { Lab.stain(number, code, self.text, self.by) }
+    if self.action == Action.EXAMINE { Lab.examine(number, code, self.by, self.stains) }
+    if self.action == Action.SIGN_OUT { Lab.signOut(number, code, self.by, self.text) }
+}
+
+// A message from the partner institute about one specimen.
+News { ACCEPTED, SEQUENCING, RESAMPLE, RESULT }
+
+News.text() -> String { return f"{self}" }
+
+PartnerNews {
+    News news
+    String partnerId
+    Int number = 0
+    TestCode code = ""
+    String text = ""
+    Organism organism = ""
+}
+
+PartnerNews.accepted(String partnerId, Int number, TestCode code) -> PartnerNews {
+    return PartnerNews { news: News.ACCEPTED, partnerId: partnerId, number: number, code: code }
+}
+PartnerNews.sequencing(String partnerId) -> PartnerNews { return PartnerNews { news: News.SEQUENCING, partnerId: partnerId } }
+PartnerNews.resample(String partnerId, String reason) -> PartnerNews {
+    return PartnerNews { news: News.RESAMPLE, partnerId: partnerId, text: reason }
+}
+PartnerNews.result(String partnerId, String finding, Organism organism = "") -> PartnerNews {
+    return PartnerNews { news: News.RESULT, partnerId: partnerId, text: finding, organism: organism }
+}
+
+PartnerNews._apply() {
+    if self.news == News.ACCEPTED { Lab.partnerAccepts(self.number, self.code, self.partnerId) }
+    if self.news == News.SEQUENCING { Lab.partnerSequencing(self.partnerId) }
+    if self.news == News.RESAMPLE { Lab.partnerResample(self.partnerId, self.text) }
+    if self.news == News.RESULT { Lab.partnerResult(self.partnerId, self.text, self.organism) }
+}
+
+// Orders tests. A second order for the same request adds the tests that it
+// lacks, and an order that stopped halfway is made again.
+@Lab.order(Int number, Site site, Patient patient, Clinician clinician, TestCode[] codes) {
+    Bool known = has($Request, number: number)
+    Lab.order(number, site, patient, clinician, codes)
+    if not known { return }
+    for c in codes { if samples(number).lacks(c) { Lab.addTest(number, c) } }
+}
+
+@Lab.collect(Int number, Label label, Kind kind, VolumeUL volume) { Lab.collect(number, label, kind, volume) }
+
+@Lab.receive(Int number, Label label, DateTime at) { Lab.receive(number, label, at) }
+
+// Receipt of a courier run. Returns the labels that could not be registered.
+@Lab.receiveRun(String[] labels, DateTime at) -> String[] { return Lab.receiveRun(labels, at) }
+
+@Lab.result(Int number, TestCode code, Decimal value) { Lab.result(number, code, value) }
+
+@Lab.record(Int number, TestCode code, BenchStep step) { step._apply(number, code) }
+
+@Lab.techReview(Int number, TestCode code, Technician technician) { Lab.techReview(number, code, technician) }
+
+@Lab.pathReview(Int number, TestCode code, Pathologist pathologist) { Lab.pathReview(number, code, pathologist) }
+
+@Lab.status(Int number) -> String { return Lab.status(number) }
+
+@Lab.report(Int number) -> Report { return Lab.report(number) }
+
+@Lab.callList() -> String[] { return Lab.callList() }
+
+@Lab.phoned(Int number, TestCode code, String caller, String spokeTo) -> Bool {
+    return Lab.phoned(number, code, caller, spokeTo)
+}
+
+@Lab.consent(Int number, TestCode code, Bool given, String recordedBy) {
+    if given { Lab.consent(number, code, recordedBy) } else { Lab.withdrawConsent(number, code, recordedBy) }
+}
+
+@Lab.ship(DateTime at) -> String[] { return Lab.ship(at) }
+
+@Lab.partner(PartnerNews news) { news._apply() }

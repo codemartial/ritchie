@@ -3,6 +3,9 @@
 
 @Monitoring {}
 
+// The work inside the unit: its audit lists and the preparation of the supply.
+Monitoring {}
+
 String REGIONAL = "regional"
 
 // A positive result naming `organism`, produced at `at`. A notifiable
@@ -28,13 +31,13 @@ String REGIONAL = "regional"
     if $Notification[e.notification].deadline() { log("ESCALATE: notification not sent within 24 hours") }
 }
 
-@Monitoring.notified(String key) -> Bool {
+Monitoring.notified(String key) -> Bool {
     if not has($Notification, key: key) { return false }
     return $Notification[key: key].isSent()
 }
 
-// Every notification, for the authority and for audit.
-@Monitoring.notifications() -> String[] {
+// Every notification, for audit.
+Monitoring.notifications() -> String[] {
     String[] out = []
     for n in %notifications() {
         String k = n.key
@@ -59,8 +62,10 @@ subject(String patient) -> $Subject {
                                                organism: organism, result: result, servedAt: servedAt }
 }
 
-// The regional contract from its first day; the supply runs daily.
-@Monitoring.startContract(Date start) {
+// The regional contract from its first day; the supply runs daily. Results are
+// recorded before a contract exists too, so the record of a new contract holds
+// every result since that day.
+Monitoring.startContract(Date start) {
     $Contract[name: REGIONAL] else create $Contract { start: start } then {
         Notices~>Daily { name: REGIONAL } every 1d
     }
@@ -76,13 +81,13 @@ regional() -> $Contract {
     subject(patient).optOut()
 }
 
-@Monitoring.pseudonym(String patient) -> String {
+Monitoring.pseudonym(String patient) -> String {
     return $Subject[patient: patient].pseudonym() handle NotFound! => return ""
 }
 
 // The whole research record: every result since the contract's first day,
 // without the patients who opted out.
-@Monitoring.researchRecord() -> String[] {
+Monitoring.researchRecord() -> String[] {
     DateTime start = regional().startAt()
     String[] out = []
     for f in %record(start) {
@@ -92,13 +97,13 @@ regional() -> $Contract {
 }
 
 @Monitoring.daily(Daily e) <~ Notices {
-    Int n = @Monitoring.supply()
+    Int n = Monitoring.supply()
     log(f"research supply {n} prepared")
 }
 
 // Prepares the next daily supply: the results not yet supplied and the
 // pseudonyms withdrawn since. Returns its number.
-@Monitoring.supply() -> Int {
+Monitoring.supply() -> Int {
     $Contract c = regional()
     DateTime start = c.startAt()
     Int n = c.next()
@@ -122,8 +127,8 @@ regional() -> $Contract {
     return out
 }
 
-@Monitoring.notifiable() -> String[] { return NOTIFIABLE }
+Monitoring.notifiable() -> String[] { return NOTIFIABLE }
 
-@Monitoring.recorded(String key) -> Bool { return has($Finding, key: key) }
+Monitoring.recorded(String key) -> Bool { return has($Finding, key: key) }
 
-@Monitoring.dayOf(DateTime t) -> Date { return dayOf(t) }
+Monitoring.dayOf(DateTime t) -> Date { return dayOf(t) }

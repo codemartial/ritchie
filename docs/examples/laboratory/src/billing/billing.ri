@@ -14,12 +14,14 @@ PayerKind { PUBLIC, PRIVATE, PATIENT, CLINIC }
 
 PayerKind.text() -> String { return f"{self}" }
 
-String PATIENT = "patient"      // the patient as payer, and the self-pay price list
+String PATIENT = "patient"      // the patient as payer
 
-NotSaved! { String key }
-AlreadyCorrected! { String key }
+BeingCorrected! {
+    String key
+    Payer payer
+}
 NoPrice! {
-    String list
+    Payer payer
     String item
 }
 NotCovered! {
@@ -49,32 +51,24 @@ Bill.text() -> String {
     return f"{self.payer} {kind} {self.amount}{note}"
 }
 
-// A public or private insurer, or the patient.
+// Who pays: a public or private insurer, the patient, or a private clinic. The
+// prices are for tests, or for the items CASE, BLOCK, SLIDE, and STAIN of a
+// clinic's contract with the histology unit.
 $Payer {
     unique String name
     PayerKind kind
+    [TestCode: Decimal] prices = [:]
+    [TestCode: Duration] limits = [:]   // it pays once per patient within the period
+    String contractNumber = ""          // the number of a clinic's contract
 }
 
 $Payer.kind() -> PayerKind { return self.kind }
-
-// One price of a price list: an insurer's, the self-pay list ("patient"), or
-// a clinic contract's. The key is "list/item".
-$Price {
-    unique String key
-    Decimal amount
-}
-
-$Price.set(Decimal amount) { self.amount = amount }
-$Price.amount() -> Decimal { return self.amount }
-
-// An insurer pays for a test once per patient within `period`. Key "payer/code".
-$Limit {
-    unique String key
-    Duration period
-}
-
-$Limit.set(Duration period) { self.period = period }
-$Limit.period() -> Duration { return self.period }
+$Payer.contractNumber() -> String { return self.contractNumber }
+$Payer.setContract(String number) { self.contractNumber = number }
+$Payer.setPrice(TestCode code, Decimal amount) { self.prices[code] = amount }
+$Payer.setLimit(TestCode code, Duration period) { self.limits[code] = period }
+$Payer.price(TestCode code) -> Decimal? { return self.prices.get(code) }
+$Payer.limit(TestCode code) -> Duration? { return self.limits.get(code) }
 
 // The patient's insurer.
 $Cover {
@@ -84,16 +78,6 @@ $Cover {
 
 $Cover.set(Payer payer) { self.payer = payer }
 $Cover.payer() -> Payer { return self.payer }
-
-// A private clinic's contract with the histology unit; its price list is
-// "contract/<clinic>".
-$Contract {
-    unique String clinic
-    String number
-}
-
-$Contract.set(String number) { self.number = number }
-$Contract.number() -> String { return self.number }
 
 // The tests an insurer has paid for one patient: one insurer, one patient, and one test.
 // The limit is checked and the claim recorded in one transaction, whichever
@@ -167,12 +151,26 @@ $Counter.increment() -> Int {
     return self.n
 }
 
-// A saved charge does not change. A correction adds a credit and a new charge.
+// The posting of a saved charge does not change. A correction adds a credit
+// and a new charge.
 $Charge {
     unique ChargeKey key
-    Int number            // invoice number, in the order of saving
+    Int number              // invoice number, in the order of saving
     Posting posting
+    Int correction = 0      // the number of its latest correction
+    Payer correctedTo = ""  // empty when the insurer refused
 }
+
+// The first payer that a correction asks for keeps it until the new charge is
+// saved, and the same correction can be sent again.
+$Charge.correct(Int number, Payer payer) {
+    Bool other = self.correction == number and self.correctedTo != "" and self.correctedTo != payer
+    if other or number < self.correction { return BeingCorrected! { key: self.key, payer: self.correctedTo } }
+    self.correction = number
+    self.correctedTo = payer
+}
+
+$Charge.refuse(Int number) { if self.correction == number { self.correctedTo = "" } }
 
 $Charge.posting() -> Posting { return self.posting }
 $Charge.text() -> String { return f"{self.posting.text()}, invoice {self.number}" }

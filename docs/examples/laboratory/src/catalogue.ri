@@ -4,6 +4,12 @@ Kind { BLOOD, URINE, SWAB, TISSUE }
 
 Kind.text() -> String { return f"{self}" }
 
+// The members of an enum are local to its module, so other modules use these.
+Kind.blood() -> Kind { return Kind.BLOOD }
+Kind.urine() -> Kind { return Kind.URINE }
+Kind.swab() -> Kind { return Kind.SWAB }
+Kind.tissue() -> Kind { return Kind.TISSUE }
+
 // How a test is done: on an analyser (a number), as a culture read at 24,
 // 48 and 72 hours, as a sensitivity test of a grown organism, or as
 // histology (block, slides, stains, pathologist), or as a genetic test sent

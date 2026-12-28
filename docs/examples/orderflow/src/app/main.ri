@@ -33,26 +33,34 @@ settle(Int order) -> fulfilment::State {
 
 main() {
     routes()
+    fulfilment::@Fulfilment.recover()
+    orders::@Orders.offer("widget", 30.00)
+    orders::@Orders.offer("gadget", 15.00)
     inventory::@Inventory.stock("widget", 5)
     inventory::@Inventory.stock("gadget", 1)
     billing::@Billing.open("ada", 100.00)
     billing::@Billing.open("bob", 5.00)
     billing::@Billing.open("dee", 50.00)
     orders::@Orders.place(
-        4, "ada", "widget", 0, 0.00) handle {
+        4, "ada", "widget", 0) handle {
         orders::Invalid! e => print(
             f"order {e.order}: not accepted")
     }
     orders::@Orders.place(
-        1, "ada", "widget", 2, 60.00)
+        1, "ada", "widget", 2)
     orders::@Orders.place(
-        2, "ada", "gadget", 2, 30.00)
+        2, "ada", "gadget", 2)
     orders::@Orders.place(
-        3, "bob", "gadget", 1, 20.00)
+        3, "bob", "gadget", 1)
     orders::@Orders.place(
-        5, "cy", "widget", 1, 10.00)
+        5, "cy", "widget", 1)
     orders::@Orders.place(
-        6, "dee", "widget", 1, 10.00)
+        6, "dee", "widget", 1)
+    orders::@Orders.place(
+        6, "ada", "gadget", 1) handle {
+        orders::NumberTaken! e => print(
+            f"order {e.order}: number taken")
+    }
     for order in [1, 2, 3, 5, 6] {
         print(f"order {order}: {settle(order)}")
     }
@@ -66,12 +74,10 @@ main() {
             billing::@Billing.balance(customer)
         print(f"balance {customer}: {balance}")
     }
-    for line in \
-        fulfilment::@Fulfilment.summary() {
-        print(line)
+    for c in fulfilment::@Fulfilment.summary() {
+        print(f"{c.state}: {c.orders}")
     }
-    for line in \
-        fulfilment::@Fulfilment.revenue() {
-        print(f"revenue {line}")
+    for r in fulfilment::@Fulfilment.revenue() {
+        print(f"revenue {r.customer}: {r.revenue}")
     }
 }

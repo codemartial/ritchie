@@ -153,7 +153,7 @@ func usage(names []string, commands []usageEntry, compile, run bool) string {
 		fmt.Fprintf(&b, "\n%s:\n", title)
 		for _, e := range entries {
 			switch {
-			case e.run && !run:
+			case e.run && !run, rlr.Ephemeral && strings.HasPrefix(e.form, rlr.DataOption):
 				continue
 			case e.run && compile:
 				e.text += " (run only)"

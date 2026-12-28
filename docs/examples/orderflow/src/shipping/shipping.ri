@@ -4,7 +4,8 @@ Shipping~> {
 
 @Shipping {}
 
-// A publication repeated by replay adds no event.
+// A repeated Paid publishes Shipped again, and
+// fulfilment records the state once.
 @Shipping.ship(Paid e) <~ billing::Billing {
     Shipping~>Shipped { order: e.order }
 }

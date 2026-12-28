@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"ritchie.dev/internal/pack"
+	"ritchie.dev/rlr"
 )
 
 const PackEnv = "RITCHIE_RUNTIME_PACK"
@@ -54,11 +55,15 @@ func runtimePack(source string, c *cache) (*pack.Pack, error) {
 
 // missing is the error of a compiler without a usable runtime pack, which states both remedies.
 func missing(err error) error {
+	option := ""
+	if rlr.Ephemeral {
+		option = " --ephemeral"
+	}
 	return fmt.Errorf(`the compiled runtime of this compiler cannot be used: %w
 Install the compiler with its runtime from a compiler source tree:
-    go -C <tree>/src run ./cmd/ritchie-build --prefix <dir>
+    go -C <tree>/src run ./cmd/ritchie-build%s --prefix <dir>
 or build the runtime from that tree for this command, which needs the go command:
-    %s=<tree>/src`, err, SourceOption)
+    %s=<tree>/src`, err, option, SourceOption)
 }
 
 // ownSource returns the src directory of the tree that this compiler was built from.
@@ -82,7 +87,7 @@ func runtimeSource(source string) (*pack.Source, error) {
 	if source == "" {
 		return nil, missing(errors.New("the build needs the runtime source"))
 	}
-	src, err := pack.ReadSource(source)
+	src, err := pack.ReadSource(source, pack.Tags(rlr.Ephemeral))
 	if err != nil {
 		return nil, fmt.Errorf("the runtime source cannot be read: %w", err)
 	}

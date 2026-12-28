@@ -110,15 +110,15 @@ main() {
 ## Declarations
 
 - `%heavy(Decimal floor) -> %CrateLine` declares a query, which returns the rows
-  of a projection. Its first letter is lowercase, and `%Heavy(...)` gets
+  of a view. Its first letter is lowercase, and `%Heavy(...)` gets
   `syntax.unexpected-token`.
-- `%Crate` is the implicit projection of `$Crate`. A query that returns it from
+- `%Crate` is the implicit view of `$Crate`. A query that returns it from
   `$Crate c` needs no `select`. Its rows have every field and `id`, read as
   `r.number` and `r.id`, and `$Crate[r.id]` looks the instance up, as in
   `sealAll`.
 - `%Load { ... }` declares columns only. A query that returns it builds its rows
   with `select`.
-- `%CrateLine`, a projection with `from` and `select`, is a view.
+- `%CrateLine`, which has `from` and `select`, is a sourced view.
   `%CrateLine.unsealed() { from %CrateLine x where ... }` declares a query
   method on it.
 
@@ -294,7 +294,7 @@ main() {
 
 - Another module can use a view in its own queries and call its query methods, as
   `store::%CrateLine.small()`. It cannot read the entity, its implicit
-  projection, or a free query such as `store::%all()`
+  view, or a free query such as `store::%all()`
   (`module.unpublished-member`).
 - A view has only `from` and `select`, and a view without `select` gets
   `Add a select clause`. Its columns are fields of its own entity. Include an

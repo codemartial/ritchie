@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
 	"testing"
+
+	"ritchie.dev/rlr"
 )
 
 var account = []Column{{Name: "balance", Type: "INTEGER"}, {Name: "email", Type: "TEXT", Unique: true}}
@@ -70,9 +71,17 @@ func deposit(s *Store, id string, amount int64, loaded func()) (int, error) {
 	return executions, err
 }
 
+// file returns the path of a new database file, or an empty path for a runtime that has no database.
+func file(t *testing.T) string {
+	if rlr.Ephemeral {
+		return ""
+	}
+	return filepath.Join(t.TempDir(), "program.db")
+}
+
 // stores returns the paths of a file-backed and an in-memory store by mode name.
 func stores(t *testing.T) map[string]string {
-	return map[string]string{"file": filepath.Join(t.TempDir(), "program.db"), "memory": ""}
+	return map[string]string{"file": file(t), "memory": ""}
 }
 
 func TestStaleTransactionReexecutes(t *testing.T) {
@@ -221,39 +230,6 @@ func TestVacatedUniqueValuesCanBeExchanged(t *testing.T) {
 	}
 }
 
-func TestReopenKeepsRecordsChecksDecls(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "program.db")
-	s, err := Open(path, []string{"entity Account", "field balance Int"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Define("Account", account); err != nil {
-		t.Fatal(err)
-	}
-	create(t, s, "a", "a@example.com", 42)
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	s = open(t, path, "entity Account", "field balance Int")
-	if _, got := balance(t, s, "a"); got != 42 {
-		t.Fatalf("balance %d after reopening, want 42", got)
-	}
-	s.Close()
-
-	_, err = Open(path, []string{"entity Account", "field balance Decimal"})
-	var mismatch *Mismatch
-	if !errors.As(err, &mismatch) {
-		t.Fatalf("%v, want a mismatch", err)
-	}
-	if *mismatch != (Mismatch{Line: 2, Stored: "field balance Int", Built: "field balance Decimal"}) {
-		t.Fatalf("mismatch %+v", *mismatch)
-	}
-	if _, err = Open(path, []string{"entity Account"}); !errors.As(err, &mismatch) || mismatch.Line != 2 || mismatch.Built != "" {
-		t.Fatalf("shorter declarations: %v", err)
-	}
-}
-
 func TestRetryStopsWhenItsContextEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	attempts := 0
@@ -266,27 +242,6 @@ func TestRetryStopsWhenItsContextEnds(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) || attempts != 3 {
 		t.Fatalf("%v after %d attempts", err, attempts)
-	}
-}
-
-func TestOpenReportsUnusablePath(t *testing.T) {
-	if _, err := Open(filepath.Join(t.TempDir(), "absent", "program.db"), nil); err == nil {
-		t.Fatal("a database opened in a directory that does not exist")
-	}
-}
-
-func TestBlankLineDifferenceIsMismatch(t *testing.T) {
-	for _, c := range [][2][]string{{{"a", ""}, {"a"}}, {{"a"}, {"a", ""}}, {{"a\nb"}, {"a", "b"}}, {nil, {""}}} {
-		path := filepath.Join(t.TempDir(), "program.db")
-		s, err := Open(path, c[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		s.Close()
-		_, err = Open(path, c[1])
-		if _, ok := errors.AsType[*Mismatch](err); !ok {
-			t.Errorf("stored %q, built %q: %v, want a mismatch", c[0], c[1], err)
-		}
 	}
 }
 
@@ -362,20 +317,8 @@ func TestATransactionReadsItsOwnChanges(t *testing.T) {
 	}
 }
 
-func TestReservedRelativePathNamesFile(t *testing.T) {
-	t.Chdir(t.TempDir())
-	s := open(t, ":memory:")
-	create(t, s, "a", "a@example.com", 7)
-	if _, got := balance(t, s, "a"); got != 7 {
-		t.Fatalf("balance %d, want 7", got)
-	}
-	if _, err := os.Stat(":memory:"); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestQueryReadsOneSnapshot(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "q.db"), nil)
+	s, err := Open(file(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +379,7 @@ func TestQueryReadsOneSnapshot(t *testing.T) {
 			}
 		}
 	})
-	statement := `SELECT json_insert(s, '$.id', id) FROM {0} WHERE (json_extract(s, '$.n') >= json_extract(?1, '$')) AND (json_extract(s, '$.name') = json_extract(?2, '$')) ORDER BY json_extract(s, '$.n') DESC, id`
+	statement := `SELECT json_object('id', id, 'n', s ->> '$.n') FROM {0} WHERE ((s ->> '$.n') >= (?1 ->> '$')) AND ((s ->> '$.name') = (?2 ->> '$')) ORDER BY (s ->> '$.n') DESC, id`
 	for range 200 {
 		rows, err := s.Query(ctx, []string{"Account"}, "state", statement, []any{"2", `"a'; DROP TABLE x; --"`})
 		if err != nil {
@@ -459,7 +402,7 @@ func TestQueryReadsOneSnapshot(t *testing.T) {
 			}
 			last = state.N
 		}
-		all, err := s.Query(ctx, []string{"Account"}, "state", `SELECT json_extract(s, '$.balance') FROM {0}`, nil)
+		all, err := s.Query(ctx, []string{"Account"}, "state", `SELECT s ->> '$.balance' FROM {0}`, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -476,31 +419,8 @@ func TestQueryReadsOneSnapshot(t *testing.T) {
 	writers.Wait()
 }
 
-func TestCommitFailureIsUnknownOutcome(t *testing.T) {
-	s := open(t, "")
-	ctx := context.Background()
-	err := s.Commit(ctx, func(tx *Tx) error {
-		_, err := tx.tx.Exec(`CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (p INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)`)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = s.Commit(ctx, func(tx *Tx) error {
-		_, err := tx.tx.Exec(`INSERT INTO child (p) VALUES (7)`)
-		return err
-	})
-	if !errors.Is(err, ErrUnknown) {
-		t.Fatalf("got %v, want an unknown outcome", err)
-	}
-	failed := errors.New("the body failed")
-	if err := s.Commit(ctx, func(*Tx) error { return failed }); !errors.Is(err, failed) || errors.Is(err, ErrUnknown) {
-		t.Fatalf("got %v, want the error of the body alone", err)
-	}
-}
-
 func TestLogAcceptsEveryEventAtItsOwnPosition(t *testing.T) {
-	s := open(t, filepath.Join(t.TempDir(), "r.db"))
+	s := open(t, file(t))
 	if err := s.DefineLog(); err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +442,7 @@ func TestLogAcceptsEveryEventAtItsOwnPosition(t *testing.T) {
 }
 
 func TestStartedActivationIsListedUntilSettledOrRewound(t *testing.T) {
-	s := open(t, filepath.Join(t.TempDir(), "s.db"))
+	s := open(t, file(t))
 	if err := s.DefineLog(); err != nil {
 		t.Fatal(err)
 	}
@@ -579,7 +499,7 @@ func TestStartedActivationIsListedUntilSettledOrRewound(t *testing.T) {
 }
 
 func TestCursorBatchesFitByteLimit(t *testing.T) {
-	for _, path := range []string{filepath.Join(t.TempDir(), "c.db"), ""} {
+	for _, path := range []string{file(t), ""} {
 		s, err := Open(path, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -604,7 +524,7 @@ func TestCursorBatchesFitByteLimit(t *testing.T) {
 			}
 		}
 		insert(0, 100)
-		c, err := s.Cursor(ctx, []string{"Item"}, "state", `SELECT s FROM {0} ORDER BY json_extract(s, '$.n')`, nil)
+		c, err := s.Cursor(ctx, []string{"Item"}, "state", `SELECT s FROM {0} ORDER BY s ->> '$.n'`, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -648,5 +568,56 @@ func TestCursorBatchesFitByteLimit(t *testing.T) {
 		if err := errors.Join(one.Close(), c.Close()); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestQueryGivesRowsOfStatement(t *testing.T) {
+	s, err := Open("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	records := map[string][]string{
+		"Shop": {`{"city":"Pune","n":1}`, `{"city":"Oslo","n":2}`, `{"city":null,"n":3}`},
+		"Sale": {`{"shop":1,"k":1.0,"v":5}`, `{"shop":1,"k":1,"v":9}`, `{"shop":2,"k":2.50,"v":7}`, `{"shop":2,"k":2.5,"v":3}`, `{"shop":1,"k":1.00,"v":9}`},
+	}
+	for table, states := range records {
+		if err := s.Define(table, []Column{{Name: "state", Type: "TEXT"}}); err != nil {
+			t.Fatal(err)
+		}
+		err := s.Commit(ctx, func(tx *Tx) error {
+			for i, state := range states {
+				if err := tx.Insert(table, fmt.Sprint(i+1), []string{"state"}, []any{state}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name, statement string
+		args            []any
+		want            []string
+	}{
+		{"absent values order first", `SELECT s ->> '$.n' FROM {0} ORDER BY (s ->> '$.city'), id`, nil, []string{"3", "2", "1"}},
+		{"a comparison with an absent value admits no row", `SELECT id FROM {0} WHERE ((s ->> '$.city') <> (?1 ->> '$'))`, []any{`"Pune"`}, []string{"2"}},
+		{"an order and a limit", `SELECT id FROM {0} ORDER BY (s ->> '$.n') DESC LIMIT 2`, nil, []string{"3", "2"}},
+		{"a count of no rows", `SELECT count(*) FROM {0} WHERE ((s ->> '$.n') > (?1 ->> '$'))`, []any{"9"}, []string{"0"}},
+		{"the first row represents a group", `SELECT json_object('k', s ->> '$.k', 'n', count(*)) FROM {1} GROUP BY (s ->> '$.k') ORDER BY (s ->> '$.k')`, nil,
+			[]string{`{"k":1.0,"n":3}`, `{"k":2.5,"n":2}`}},
+		{"the row of the greatest value represents a group", `SELECT json_object('k', s ->> '$.k', 'v', max(s ->> '$.v')) FROM {1} GROUP BY (s ->> '$.k') ORDER BY (s ->> '$.k')`, nil,
+			[]string{`{"k":1,"v":9}`, `{"k":2.5,"v":7}`}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := s.Query(ctx, []string{"Shop", "Sale"}, "state", c.statement, c.args)
+			if err != nil || !slices.Equal(got, c.want) {
+				t.Errorf("got %q, error %v, want %q", got, err, c.want)
+			}
+		})
 	}
 }

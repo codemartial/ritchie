@@ -1,8 +1,11 @@
-// The histology unit's service: its clinic cases.
+// The histology unit: the service that private clinics call, and its own work.
 
 @Histology {}
 
-@Histology.registerClinic(String name) {
+// The work of the unit's own staff on the clinic cases.
+Histology {}
+
+Histology.registerClinic(String name) {
     $Clinic[name: name] else create $Clinic {}
 }
 
@@ -20,27 +23,27 @@ kase(String ref) -> $Case {
 }
 
 // The unit receives the specimen.
-@Histology.receive(String ref, DateTime at) {
+Histology.receive(String ref, DateTime at) {
     kase(ref).receive(at)
 }
 
-@Histology.embedBlocks(String ref, Int blocks, String technician) {
+Histology.embedBlocks(String ref, Int blocks, String technician) {
     kase(ref).embedBlocks(blocks, technician)
 }
 
-@Histology.cut(String ref, Int slides, String technician) {
+Histology.cut(String ref, Int slides, String technician) {
     kase(ref).cut(slides, technician)
 }
 
-@Histology.stain(String ref, String stain, String technician) {
+Histology.stain(String ref, String stain, String technician) {
     kase(ref).stain(stain, technician)
 }
 
-@Histology.examine(String ref, String pathologist, String[] further) {
+Histology.examine(String ref, String pathologist, String[] further) {
     kase(ref).examine(pathologist, further)
 }
 
-@Histology.signOut(String ref, String pathologist, String diagnosis) {
+Histology.signOut(String ref, String pathologist, String diagnosis) {
     kase(ref).signOut(pathologist, diagnosis)
 }
 
@@ -49,56 +52,39 @@ kase(String ref) -> $Case {
 @Histology.deliver(Reported e) <~ Unit {
     $Case c = $Case[e.item]
     String clinic = clinicName(c)
-    String text = c.report(clinic)
-    String ref = c.ref()
-    $ClinicReport[item: c.id] else create $ClinicReport { ref: ref, clinic: c.clinic(), text: text }
+    c.deliver()
     log(f"histology report sent to {clinic}")
     bill(c)
 }
 
 clinicName($Case c) -> String { return $Clinic[c.clinic()].name() }
 
+// A charge that billing rejects is sent again later, until billing accepts it.
 bill($Case c) {
     Work w = c.work()
     String ref = c.ref()
     billing::@Billing.billCase(ref, clinicName(c), c.patient(), w.blocks, w.slides, count(w.stains), c.receivedAt()) \
-        handle any => log(f"BILLING: case {ref} not billed")
-}
-
-// Sends the charges that billing has not saved again. It runs before the
-// month-end summary. Returns the number of reported cases still unbilled.
-@Histology.resendCharges() -> Int {
-    Int unbilled = 0
-    for x in %unsettled() {
-        if billing::@Billing.billed(x.ref) {
-            $ClinicReport[x.id].settle()
-        } else {
-            unbilled += 1
-            bill($Case[x.item])
+        handle any => {
+            log(f"BILLING: case {ref} not billed")
+            Unit~>Unbilled { item: c.id } after BILL_AGAIN
         }
-    }
-    return unbilled
 }
 
-%unsettled() -> %ClinicReport {
-    from  $ClinicReport x
-    where x.settled == false
-    sort  x.ref
-}
+@Histology.billAgain(Unbilled e) <~ Unit { bill($Case[e.item]) }
 
 // The reports a clinic has received, waiting until a signed-out case's
 // report has been delivered.
 @Histology.reports(String clinic) -> String[] {
     $Clinic c = $Clinic[name: clinic] handle NotFound! => return UnknownClinic! { clinic: clinic }
     String[] out = []
-    for r in %clinicReports(c.id) { out = append(out, $ClinicReport[r.id].text()) }
+    for r in %clinicReports(c.id) { out = append(out, $Case[r.id].report(clinic)) }
     return out
 }
 
-@Histology.reported(String ref) -> Bool { return has($ClinicReport, item: kase(ref).id) }
+Histology.reported(String ref) -> Bool { return kase(ref).reported() }
 
-%clinicReports($Clinic# clinic) -> %ClinicReport {
-    from  $ClinicReport r
-    where r.clinic == clinic
-    sort  r.ref
+%clinicReports($Clinic# clinic) -> %Case {
+    from  $Case c
+    where c.clinic == clinic and c.delivered == true
+    sort  c.ref
 }

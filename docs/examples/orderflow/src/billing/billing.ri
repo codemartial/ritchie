@@ -5,19 +5,31 @@ Billing~> {
 
 NotPositive! { Decimal amount }
 
+// `taken` has each total that the account has paid
+// and whose charge has no outcome yet.
 $Account {
     unique String customer
     Decimal balance
+    [Int: Decimal] taken = [:]
 }
 
-// The event commits with the charge.
-$Account.charge(Int order, Decimal total) {
+// A repeated call for one order takes its total once.
+$Account.take(Int order, Decimal total) -> Bool {
+    if has(self.taken, order) {
+        return true
+    }
     if self.balance < total {
-        Billing~>PaymentFailed { order: order }
-        return
+        return false
     }
     self.balance -= total
-    Billing~>Paid { order: order }
+    self.taken[order] = total
+    return true
+}
+
+$Account.settle(Int order) {
+    if has(self.taken, order) {
+        self.taken = remove(self.taken, order)
+    }
 }
 
 $Account.deposit(
@@ -34,22 +46,49 @@ $Account.balance() -> Decimal {
     return self.balance
 }
 
+Outcome { OPEN, PAID, FAILED }
+
+$Charge {
+    unique Int order
+    Outcome outcome = Outcome.OPEN
+}
+
+$Charge.isOpen() -> Bool {
+    return self.outcome == Outcome.OPEN
+}
+
+// The first outcome stands. A repeated call
+// publishes it again.
+$Charge.decide(Bool taken) {
+    if self.outcome == Outcome.OPEN {
+        self.outcome = taken \
+            ? Outcome.PAID : Outcome.FAILED
+    }
+    if self.outcome == Outcome.PAID {
+        Billing~>Paid { order: self.order }
+    } else {
+        Billing~>PaymentFailed { order: self.order }
+    }
+}
+
 @Billing {}
 
 // A customer without an account cannot pay.
 @Billing.charge(Reserved e) \
     <~ inventory::Inventory {
-    $Account a = $Account[
-        customer: e.customer
-    ] handle {
-        NotFound! => {
-            Billing~>PaymentFailed {
-                order: e.order
-            }
-            return
+    $Charge c = $Charge[order: e.order] \
+        else create $Charge {}
+    $Account? a = $Account.get(customer: e.customer)
+    if a {
+        Bool taken = false
+        if c.isOpen() {
+            taken = a.take(e.order, e.total)
         }
+        c.decide(taken)
+        a.settle(e.order)
+    } else {
+        c.decide(false)
     }
-    a.charge(e.order, e.total)
 }
 
 // The first call opens the account.
@@ -69,4 +108,3 @@ $Account.balance() -> Decimal {
 @Billing.balance(String customer) -> Decimal {
     return $Account[customer: customer].balance()
 }
-

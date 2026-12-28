@@ -108,13 +108,15 @@
 //
 // DIR/bin receives the commands and DIR/lib/ritchie the compiled runtime with
 // the Go compile and link tools. An installed compiler holds no source, builds
-// programs without the go command, and compiles only the program. When its
-// runtime is absent or belongs to another version or platform, a build ends
-// with status 2 and an error that states how to continue. The option
-// --runtime-source=DIR, where DIR is the src directory of a source tree, builds
-// the runtime from that tree once and keeps it in the user cache directory. A
-// compiler that "go build" or "go install" makes does the same with the tree that
-// it was built from.
+// programs without the go command, and compiles only the program. The option
+// --ephemeral before --prefix builds a runtime that holds no database, keeps the
+// data of a program in memory until the program ends, and refuses a database file.
+// When the runtime of a compiler is absent or belongs to another version or platform,
+// a build ends with status 2 and an error that states how to continue. The option
+// --runtime-source=DIR, where DIR is the src directory of a source tree, builds the
+// runtime from that tree once and keeps it in the user cache directory. A compiler
+// that "go build" or "go install" makes does the same with the tree that it was
+// built from.
 //
 // The user cache directory also holds the executables and compiled packages of
 // earlier builds, at most 512 MiB in all except for files in use.

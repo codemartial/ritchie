@@ -77,7 +77,7 @@ func compose(set *sourceSet, dir, exe string) error {
 			return err
 		}
 	}
-	if out, err := pack.Command(dir, "build", "-trimpath", "-o", exe, ".").CombinedOutput(); err != nil {
+	if out, err := src.Command(dir, "build", "-trimpath", "-o", exe, ".").CombinedOutput(); err != nil {
 		return rejected(err, out)
 	}
 	return nil

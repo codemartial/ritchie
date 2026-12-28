@@ -29,7 +29,7 @@ design and the language separately.
 | `Orders~>Placed { ... }` | A publication. In an entity method it commits with the state change. |
 | `@Svc.m(Placed e) <~ orders::Orders` | A consumer. The runtime activates it once per event. |
 | `$Order~>` | The change stream of an entity type. |
-| `%OrderLine { from ... select ... }` | An explicit projection. `%Order` is the implicit projection with every field. |
+| `%OrderLine { from ... select ... }` | An explicit view. `%Order` is the implicit view with every field. |
 | `@Svc.m(...)` and `@Svc->m(...)` | A call, which returns the result and the errors, and a message, which returns neither and is not stored. |
 | `r::@Gateway.external(method: ...)` | Registration of a service method as an HTTP route. |
 | `orders::@Orders.place` | A reference to a declaration of another module. |
@@ -45,9 +45,9 @@ The correspondence is a starting assumption that the reviewer checks against the
 | Aggregate | One entity with its values | Whether the invariants of the entity type cover what the business treats as one consistent unit. |
 | Application service | Service | Whether the service only coordinates. A business rule in a service method executes outside a transaction. |
 | Domain event | Event of a stream | Whether the event states a business fact with its own fields or copies the fields of the entity. |
-| Open host service, published language | Service methods, events, and explicit projections that other modules reference | Whether these carry less knowledge than the model behind them. |
+| Open host service, published language | Service methods, events, and explicit views that other modules reference | Whether these carry less knowledge than the model behind them. |
 | Anti-corruption layer | A consumer or service method of the consuming module that converts upstream data into entities of that module | Whether upstream types appear beyond that consumer or method. |
-| Read model | Explicit projection, or an entity type that consumers maintain | Which module owns it. |
+| Read model | Explicit view, or an entity type that consumers maintain | Which module owns it. |
 
 ## 3. Levels of abstraction and distance
 
@@ -76,8 +76,8 @@ determines its strength.
 | --- | --- |
 | A service method whose parameters and result are scalars, identities, or values declared for exchange | Contract |
 | An event with fields chosen for its consumers | Contract |
-| An explicit projection whose `select` gives a subset chosen for its readers | Contract |
-| An event or explicit projection that repeats most fields of the entity | Model |
+| An explicit view whose `select` gives a subset chosen for its readers | Contract |
+| An event or explicit view that repeats most fields of the entity | Model |
 | A struct or enum of the upstream module that the consumer stores or branches on throughout its code | Model |
 | The same business rule, constant, or text code in two modules | Functional |
 | An event field that the publisher does not use and carries only because a later consumer needs it | Functional |
@@ -86,7 +86,7 @@ determines its strength.
 | A change that spans entity types and is expressed with events and consumers | Functional between the two entity types |
 
 Intrusive coupling between modules is rejected by the compiler. Another module does not
-read an entity or its implicit projection, does not consume a change stream, does not
+read an entity or its implicit view, does not consume a change stream, does not
 publish to a stream, does not convert a distinct type, and does not write the members of
 an enum. The reviewer records this once as a language guarantee and searches for the
 implicit forms in the table above, which the compiler does not detect.
@@ -162,11 +162,11 @@ expressed with events and consumers, inside one module and between modules.
 
 A recommendation uses a form that the compiler accepts.
 
-- To reduce strength: narrow the `select` of an explicit projection, give an event its
+- To reduce strength: narrow the `select` of an explicit view, give an event its
   own fields, exchange identities and scalars in place of upstream structs, or convert
   upstream data in one consumer of the consuming module.
 - To remove a pass-through field: let the later consumer read the origin, through its
-  stream or its explicit projection.
+  stream or its explicit view.
 - To make a step sequence explicit: place it in one module that consumes the streams
   and calls the services of the others.
 - To place a rule that concerns two modules: put it in a module downstream of both.

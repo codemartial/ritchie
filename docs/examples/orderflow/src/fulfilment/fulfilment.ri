@@ -7,7 +7,13 @@ State {
     REJECTED_PAYMENT
 }
 
-// An order reaches only one of the final states.
+// An order reaches only one of these.
+State[] FINAL = [
+    State.SHIPPED,
+    State.REJECTED_STOCK,
+    State.REJECTED_PAYMENT
+]
+
 State.rank() -> Int {
     match self {
         case State.PLACED => return 1
@@ -18,7 +24,7 @@ State.rank() -> Int {
 }
 
 State.final() -> Bool {
-    return self.rank() == 4
+    return contains(FINAL, self)
 }
 
 $Progress { unique Int order, State state }
@@ -63,7 +69,27 @@ $Progress.state() -> State {
     sort   revenue desc, customer
 }
 
+%Unfinished { Int order }
+
+// Orders that have not reached a final state.
+%unfinished() -> %Unfinished {
+    from   orders::%OrderLine l
+    where  not exists($Progress p
+        where p.order == l.number
+        and p.state in FINAL)
+    select { order: l.number }
+    sort   order
+}
+
 @Fulfilment {}
+
+// Restarts each order that the end of the last
+// process interrupted. Every step can be repeated.
+@Fulfilment.recover() {
+    for u in %unfinished() {
+        orders::@Orders.resend(u.order)
+    }
+}
 
 record(Int order, State state) {
     $Progress p = $Progress[order: order] \
@@ -101,6 +127,7 @@ record(Int order, State state) {
 
 @Fulfilment.shipped(Shipped e) \
     <~ shipping::Shipping {
+    inventory::@Inventory.ship(e.order)
     record(e.order, State.SHIPPED)
 }
 
@@ -116,20 +143,10 @@ record(Int order, State state) {
     return numbers
 }
 
-@Fulfilment.summary() -> String[] {
-    String[] lines = []
-    for c in %byState() {
-        String line = f"{c.state}: {c.orders}"
-        lines = append(lines, line)
-    }
-    return lines
+@Fulfilment.summary() -> %StateCount[] {
+    return %byState()
 }
 
-@Fulfilment.revenue() -> String[] {
-    String[] lines = []
-    for r in %revenue() {
-        String line = f"{r.customer}: {r.revenue}"
-        lines = append(lines, line)
-    }
-    return lines
+@Fulfilment.revenue() -> %Revenue[] {
+    return %revenue()
 }

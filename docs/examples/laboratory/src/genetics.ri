@@ -181,18 +181,18 @@ partnerResult($PartnerRef p, String partnerId) -> $Result {
     return UnknownPartnerId! { partnerId: partnerId }
 }
 
-@Lab.consent(Int number, TestCode code, String recordedBy) {
+Lab.consent(Int number, TestCode code, String recordedBy) {
     resultOf(number, code).consent(code, recordedBy)
 }
 
-@Lab.withdrawConsent(Int number, TestCode code, String recordedBy) {
+Lab.withdrawConsent(Int number, TestCode code, String recordedBy) {
     String pid = resultOf(number, code).withdraw(code, recordedBy)
     if pid != "" { log(f"partner told to stop {pid}: consent withdrawn") }
 }
 
 // The week's shipment, made at `at`. A second shipment in the same week is
 // refused. Returns the manifest.
-@Lab.ship(DateTime at) -> String[] {
+Lab.ship(DateTime at) -> String[] {
     Int week = weekOf(at)
     if has($Shipment, week: week) { return AlreadyShipped! { week: week } }
     DateTime now = r::Clock.time()
@@ -209,24 +209,24 @@ partnerResult($PartnerRef p, String partnerId) -> $Result {
     return manifest
 }
 
-@Lab.partnerAccepts(Int number, TestCode code, String partnerId) {
+Lab.partnerAccepts(Int number, TestCode code, String partnerId) {
     resultOf(number, code).partnerAccepts(code, partnerId)
     create $PartnerRef { partnerId: partnerId, request: request(number).id, code: code }
 }
 
-@Lab.partnerSequencing(String partnerId) {
+Lab.partnerSequencing(String partnerId) {
     $PartnerRef p = partnerRef(partnerId)
     partnerResult(p, partnerId).sequencing(p.code(), partnerId)
 }
 
-@Lab.partnerResample(String partnerId, String reason) {
+Lab.partnerResample(String partnerId, String reason) {
     $PartnerRef p = partnerRef(partnerId)
     $Result r = partnerResult(p, partnerId)
     r.resample(p.code(), partnerId, reason)
     moveWaiting(r)
 }
 
-@Lab.partnerResult(String partnerId, String finding, Organism organism = "") {
+Lab.partnerResult(String partnerId, String finding, Organism organism = "") {
     $PartnerRef p = partnerRef(partnerId)
     partnerResult(p, partnerId).geneticResult(p.code(), partnerId, finding, organism, r::Clock.time())
 }
